@@ -56,8 +56,11 @@ export interface SolarPosition {
   elevationDeg: number; // -90..+90
   azimuthDeg: number; // 0..360 (0=N, 90=E, 180=S, 270=W)
   phase: SolarPhase;
-  isNight: boolean;
+  isNight: boolean; // true when elevationDeg < -2°
+  arcProgress: number; // 0..1 continuous left-to-right arc across day (sun) or night (moon)
 }
+
+export type SolarState = SolarPosition;
 
 export interface ReelExportProgress {
   active: boolean;

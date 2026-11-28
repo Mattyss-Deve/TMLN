@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Edit3, MapPin, X } from 'lucide-react';
 import type {
   AccentThemeId,
-  SolarPosition,
+  SolarState,
   TelemetryFrame,
   UnitSystem,
 } from '../types/timeline';
@@ -15,7 +15,7 @@ import {
 } from '../utils/format';
 import { getCoordKey, resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
-import { computeSolarPosition, getSolarPhaseAccent } from '../utils/solar';
+import { computeSolarState, getSolarPhaseAccent } from '../utils/solar';
 import { ModeIcon } from './ModeIcon';
 
 interface TelemetryHUDProps {
@@ -29,72 +29,73 @@ interface TelemetryHUDProps {
 }
 
 /**
- * Compact precision sun/moon horizon arc visual indicator.
- * Shows current solar elevation relative to the horizon line and morning/evening side.
+ * Live Sun / Crescent Moon Horizon Arc Indicator.
+ * Uses continuous `arcProgress` (0..1) so the Sun travels left->zenith->right
+ * during daytime (elevation >= -2°) and a Crescent Moon travels smoothly across
+ * the same arc from sunset->midnight->sunrise during nighttime.
  */
-function SolarHorizonArc({ solar }: { solar: SolarPosition }) {
-  const color = getSolarPhaseAccent(solar.phase);
-  // Map azimuth progress across arc: morning (East < 180°) sits left -> apex, afternoon right
-  const isMorning = solar.azimuthDeg < 180;
-  const elevNorm = clamp(solar.elevationDeg / 65, -1, 1); // -1 (deep night) .. +1 (high noon)
+function SolarHorizonArc({ solar }: { solar: SolarState }) {
+  const color = solar.isNight ? '#c7d2fe' : getSolarPhaseAccent(solar.phase);
+  const progress = clamp(solar.arcProgress, 0, 1);
 
-  // Horizon line at y=13 in a 30x18 viewBox; arc spans x=3..27
-  const cx = 15;
-  const horizonY = 13;
-  const rx = 11;
-  const ry = 9.5;
+  // Horizon baseline at y=15 in 34x19 viewBox; semicircular sky arc spans x=4..30
+  const cx = 17;
+  const horizonY = 15;
+  const rx = 12.5;
+  const ry = 10.5;
 
-  // Compute orb position along upper sun arc (day) or subtle lower moon dip (night)
-  let orbX: number;
-  let orbY: number;
-  if (elevNorm >= 0) {
-    // Angle from left horizon (PI) through zenith (PI/2) to right horizon (0)
-    const apexBias = clamp(elevNorm, 0, 1);
-    const angle = isMorning
-      ? Math.PI - apexBias * (Math.PI / 2)
-      : apexBias * (Math.PI / 2);
-    orbX = cx + rx * Math.cos(angle);
-    orbY = horizonY - ry * Math.sin(angle);
-  } else {
-    const nightDepth = clamp(-elevNorm, 0, 1);
-    orbX = isMorning ? cx - rx * (1 - nightDepth * 0.6) : cx + rx * (1 - nightDepth * 0.6);
-    orbY = horizonY + 1 + nightDepth * 2.8;
-  }
+  const angle = Math.PI * (1 - progress); // PI (left) -> PI/2 (top) -> 0 (right)
+  const orbX = Number((cx + rx * Math.cos(angle)).toFixed(2));
+  const orbY = Number((horizonY - ry * Math.sin(angle)).toFixed(2));
 
   return (
     <div
       className="inline-flex items-center gap-1.5 shrink-0"
-      title={`${solar.phase} · Solar elevation ${solar.elevationDeg.toFixed(1)}° · Azimuth ${Math.round(
-        solar.azimuthDeg
-      )}°`}
+      title={`${solar.phase} · ${solar.isNight ? 'Night' : 'Day'} ${Math.round(
+        progress * 100
+      )}% · Elevation ${solar.elevationDeg.toFixed(1)}°`}
     >
       <svg
-        width="30"
-        height="18"
-        viewBox="0 0 30 18"
+        width="34"
+        height="19"
+        viewBox="0 0 34 19"
         className="shrink-0 overflow-visible"
         aria-label={`Solar phase: ${solar.phase}`}
       >
-        {/* Dashed upper sky path */}
+        {/* Sky dome dashed arc */}
         <path
-          d="M 4 13 A 11 9.5 0 0 1 26 13"
+          d="M 4.5 15 A 12.5 10.5 0 0 1 29.5 15"
           fill="none"
-          stroke="rgba(148, 163, 184, 0.25)"
-          strokeWidth="1.1"
+          stroke={solar.isNight ? 'rgba(129, 140, 248, 0.34)' : 'rgba(251, 191, 36, 0.32)'}
+          strokeWidth="1.15"
           strokeDasharray="2 1.8"
         />
         {/* Horizon reference line */}
         <line
           x1="2"
-          y1="13"
-          x2="28"
-          y2="13"
-          stroke="rgba(255, 255, 255, 0.16)"
+          y1="15"
+          x2="32"
+          y2="15"
+          stroke="rgba(255, 255, 255, 0.18)"
           strokeWidth="1"
         />
-        {/* Sun / Moon orb */}
-        <circle cx={orbX} cy={orbY} r="3.6" fill={color} opacity="0.22" />
-        <circle cx={orbX} cy={orbY} r="2.1" fill={color} />
+
+        {solar.isNight ? (
+          /* Crisp Crescent Moon traveling across the night arc */
+          <g transform={`translate(${orbX}, ${orbY})`}>
+            <circle r="4.2" fill="#818cf8" opacity="0.22" />
+            <path
+              d="M 1.4 -2.8 A 3.0 3.0 0 1 0 1.4 2.8 A 2.25 2.25 0 1 1 1.4 -2.8 Z"
+              fill={color}
+            />
+          </g>
+        ) : (
+          /* Luminous Sun orb traveling across the day arc */
+          <g transform={`translate(${orbX}, ${orbY})`}>
+            <circle r="4.4" fill={color} opacity="0.24" />
+            <circle r="2.35" fill={color} />
+          </g>
+        )}
       </svg>
       <span
         className="hidden md:inline text-[10px] font-medium whitespace-nowrap"
@@ -135,15 +136,17 @@ export function TelemetryHUD({
     ? resolveVisitDisplayName(activeVisit, nicknames, geocodeCache)
     : '';
   const isEditingVisit = Boolean(activeVisitKey && editingKey === activeVisitKey);
+
+  // Recomputed directly on every frame.currentTimeMs update for smooth real-time motion
   const solar = solarSync
-    ? computeSolarPosition(frame.lat, frame.lng, frame.currentTimeMs)
+    ? computeSolarState(frame.lat, frame.lng, frame.currentTimeMs)
     : null;
 
   return (
     <div className="flex flex-col items-end gap-1.5 pointer-events-none select-none max-w-full">
       {/* Low-profile Horizontal Telemetry Instrument Bar */}
       <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 sm:px-3 py-1.5 flex items-center gap-2 sm:gap-2.5">
-        {/* Solar Horizon Arc + Live Clock */}
+        {/* Live Sun/Moon Horizon Arc + Tabular Clock */}
         <div className="flex items-center gap-2 shrink-0">
           {solar && <SolarHorizonArc solar={solar} />}
           <span className="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums tracking-tight">

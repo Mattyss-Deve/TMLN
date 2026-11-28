@@ -1,19 +1,14 @@
-import type { MapStyleId, SolarPhase, SolarPosition } from '../types/timeline';
+import type { MapStyleId, SolarPhase, SolarState } from '../types/timeline';
 import { clamp } from './geo';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
+const NIGHT_THRESHOLD_DEG = -2;
+const DAY_MS = 86_400_000;
 
-export interface SolarRasterGrading {
-  brightnessMax: number;
-  brightnessMin: number;
-  contrast: number;
-  saturation: number;
-}
-
-export interface SolarTintGrading {
+export interface SolarVeilSpec {
   color: string;
-  opacity: number;
+  opacity: number; // 0 (daylight) -> 0.34 (golden) -> 0.78 (dusk) -> 0.86 (midnight)
 }
 
 export interface SolarFogSpec {
@@ -28,25 +23,23 @@ export interface SolarPuckLighting {
   shadowDyPx: number;
   shadowOpacity: number; // 0..0.6 during daytime
   headlampOpacity: number; // 0..1 when elevation < 2°
-  groundPoolOpacity: number; // 0..0.88 ambient ground pool at night
+  groundPoolOpacity: number; // 0..0.88 ambient ground light pool at night
 }
 
-export interface DynamicVectorPalette {
-  backgroundColor: string;
-  landColor: string;
-  parkColor: string;
-  waterColor: string;
-  majorRoadColor: string;
-  minorRoadColor: string;
+export interface DynamicCityPalette {
+  roadNightMix: number; // 0 (daylight >= 4°) .. 1 (night <= -8°)
+  arterialRoadColor: string; // #F59E0B -> #FBBF24 golden streetlamp glow
+  minorRoadColor: string; // #78350F muted warm amber
   labelColor: string;
   labelHaloColor: string;
-  buildingBaseColor: string;
-  buildingMidColor: string;
-  buildingRoofColor: string;
+  buildingBaseColor: string; // #E5DEC9 warm stone (day) -> #0F172A slate (night)
+  buildingMidColor: string; // architectural window glow tint at night
+  buildingRoofColor: string; // subtle warm/cyan architectural accent at night
 }
 
 export interface SolarAtmosphere {
   darkness: number; // 0 (noon) .. 1 (deep night)
+  veil: SolarVeilSpec;
   light: {
     anchor: 'map';
     position: [number, number, number]; // [radial, azimuthalDeg, polarDeg]
@@ -63,12 +56,9 @@ export interface SolarAtmosphere {
     'atmosphere-blend': number;
   };
   fog: SolarFogSpec;
-  raster: SolarRasterGrading;
-  tint: SolarTintGrading;
-  dynamicVector: DynamicVectorPalette;
-  buildingColor: string;
+  city: DynamicCityPalette;
   buildingOpacity: number;
-  routeGlowOpacityBoost: number; // multiplier 1.0..1.6
+  routeGlowOpacityBoost: number; // multiplier 1.0..1.65
   puck: SolarPuckLighting;
 }
 
@@ -77,22 +67,29 @@ function normalizeDeg(deg: number): number {
   return m < 0 ? m + 360 : m;
 }
 
+function normalizeSignedDeg(deg: number): number {
+  let d = normalizeDeg(deg);
+  if (d > 180) d -= 360;
+  return d;
+}
+
 /**
- * Computes exact solar elevation (-90°..+90°), compass azimuth (0°..360°),
- * and human-readable lighting phase from latitude, longitude, and UTC epoch ms.
- * Uses NOAA / USNO low-precision solar ephemeris (~0.02° accuracy).
+ * Computes exact local solar elevation (-90°..+90°), azimuth (0°..360°),
+ * `isNight` (`elevation < -2°`), phase label, and continuous `arcProgress` (0..1):
+ * - Daytime (`elevation >= -2°`): linear progress from local sunrise (0) -> zenith (0.5) -> sunset (1)
+ * - Nighttime (`elevation < -2°`): linear progress from local sunset (0) -> midnight (0.5) -> next sunrise (1)
  */
-export function computeSolarPosition(
+export function computeSolarState(
   latDeg: number,
   lngDeg: number,
   timestampMs: number
-): SolarPosition {
+): SolarState {
   const safeLat = clamp(Number.isFinite(latDeg) ? latDeg : 0, -89.99, 89.99);
   const safeLng = Number.isFinite(lngDeg) ? lngDeg : 0;
   const safeTs = Number.isFinite(timestampMs) ? timestampMs : Date.now();
 
   // Days since J2000.0 (2000-01-01T12:00:00Z = 946728000000 ms)
-  const d = (safeTs - 946_728_000_000) / 86_400_000;
+  const d = (safeTs - 946_728_000_000) / DAY_MS;
 
   const L = normalizeDeg(280.460 + 0.9856474 * d);
   const g = normalizeDeg(357.528 + 0.9856003 * d);
@@ -109,9 +106,11 @@ export function computeSolarPosition(
   const raRad = Math.atan2(Math.cos(epsilonRad) * sinLambda, cosLambda);
   const declRad = Math.asin(clamp(Math.sin(epsilonRad) * sinLambda, -1, 1));
 
+  // Greenwich Mean Sidereal Time & Local Hour Angle (signed -180°..+180°, 0° = solar noon)
   const gmstDeg = normalizeDeg(280.46061837 + 360.98564736629 * d);
   const lstDeg = normalizeDeg(gmstDeg + safeLng);
-  const haRad = lstDeg * DEG2RAD - raRad;
+  const haDeg = normalizeSignedDeg(lstDeg - raRad * RAD2DEG);
+  const haRad = haDeg * DEG2RAD;
 
   const latRad = safeLat * DEG2RAD;
   const sinAlt = clamp(
@@ -120,25 +119,53 @@ export function computeSolarPosition(
     -1,
     1
   );
-  const altRad = Math.asin(sinAlt);
-  const elevationDeg = altRad * RAD2DEG;
+  const elevationDeg = Math.asin(sinAlt) * RAD2DEG;
 
-  // Compass azimuth measured clockwise from True North (0°=N, 90°=E, 180°=S, 270°=W)
+  // Compass azimuth clockwise from True North (0°=N, 90°=E, 180°=S, 270°=W)
   const yAz = -Math.sin(haRad) * Math.cos(declRad);
   const xAz =
     Math.sin(declRad) * Math.cos(latRad) -
     Math.cos(declRad) * Math.sin(latRad) * Math.cos(haRad);
   const azimuthDeg = normalizeDeg(Math.atan2(yAz, xAz) * RAD2DEG);
 
-  const isMorning = azimuthDeg < 180;
+  // Exact hour-angle threshold H0 where solar elevation crosses NIGHT_THRESHOLD_DEG (-2°)
+  const cosH0 =
+    (Math.sin(NIGHT_THRESHOLD_DEG * DEG2RAD) - Math.sin(latRad) * Math.sin(declRad)) /
+    Math.max(1e-6, Math.cos(latRad) * Math.cos(declRad));
+
+  const isNight = elevationDeg < NIGHT_THRESHOLD_DEG;
+  let arcProgress: number;
+
+  if (cosH0 <= -1) {
+    // Polar midnight sun: map full 24h cycle from anti-noon (-180°) -> noon (0°) -> +180°
+    arcProgress = clamp((haDeg + 180) / 360, 0, 1);
+  } else if (cosH0 >= 1) {
+    // Polar night: map full 24h cycle from solar noon (0°) -> midnight (±180°) -> noon
+    const nightHa = haDeg >= 0 ? haDeg : haDeg + 360;
+    arcProgress = clamp(nightHa / 360, 0, 1);
+  } else {
+    const h0Deg = Math.acos(clamp(cosH0, -1, 1)) * RAD2DEG; // half-day span in degrees (0..180)
+    if (!isNight) {
+      // Daytime: haDeg runs from -h0Deg (sunrise) -> 0 (solar noon) -> +h0Deg (sunset)
+      arcProgress = clamp((haDeg + h0Deg) / Math.max(1, 2 * h0Deg), 0, 1);
+    } else {
+      // Nighttime: runs from +h0Deg (sunset) -> ±180° (midnight) -> (360 - h0Deg) (next sunrise)
+      const nightSpanDeg = Math.max(1, 360 - 2 * h0Deg);
+      const elapsedNightDeg =
+        haDeg >= h0Deg ? haDeg - h0Deg : haDeg + 360 - h0Deg;
+      arcProgress = clamp(elapsedNightDeg / nightSpanDeg, 0, 1);
+    }
+  }
+
+  const isMorning = haDeg < 0;
   let phase: SolarPhase;
-  if (elevationDeg < -12) {
+  if (elevationDeg < -10) {
     phase = 'Night';
-  } else if (elevationDeg < -4) {
+  } else if (elevationDeg < -1) {
     phase = 'Blue Hour';
   } else if (elevationDeg < 6) {
     phase = isMorning ? 'Dawn' : 'Dusk';
-  } else if (elevationDeg < 18) {
+  } else if (elevationDeg < 12) {
     phase = 'Golden Hour';
   } else {
     phase = 'Daylight';
@@ -148,9 +175,13 @@ export function computeSolarPosition(
     elevationDeg,
     azimuthDeg,
     phase,
-    isNight: elevationDeg < -4,
+    isNight,
+    arcProgress,
   };
 }
+
+/** Backwards-compatible alias for `computeSolarState`. */
+export const computeSolarPosition = computeSolarState;
 
 interface RGB {
   r: number;
@@ -186,6 +217,8 @@ function lerpNum(a: number, b: number, t: number): number {
 interface PaletteStop {
   elev: number;
   darkness: number;
+  veilColor: string;
+  veilOpacity: number;
   lightColor: string;
   lightIntensity: number;
   skyColor: string;
@@ -193,17 +226,7 @@ interface PaletteStop {
   fogColor: string;
   spaceColor: string;
   starIntensity: number;
-  rasterMax: number;
-  rasterMin: number;
-  rasterContrast: number;
-  rasterSat: number;
-  tintColor: string;
-  tintDynamicOpacity: number;
-  bgColor: string;
-  landColor: string;
-  parkColor: string;
-  waterColor: string;
-  majorRoadColor: string;
+  arterialRoadColor: string;
   minorRoadColor: string;
   labelColor: string;
   labelHaloColor: string;
@@ -215,164 +238,127 @@ interface PaletteStop {
 
 const SOLAR_STOPS: PaletteStop[] = [
   {
-    // Deep Starry Midnight
-    elev: -18,
+    // Midnight (< -10°)
+    elev: -12,
     darkness: 1.0,
-    lightColor: '#486299',
-    lightIntensity: 0.26,
+    veilColor: '#040711',
+    veilOpacity: 0.86,
+    lightColor: '#4e6ba8',
+    lightIntensity: 0.28,
     skyColor: '#040711',
-    horizonColor: '#0c1428',
-    fogColor: '#050914',
+    horizonColor: '#0d152e',
+    fogColor: '#050814',
     spaceColor: '#02040a',
     starIntensity: 0.9,
-    rasterMax: 0.28,
-    rasterMin: 0.02,
-    rasterContrast: 0.22,
-    rasterSat: -0.35,
-    tintColor: '#040711',
-    tintDynamicOpacity: 0.22,
-    bgColor: '#060a13',
-    landColor: '#0b1120',
-    parkColor: '#09191b',
-    waterColor: '#040915',
-    majorRoadColor: '#FFB74D', // Warm golden-amber city streetglow
-    minorRoadColor: '#243147',
+    arterialRoadColor: '#FBBF24', // Warm luminous golden streetlamps
+    minorRoadColor: '#78350F', // Soft warm amber minor streets
     labelColor: '#cbd5e1',
     labelHaloColor: '#040711',
-    buildingBase: '#0d1526',
-    buildingMid: '#2a3752', // Subtle slate + lit window elevation
-    buildingRoof: '#8c6b32', // Warm subtle amber rooftop glow
-    glowBoost: 1.6,
+    buildingBase: '#0F172A',
+    buildingMid: '#1e293b',
+    buildingRoof: '#38BDF8', // Subtle cyan/amber architectural rooftop accents
+    glowBoost: 1.65,
   },
   {
-    // Purple-Blue Twilight (Blue Hour)
+    // Deep Twilight / Blue Hour (-10°..-1°)
     elev: -6,
-    darkness: 0.72,
-    lightColor: '#7a8ec9',
-    lightIntensity: 0.44,
-    skyColor: '#1B224B',
-    horizonColor: '#363E7A',
-    fogColor: '#171E42',
-    spaceColor: '#080C22',
-    starIntensity: 0.55,
-    rasterMax: 0.5,
-    rasterMin: 0.015,
-    rasterContrast: 0.22,
-    rasterSat: -0.18,
-    tintColor: '#1B224B',
-    tintDynamicOpacity: 0.16,
-    bgColor: '#121831',
-    landColor: '#1a2342',
-    parkColor: '#152c36',
-    waterColor: '#0c1836',
-    majorRoadColor: '#FDBA74',
-    minorRoadColor: '#3b4a6b',
+    darkness: 0.78,
+    veilColor: '#0D152E',
+    veilOpacity: 0.72,
+    lightColor: '#7288c4',
+    lightIntensity: 0.42,
+    skyColor: '#131d3d',
+    horizonColor: '#2B4C7E',
+    fogColor: '#101833',
+    spaceColor: '#060a1a',
+    starIntensity: 0.62,
+    arterialRoadColor: '#F59E0B',
+    minorRoadColor: '#78350F',
     labelColor: '#e2e8f0',
-    labelHaloColor: '#0d1329',
-    buildingBase: '#1b2645',
-    buildingMid: '#3a4a70',
-    buildingRoof: '#a67b4b',
-    glowBoost: 1.4,
+    labelHaloColor: '#091024',
+    buildingBase: '#162038',
+    buildingMid: '#2a3958',
+    buildingRoof: '#F59E0B',
+    glowBoost: 1.45,
   },
   {
-    // Sunrise / Sunset / Warm Golden Horizon
-    elev: 2,
-    darkness: 0.3,
-    lightColor: '#FF8A3D',
-    lightIntensity: 0.74,
-    skyColor: '#3d528a',
-    horizonColor: '#FF8A3D',
-    fogColor: '#FFD180',
-    spaceColor: '#162042',
-    starIntensity: 0.1,
-    rasterMax: 0.8,
-    rasterMin: 0.005,
-    rasterContrast: 0.2,
-    rasterSat: 0.18,
-    tintColor: '#FF8A3D',
-    tintDynamicOpacity: 0.12,
-    bgColor: '#dcd2c6',
-    landColor: '#e4d8ca',
-    parkColor: '#b7c7a0',
-    waterColor: '#6d94b8',
-    majorRoadColor: '#FFD180',
-    minorRoadColor: '#f5ebe0',
-    labelColor: '#2d2633',
-    labelHaloColor: '#fff4e6',
-    buildingBase: '#d4bfa8',
-    buildingMid: '#e6c89e',
-    buildingRoof: '#f5d29c',
-    glowBoost: 1.18,
+    // Horizon Crossing (-1°)
+    elev: -1,
+    darkness: 0.42,
+    veilColor: '#FF7A29',
+    veilOpacity: 0.34,
+    lightColor: '#FF8C42',
+    lightIntensity: 0.68,
+    skyColor: '#2B4C7E',
+    horizonColor: '#FF8C42',
+    fogColor: '#7c5147',
+    spaceColor: '#142342',
+    starIntensity: 0.14,
+    arterialRoadColor: '#F59E0B',
+    minorRoadColor: '#92400E',
+    labelColor: '#f8fafc',
+    labelHaloColor: '#1c1917',
+    buildingBase: '#9c8573',
+    buildingMid: '#cfa98a',
+    buildingRoof: '#f5c28b',
+    glowBoost: 1.25,
   },
   {
-    // Upper Golden Hour
-    elev: 12,
-    darkness: 0.1,
-    lightColor: '#FFD180',
-    lightIntensity: 0.84,
-    skyColor: '#568fd6',
-    horizonColor: '#FFD180',
-    fogColor: '#e6dfd5',
-    spaceColor: '#1e427d',
+    // Sunrise / Golden Hour (5°)
+    elev: 5,
+    darkness: 0.18,
+    veilColor: '#FF7A29',
+    veilOpacity: 0.18,
+    lightColor: '#FFB36B',
+    lightIntensity: 0.82,
+    skyColor: '#3d6fb0',
+    horizonColor: '#FF8C42',
+    fogColor: '#d9b08c',
+    spaceColor: '#1e3c72',
     starIntensity: 0.0,
-    rasterMax: 0.94,
-    rasterMin: 0.0,
-    rasterContrast: 0.1,
-    rasterSat: 0.12,
-    tintColor: '#FFD180',
-    tintDynamicOpacity: 0.05,
-    bgColor: '#ece7df',
-    landColor: '#f0ebe2',
-    parkColor: '#c8deb6',
-    waterColor: '#88bbe6',
-    majorRoadColor: '#fde68a',
-    minorRoadColor: '#ffffff',
+    arterialRoadColor: '#fbbf24',
+    minorRoadColor: '#e2d7c8',
     labelColor: '#1e293b',
-    labelHaloColor: '#ffffff',
-    buildingBase: '#dfd6c8',
-    buildingMid: '#e8dfd1',
-    buildingRoof: '#f2eadc',
-    glowBoost: 1.06,
+    labelHaloColor: '#fff7ed',
+    buildingBase: '#d8cbb8',
+    buildingMid: '#e5d4be',
+    buildingRoof: '#f3dfc4',
+    glowBoost: 1.1,
   },
   {
-    // Crisp Azure Daylight (Noon)
-    elev: 35,
+    // Full Crisp Daylight (> 12°)
+    elev: 12.5,
     darkness: 0.0,
-    lightColor: '#f8fafc',
+    veilColor: '#FF7A29',
+    veilOpacity: 0.0,
+    lightColor: '#ffffff',
     lightIntensity: 0.92,
-    skyColor: '#87BFFF',
-    horizonColor: '#d2e8ff',
+    skyColor: '#5da4f5',
+    horizonColor: '#cfe5ff',
     fogColor: '#e2edf8',
     spaceColor: '#2a62b5',
     starIntensity: 0.0,
-    rasterMax: 1.0,
-    rasterMin: 0.0,
-    rasterContrast: 0.0,
-    rasterSat: 0.0,
-    tintColor: '#87BFFF',
-    tintDynamicOpacity: 0.0,
-    bgColor: '#f2f0eb',
-    landColor: '#f4f2ed',
-    parkColor: '#cde4bc',
-    waterColor: '#93c5fd',
-    majorRoadColor: '#fde68a',
+    arterialRoadColor: '#fde68a',
     minorRoadColor: '#ffffff',
     labelColor: '#1e293b',
     labelHaloColor: '#ffffff',
-    buildingBase: '#d8dee6',
-    buildingMid: '#e2e7ee',
-    buildingRoof: '#eef2f6',
+    buildingBase: '#E5DEC9', // Sunlit warm stone
+    buildingMid: '#ebe5d3',
+    buildingRoof: '#f5f0e2',
     glowBoost: 1.0,
   },
 ];
 
 /**
- * Computes full-scene solar grading for Dynamic Day/Night mode (sky/fog/stars,
- * ground/park/water/lit city roads, 3D building facades, directional sun shadow,
- * and bright night headlamp + ground pool).
+ * Computes full-scene Dynamic Day/Night atmosphere:
+ * - Full-world `chronomap-solar-veil` background layer beneath roads/buildings/labels
+ * - Sunset/dusk/midnight sky dome (`setSky` + `setFog` star-intensity up to 0.9)
+ * - Lit city streetlamp colors (`#F59E0B`/`#FBBF24` arterials, `#78350F` minor streets)
+ * - Sunlit warm stone (#E5DEC9) -> dark slate (#0F172A) + architectural accents on 3D buildings
+ * - Daytime directional sun shadow crossfading into bright night headlamp + ground pool
  */
 export function computeSolarAtmosphere(
-  solar: SolarPosition,
+  solar: SolarState,
   mapStyle: MapStyleId
 ): SolarAtmosphere {
   const elev = solar.elevationDeg;
@@ -403,6 +389,13 @@ export function computeSolarAtmosphere(
   const polarDeg = clamp(90 - Math.max(4, elev), 14, 84);
   const azimuthDeg = normalizeDeg(solar.azimuthDeg);
 
+  // Smooth transition for full-world veil (0 above 12°, 0.34 at -1°, 0.78 around -10°, 0.86 at midnight)
+  const veilColor = lerpColor(s0.veilColor, s1.veilColor, localT);
+  const veilOpacity =
+    mapStyle === 'DYNAMIC'
+      ? Number(lerpNum(s0.veilOpacity, s1.veilOpacity, localT).toFixed(3))
+      : 0;
+
   const skyColor = lerpColor(s0.skyColor, s1.skyColor, localT);
   const horizonColor = lerpColor(s0.horizonColor, s1.horizonColor, localT);
   const fogColor = lerpColor(s0.fogColor, s1.fogColor, localT);
@@ -411,32 +404,24 @@ export function computeSolarAtmosphere(
     lerpNum(s0.starIntensity, s1.starIntensity, localT).toFixed(2)
   );
 
-  const tintColor = lerpColor(s0.tintColor, s1.tintColor, localT);
-  const tintOpacity =
-    mapStyle === 'DYNAMIC'
-      ? lerpNum(s0.tintDynamicOpacity, s1.tintDynamicOpacity, localT)
-      : 0;
+  // City streetlamps turn on progressively as solar elevation drops below 4°
+  const roadNightMix = Number(clamp((4 - elev) / 12, 0, 1).toFixed(3));
 
-  const buildingBaseColor = lerpColor(s0.buildingBase, s1.buildingBase, localT);
-  const buildingMidColor = lerpColor(s0.buildingMid, s1.buildingMid, localT);
-  const buildingRoofColor = lerpColor(s0.buildingRoof, s1.buildingRoof, localT);
-
-  const buildingOpacity =
-    mapStyle === 'SATELLITE'
-      ? 0.56
-      : Number(lerpNum(0.86, 0.74, clamp((elev + 12) / 30, 0, 1)).toFixed(2));
-
-  // Directional daytime sun shadow opposite solar azimuth + night headlamp + ground light pool
+  // Daytime directional sun shadow opposite azimuth + bright night headlamp & ground light pool
   const oppositeAzRad = normalizeDeg(azimuthDeg + 180) * DEG2RAD;
   const shadowReachPx = lerpNum(12, 3.5, clamp((elev - 2) / 55, 0, 1));
   const shadowDxPx = Number((Math.sin(oppositeAzRad) * shadowReachPx).toFixed(1));
   const shadowDyPx = Number((-Math.cos(oppositeAzRad) * shadowReachPx).toFixed(1));
   const shadowOpacity = Number((clamp((elev - 2) / 14, 0, 1) * 0.58).toFixed(2));
   const headlampOpacity = Number(clamp((2 - elev) / 8, 0, 1).toFixed(2));
-  const groundPoolOpacity = Number((headlampOpacity * 0.85).toFixed(2));
+  const groundPoolOpacity = Number((headlampOpacity * 0.88).toFixed(2));
 
   return {
     darkness,
+    veil: {
+      color: veilColor,
+      opacity: veilOpacity,
+    },
     light: {
       anchor: 'map',
       position: [1.5, azimuthDeg, polarDeg],
@@ -458,31 +443,17 @@ export function computeSolarAtmosphere(
       'space-color': spaceColor,
       'star-intensity': starIntensity,
     },
-    raster: {
-      brightnessMax: Number(lerpNum(s0.rasterMax, s1.rasterMax, localT).toFixed(2)),
-      brightnessMin: Number(lerpNum(s0.rasterMin, s1.rasterMin, localT).toFixed(3)),
-      contrast: Number(lerpNum(s0.rasterContrast, s1.rasterContrast, localT).toFixed(2)),
-      saturation: Number(lerpNum(s0.rasterSat, s1.rasterSat, localT).toFixed(2)),
-    },
-    tint: {
-      color: tintColor,
-      opacity: Number(tintOpacity.toFixed(3)),
-    },
-    dynamicVector: {
-      backgroundColor: lerpColor(s0.bgColor, s1.bgColor, localT),
-      landColor: lerpColor(s0.landColor, s1.landColor, localT),
-      parkColor: lerpColor(s0.parkColor, s1.parkColor, localT),
-      waterColor: lerpColor(s0.waterColor, s1.waterColor, localT),
-      majorRoadColor: lerpColor(s0.majorRoadColor, s1.majorRoadColor, localT),
+    city: {
+      roadNightMix,
+      arterialRoadColor: lerpColor(s0.arterialRoadColor, s1.arterialRoadColor, localT),
       minorRoadColor: lerpColor(s0.minorRoadColor, s1.minorRoadColor, localT),
       labelColor: lerpColor(s0.labelColor, s1.labelColor, localT),
       labelHaloColor: lerpColor(s0.labelHaloColor, s1.labelHaloColor, localT),
-      buildingBaseColor,
-      buildingMidColor,
-      buildingRoofColor,
+      buildingBaseColor: lerpColor(s0.buildingBase, s1.buildingBase, localT),
+      buildingMidColor: lerpColor(s0.buildingMid, s1.buildingMid, localT),
+      buildingRoofColor: lerpColor(s0.buildingRoof, s1.buildingRoof, localT),
     },
-    buildingColor: buildingMidColor,
-    buildingOpacity,
+    buildingOpacity: Number(lerpNum(0.88, 0.78, clamp((elev + 10) / 24, 0, 1)).toFixed(2)),
     routeGlowOpacityBoost: Number(
       lerpNum(s0.glowBoost, s1.glowBoost, localT).toFixed(2)
     ),

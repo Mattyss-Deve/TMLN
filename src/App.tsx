@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type maplibregl from 'maplibre-gl';
 import {
   Box,
+  Camera,
   ChevronRight,
   Clapperboard,
   Compass,
@@ -823,6 +824,21 @@ export default function App() {
     },
   ];
 
+  const activeCameraItem =
+    cameraItems.find((item) => item.id === cameraMode) ?? cameraItems[0];
+
+  const handleCycleCameraMode = useCallback(() => {
+    setCameraMode((prev) =>
+      prev === 'CHASE'
+        ? 'DRONE'
+        : prev === 'DRONE'
+          ? 'OVERVIEW'
+          : prev === 'OVERVIEW'
+            ? 'FREE'
+            : 'CHASE'
+    );
+  }, []);
+
   const hudHidden = cinemaMode || reelProgress.active;
 
   return (
@@ -953,7 +969,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Top Safe-Area Instrument Strip (fits cleanly inside 360px viewports) */}
+      {/* Unified Top Safe-Area Instrument Strip (fits comfortably inside 360px mobile screens) */}
       <header
         className={`fixed top-0 left-0 right-0 z-20 px-2 sm:px-3 pointer-events-none safe-top-hud transition-opacity duration-300 ${
           hudHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
@@ -964,20 +980,20 @@ export default function App() {
             sidebarOpen ? 'md:pl-[344px]' : ''
           }`}
         >
-          {/* Left: Compact Unified Instrument Control Bar (zero right-edge clipping at 360px) */}
+          {/* Left: Compact Unified Instrument Control Bar (w-7 h-7 buttons fit 360px cleanly) */}
           <div
             className={`${
               hudHidden ? 'pointer-events-none' : 'pointer-events-auto'
             } flex flex-wrap items-center gap-1 max-w-full min-w-0`}
           >
-            <div className="instrument-surface rounded-xl p-0.5 sm:p-1 flex items-center gap-[1px] sm:gap-0.5 max-w-full">
+            <div className="instrument-surface rounded-xl p-1 flex items-center gap-1 max-w-full">
               {/* Trips Drawer Trigger (when collapsed) */}
               {!sidebarOpen && (
                 <>
                   <button
                     type="button"
                     onClick={() => setSidebarOpen(true)}
-                    className="flex items-center gap-1 px-1 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    className="w-7 h-7 sm:w-auto sm:h-7 sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                     title="Open Trip Explorer"
                     aria-label="Open Trip Explorer"
                   >
@@ -1011,7 +1027,7 @@ export default function App() {
                     key={s.id}
                     type="button"
                     onClick={() => handleUpdateSettings({ mapStyle: s.id })}
-                    className="flex items-center gap-1 px-1 sm:px-2 py-1.5 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                    className="w-7 h-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
                     style={{
                       backgroundColor: active ? accent.softBg : 'transparent',
                       borderColor: active ? accent.border : 'transparent',
@@ -1034,7 +1050,7 @@ export default function App() {
                 onClick={() =>
                   handleUpdateSettings({ enable3D: !settings.enable3D })
                 }
-                className="flex items-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-1.5 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
+                className="w-7 h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
                 style={{
                   backgroundColor: settings.enable3D ? accent.softBg : 'transparent',
                   borderColor: settings.enable3D ? accent.border : 'transparent',
@@ -1046,54 +1062,92 @@ export default function App() {
                 <span>3D</span>
               </button>
 
-              {/* Camera Mode Selector & Director's Cinema Button (when trip loaded) */}
+              {/* Camera, Cinema & Postcard Controls (when trip loaded) */}
               {activeTrip && (
                 <>
                   <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-                  {cameraItems.map((item) => {
-                    const active = cameraMode === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleSelectCameraMode(item.id)}
-                        className="flex items-center gap-1 px-1 sm:px-2 py-1.5 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
-                        style={{
-                          backgroundColor: active ? accent.softBg : 'transparent',
-                          borderColor: active ? accent.border : 'transparent',
-                          color: active ? accent.text : '#94a3b8',
-                        }}
-                        title={item.title}
-                        aria-label={item.title}
-                      >
-                        {item.icon}
-                        <span className="hidden lg:inline">{item.label}</span>
-                      </button>
-                    );
-                  })}
 
-                  <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
+                  {/* Compact Mobile Camera Cycler (sm:hidden) */}
+                  <button
+                    type="button"
+                    onClick={handleCycleCameraMode}
+                    className="sm:hidden w-7 h-7 flex items-center justify-center rounded-lg border active:scale-[0.98] transition-all shrink-0"
+                    style={{
+                      backgroundColor: accent.softBg,
+                      borderColor: accent.border,
+                      color: accent.text,
+                    }}
+                    title={`Camera: ${activeCameraItem.label} (tap to cycle)`}
+                    aria-label={`Cycle camera mode (current: ${activeCameraItem.label})`}
+                  >
+                    {activeCameraItem.icon}
+                  </button>
 
+                  {/* Expanded Camera Selector on Tablet/Desktop (sm+) */}
+                  <div className="hidden sm:flex items-center gap-0.5">
+                    {cameraItems.map((item) => {
+                      const active = cameraMode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleSelectCameraMode(item.id)}
+                          className="h-7 px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                          style={{
+                            backgroundColor: active ? accent.softBg : 'transparent',
+                            borderColor: active ? accent.border : 'transparent',
+                            color: active ? accent.text : '#94a3b8',
+                          }}
+                          title={item.title}
+                          aria-label={item.title}
+                        >
+                          {item.icon}
+                          <span className="hidden lg:inline">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Director's Cinema Mode */}
                   <button
                     type="button"
                     onClick={enterCinemaMode}
-                    className="flex items-center gap-1 px-1 sm:px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    className="w-7 h-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                     title="Enter Director's Cinema Mode (or tap empty map)"
                     aria-label="Enter Cinema Mode"
                   >
                     <Clapperboard className="w-3.5 h-3.5" />
                     <span className="hidden xl:inline">Cinema</span>
                   </button>
+
+                  {/* Quick Route Postcard Snapshot */}
+                  <button
+                    type="button"
+                    onClick={() => void handleExportPostcard()}
+                    disabled={isExportingPostcard || reelProgress.active}
+                    className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
+                    title="Export 1080×1350 Route Postcard"
+                    aria-label="Export Route Postcard"
+                  >
+                    {isExportingPostcard ? (
+                      <Loader2
+                        className="w-3.5 h-3.5 animate-spin"
+                        style={{ color: accent.primary }}
+                      />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                 </>
               )}
 
               <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-              {/* Settings Trigger (always visible inside 360px viewport) */}
+              {/* Settings Trigger (always comfortably inside 360px viewport) */}
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="px-1 sm:px-1.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                 title="Settings"
                 aria-label="Open Settings"
               >

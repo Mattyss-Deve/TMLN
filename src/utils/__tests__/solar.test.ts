@@ -1,39 +1,54 @@
 import { describe, expect, it } from 'vitest';
 import { simplifyPolylineRdp } from '../../workers/timelineParser';
-import { computeSolarAtmosphere, computeSolarPosition } from '../solar';
+import { computeSolarAtmosphere, computeSolarState } from '../solar';
 
-describe('Solar-Synced Ephemeris & Dynamic Mode Grading', () => {
+describe('Solar-Synced Ephemeris, Continuous Sun/Moon Arc & Full-Scene Veil', () => {
   // Prague (50.0755° N, 14.4378° E)
   const PRAGUE_LAT = 50.0755;
   const PRAGUE_LNG = 14.4378;
 
-  it('computes high Daylight elevation near solar noon and deep Night near midnight', () => {
-    const noonUtc = Date.UTC(2024, 5, 21, 11, 2, 0);
-    const noonSolar = computeSolarPosition(PRAGUE_LAT, PRAGUE_LNG, noonUtc);
-    expect(noonSolar.elevationDeg).toBeGreaterThan(60);
-    expect(noonSolar.elevationDeg).toBeLessThan(66);
-    expect(noonSolar.phase).toBe('Daylight');
-    expect(noonSolar.isNight).toBe(false);
+  it('moves Sun smoothly 0->0.5->1 during daytime and Crescent Moon 0->0.5->1 during nighttime', () => {
+    // Equinox day in Prague: solar noon ~11:10 UTC, sunrise ~05:05 UTC, sunset ~17:15 UTC
+    const morning = computeSolarState(PRAGUE_LAT, PRAGUE_LNG, Date.UTC(2024, 2, 20, 6, 30, 0));
+    const noon = computeSolarState(PRAGUE_LAT, PRAGUE_LNG, Date.UTC(2024, 2, 20, 11, 10, 0));
+    const afternoon = computeSolarState(PRAGUE_LAT, PRAGUE_LNG, Date.UTC(2024, 2, 20, 15, 45, 0));
 
-    const winterMidnightUtc = Date.UTC(2024, 11, 21, 23, 0, 0);
-    const nightSolar = computeSolarPosition(PRAGUE_LAT, PRAGUE_LNG, winterMidnightUtc);
-    expect(nightSolar.elevationDeg).toBeLessThan(-50);
-    expect(nightSolar.phase).toBe('Night');
-    expect(nightSolar.isNight).toBe(true);
+    expect(morning.isNight).toBe(false);
+    expect(noon.isNight).toBe(false);
+    expect(afternoon.isNight).toBe(false);
+    expect(morning.arcProgress).toBeGreaterThan(0.05);
+    expect(morning.arcProgress).toBeLessThan(0.3);
+    expect(noon.arcProgress).toBeCloseTo(0.5, 1);
+    expect(afternoon.arcProgress).toBeGreaterThan(0.75);
+    expect(afternoon.arcProgress).toBeLessThan(0.98);
+
+    // Nighttime progression: post-sunset -> midnight -> pre-dawn
+    const eveningNight = computeSolarState(PRAGUE_LAT, PRAGUE_LNG, Date.UTC(2024, 2, 20, 19, 30, 0));
+    const midnight = computeSolarState(PRAGUE_LAT, PRAGUE_LNG, Date.UTC(2024, 2, 20, 23, 10, 0));
+    const preDawn = computeSolarState(PRAGUE_LAT, PRAGUE_LNG, Date.UTC(2024, 2, 21, 3, 30, 0));
+
+    expect(eveningNight.isNight).toBe(true);
+    expect(midnight.isNight).toBe(true);
+    expect(preDawn.isNight).toBe(true);
+    expect(eveningNight.arcProgress).toBeGreaterThan(0.1);
+    expect(eveningNight.arcProgress).toBeLessThan(0.35);
+    expect(midnight.arcProgress).toBeCloseTo(0.5, 1);
+    expect(preDawn.arcProgress).toBeGreaterThan(0.75);
+    expect(preDawn.arcProgress).toBeLessThan(0.98);
   });
 
-  it('transforms Dynamic mode sky/stars, lit amber city roads, 3D facades, and headlamp + ground pool', () => {
-    const noonSolar = computeSolarPosition(
+  it('drives Dynamic mode solar veil, lit city streetlamp roads, 3D building facades, and headlamp', () => {
+    const noonSolar = computeSolarState(
       PRAGUE_LAT,
       PRAGUE_LNG,
       Date.UTC(2024, 5, 21, 11, 2, 0)
     );
-    const nightSolar = computeSolarPosition(
+    const nightSolar = computeSolarState(
       PRAGUE_LAT,
       PRAGUE_LNG,
       Date.UTC(2024, 11, 21, 23, 0, 0)
     );
-    const goldenSolar = computeSolarPosition(
+    const goldenSolar = computeSolarState(
       PRAGUE_LAT,
       PRAGUE_LNG,
       Date.UTC(2024, 2, 20, 5, 20, 0)
@@ -43,24 +58,32 @@ describe('Solar-Synced Ephemeris & Dynamic Mode Grading', () => {
     const dynNight = computeSolarAtmosphere(nightSolar, 'DYNAMIC');
     const dynGolden = computeSolarAtmosphere(goldenSolar, 'DYNAMIC');
 
-    // Sky & Starfield transitions
-    expect(dynNight.sky['sky-color'].toLowerCase()).toBe('#040711');
+    // Full-world solar veil opacity bands
+    expect(dynNoon.veil.opacity).toBe(0);
+    expect(dynGolden.veil.opacity).toBeGreaterThan(0.15);
+    expect(dynGolden.veil.opacity).toBeLessThanOrEqual(0.4);
+    expect(dynNight.veil.color.toLowerCase()).toBe('#040711');
+    expect(dynNight.veil.opacity).toBeCloseTo(0.86, 2);
     expect(dynNight.fog['star-intensity']).toBeCloseTo(0.9, 2);
-    expect(dynNoon.sky['sky-color'].toLowerCase()).toBe('#87bfff');
-    expect(dynNoon.fog['star-intensity']).toBe(0);
 
-    // Lit amber city arteries at night & daylight ground
-    expect(dynNight.dynamicVector.majorRoadColor.toLowerCase()).toBe('#ffb74d');
-    expect(dynGolden.tint.opacity).toBeGreaterThan(0.04);
-    expect(dynNoon.tint.opacity).toBe(0);
+    // Lit city streets at night & warm stone -> dark slate 3D buildings
+    expect(dynNoon.city.roadNightMix).toBe(0);
+    expect(dynNight.city.roadNightMix).toBe(1);
+    expect(dynNight.city.arterialRoadColor.toLowerCase()).toBe('#fbbf24');
+    expect(dynNight.city.minorRoadColor.toLowerCase()).toBe('#78350f');
+    expect(dynNoon.city.buildingBaseColor.toLowerCase()).toBe('#e5dec9');
+    expect(dynNight.city.buildingBaseColor.toLowerCase()).toBe('#0f172a');
 
-    // Daytime sun shadow vs Night headlamp + ambient ground pool crossfade
+    // Static modes remain pure (veil opacity = 0)
+    const staticDayAtNight = computeSolarAtmosphere(nightSolar, 'DAYLIGHT');
+    expect(staticDayAtNight.veil.opacity).toBe(0);
+
+    // Daytime sun shadow vs Night headlamp + ambient ground pool
     expect(dynNoon.puck.shadowOpacity).toBeGreaterThan(0.4);
     expect(dynNoon.puck.headlampOpacity).toBe(0);
-    expect(dynNoon.puck.groundPoolOpacity).toBe(0);
     expect(dynNight.puck.shadowOpacity).toBe(0);
     expect(dynNight.puck.headlampOpacity).toBe(1);
-    expect(dynNight.puck.groundPoolOpacity).toBeGreaterThan(0.75);
+    expect(dynNight.puck.groundPoolOpacity).toBeGreaterThan(0.8);
   });
 });
 

@@ -18,7 +18,7 @@ import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
 import { ACCENT_THEMES } from '../utils/settings';
 import {
   computeSolarAtmosphere,
-  computeSolarPosition,
+  computeSolarState,
   type SolarAtmosphere,
 } from '../utils/solar';
 
@@ -76,28 +76,6 @@ const SATELLITE_HYBRID_STYLE: maplibregl.StyleSpecification = {
 const EMPTY_FC: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
-};
-
-const WORLD_ATMOSPHERE_FC: GeoJSON.FeatureCollection = {
-  type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: {},
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [-180, -85],
-            [180, -85],
-            [180, 85],
-            [-180, 85],
-            [-180, -85],
-          ],
-        ],
-      },
-    },
-  ],
 };
 
 const STAGING_TIMEOUT_MS = 1500;
@@ -159,96 +137,205 @@ function applyAll3DBuildingsVisibility(map: maplibregl.Map, enable3D: boolean): 
   }
 }
 
+interface CachedRoadLayer {
+  id: string;
+  isArterial: boolean;
+  originalColor: unknown;
+}
+
+interface CachedLabelLayer {
+  id: string;
+  originalColor: unknown;
+  originalHalo: unknown;
+}
+
 /**
- * Applies full-scene Day/Night vector grading across base OpenFreeMap Liberty layers
- * when Dynamic map mode is active: background, land, parks, water, glowing golden-amber
- * city road arteries at night, legible labels, and height-graded 3D buildings.
+ * Inspects the loaded base style once on `style.load` to:
+ * 1) Locate the first road/bridge/building/label layer so `chronomap-solar-veil`
+ *    can be inserted directly beneath them (tinting 100% of land, water & parks).
+ * 2) Cache all base road `line` layers and `symbol` layers with their original
+ *    daytime colors so Dynamic mode can light up city streets at night cleanly.
  */
-function applyDynamicVectorGrading(map: maplibregl.Map, atmo: SolarAtmosphere): void {
-  const layers = map.getStyle()?.layers;
-  if (!layers) return;
-  const pal = atmo.dynamicVector;
-  const buildingColorExpr = [
-    'interpolate',
-    ['linear'],
-    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-    0,
-    pal.buildingBaseColor,
-    18,
-    pal.buildingMidColor,
-    55,
-    pal.buildingRoofColor,
-  ] as maplibregl.ExpressionSpecification;
+function inspectDynamicBaseLayers(map: maplibregl.Map): {
+  firstOverlayLayerId?: string;
+  roads: CachedRoadLayer[];
+  labels: CachedLabelLayer[];
+} {
+  const layers = map.getStyle()?.layers ?? [];
+  let firstOverlayLayerId: string | undefined;
+  const roads: CachedRoadLayer[] = [];
+  const labels: CachedLabelLayer[] = [];
 
   for (const layer of layers) {
     const id = layer.id;
-    // Skip ChronoMap custom overlays (handled separately)
     if (
+      id.startsWith('chronomap-') ||
       id.startsWith('ghost-') ||
       id.startsWith('active-') ||
-      id.startsWith('alltime-') ||
-      id === 'chronomap-solar-atmosphere'
+      id.startsWith('alltime-')
     ) {
       continue;
     }
 
     const lower = id.toLowerCase();
-    try {
-      if (layer.type === 'background') {
-        map.setPaintProperty(id, 'background-color', pal.backgroundColor);
-      } else if (layer.type === 'fill') {
-        if (lower.includes('water') || lower.includes('ocean') || lower.includes('river')) {
-          map.setPaintProperty(id, 'fill-color', pal.waterColor);
-        } else if (
-          lower.includes('park') ||
-          lower.includes('wood') ||
-          lower.includes('forest') ||
-          lower.includes('grass') ||
-          lower.includes('green') ||
-          lower.includes('garden')
-        ) {
-          map.setPaintProperty(id, 'fill-color', pal.parkColor);
-        } else if (lower.includes('building')) {
-          map.setPaintProperty(id, 'fill-color', pal.buildingBaseColor);
-        } else {
-          map.setPaintProperty(id, 'fill-color', pal.landColor);
-        }
-      } else if (layer.type === 'line') {
-        const isMajorArtery =
-          (lower.includes('motorway') ||
-            lower.includes('trunk') ||
-            lower.includes('primary') ||
-            lower.includes('secondary') ||
-            lower.includes('highway')) &&
-          !lower.includes('casing');
-        const isRoadOrRail =
-          lower.includes('road') ||
-          lower.includes('street') ||
-          lower.includes('bridge') ||
-          lower.includes('tunnel') ||
-          lower.includes('highway') ||
-          lower.includes('motorway') ||
-          lower.includes('primary') ||
-          lower.includes('secondary') ||
-          lower.includes('tertiary') ||
-          lower.includes('rail');
+    const isRoadLike =
+      layer.type === 'line' &&
+      (lower.includes('road') ||
+        lower.includes('highway') ||
+        lower.includes('street') ||
+        lower.includes('motorway') ||
+        lower.includes('trunk') ||
+        lower.includes('primary') ||
+        lower.includes('secondary') ||
+        lower.includes('tertiary') ||
+        lower.includes('bridge') ||
+        lower.includes('tunnel') ||
+        lower.includes('link') ||
+        lower.includes('minor') ||
+        lower.includes('service'));
 
-        if (isMajorArtery) {
-          map.setPaintProperty(id, 'line-color', pal.majorRoadColor);
-        } else if (isRoadOrRail) {
-          map.setPaintProperty(id, 'line-color', pal.minorRoadColor);
-        } else if (lower.includes('water') || lower.includes('river')) {
-          map.setPaintProperty(id, 'line-color', pal.waterColor);
-        }
-      } else if (layer.type === 'fill-extrusion') {
-        map.setPaintProperty(id, 'fill-extrusion-color', buildingColorExpr);
-        map.setPaintProperty(id, 'fill-extrusion-opacity', atmo.buildingOpacity);
-      } else if (layer.type === 'symbol') {
-        map.setPaintProperty(id, 'text-color', pal.labelColor);
-        map.setPaintProperty(id, 'text-halo-color', pal.labelHaloColor);
+    const isBuildingOrLabel =
+      layer.type === 'fill-extrusion' ||
+      layer.type === 'symbol' ||
+      lower.includes('building') ||
+      lower.includes('bridge') ||
+      lower.includes('tunnel');
+
+    if (!firstOverlayLayerId && (isRoadLike || isBuildingOrLabel)) {
+      firstOverlayLayerId = id;
+    }
+
+    if (isRoadLike && !lower.includes('casing') && !lower.includes('outline')) {
+      const isArterial =
+        lower.includes('motorway') ||
+        lower.includes('trunk') ||
+        lower.includes('primary') ||
+        lower.includes('secondary') ||
+        lower.includes('highway') ||
+        lower.includes('major');
+      let originalColor: unknown;
+      try {
+        originalColor = map.getPaintProperty(id, 'line-color');
+      } catch {
+        originalColor = undefined;
+      }
+      roads.push({ id, isArterial, originalColor });
+    } else if (layer.type === 'symbol') {
+      let originalColor: unknown;
+      let originalHalo: unknown;
+      try {
+        originalColor = map.getPaintProperty(id, 'text-color');
+        originalHalo = map.getPaintProperty(id, 'text-halo-color');
+      } catch {
+        originalColor = undefined;
+        originalHalo = undefined;
+      }
+      labels.push({ id, originalColor, originalHalo });
+    }
+  }
+
+  return { firstOverlayLayerId, roads, labels };
+}
+
+/**
+ * Applies full-scene Dynamic Day/Night lighting:
+ * - Updates `chronomap-solar-veil` background layer beneath roads/buildings/labels
+ * - Lights up cached arterial & minor city roads with golden streetlamp glow below 4°
+ * - Shifts 3D building extrusions from sunlit warm stone (#E5DEC9) to dark slate (#0F172A)
+ *   with subtle warm/cyan architectural accents at night
+ */
+function applyDynamicCityLighting(
+  map: maplibregl.Map,
+  atmo: SolarAtmosphere,
+  roads: CachedRoadLayer[],
+  labels: CachedLabelLayer[]
+): void {
+  const { veil, city } = atmo;
+
+  // 1. Full-world atmosphere veil beneath roads, buildings, labels & routes
+  if (map.getLayer('chronomap-solar-veil')) {
+    try {
+      map.setPaintProperty('chronomap-solar-veil', 'background-color', veil.color);
+      map.setPaintProperty('chronomap-solar-veil', 'background-opacity', veil.opacity);
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  // 2. Lit city streets (golden streetlamp glow as elevation drops below 4°)
+  const lightUpStreets = city.roadNightMix > 0.02;
+  for (const road of roads) {
+    if (!map.getLayer(road.id)) continue;
+    try {
+      if (lightUpStreets) {
+        map.setPaintProperty(
+          road.id,
+          'line-color',
+          road.isArterial ? city.arterialRoadColor : city.minorRoadColor
+        );
+      } else if (road.originalColor !== undefined) {
+        map.setPaintProperty(
+          road.id,
+          'line-color',
+          road.originalColor as maplibregl.ExpressionSpecification | string
+        );
       }
     } catch {
-      // Some style layers may not support a specific paint property; skip safely
+      // Skip layers with incompatible paint specs
+    }
+  }
+
+  // 3. Legible labels in twilight & midnight
+  const tintLabels = atmo.darkness > 0.28;
+  for (const lbl of labels) {
+    if (!map.getLayer(lbl.id)) continue;
+    try {
+      if (tintLabels) {
+        map.setPaintProperty(lbl.id, 'text-color', city.labelColor);
+        map.setPaintProperty(lbl.id, 'text-halo-color', city.labelHaloColor);
+      } else {
+        if (lbl.originalColor !== undefined) {
+          map.setPaintProperty(
+            lbl.id,
+            'text-color',
+            lbl.originalColor as maplibregl.ExpressionSpecification | string
+          );
+        }
+        if (lbl.originalHalo !== undefined) {
+          map.setPaintProperty(
+            lbl.id,
+            'text-halo-color',
+            lbl.originalHalo as maplibregl.ExpressionSpecification | string
+          );
+        }
+      }
+    } catch {
+      // Skip symbol layers without text properties
+    }
+  }
+
+  // 4. 3D building extrusions: sunlit warm stone by day -> dark slate + architectural accents at night
+  const buildingColorExpr = [
+    'interpolate',
+    ['linear'],
+    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
+    0,
+    city.buildingBaseColor,
+    22,
+    city.buildingMidColor,
+    60,
+    city.buildingRoofColor,
+  ] as maplibregl.ExpressionSpecification;
+
+  const layers = map.getStyle()?.layers ?? [];
+  for (const layer of layers) {
+    if (layer.type === 'fill-extrusion') {
+      try {
+        map.setPaintProperty(layer.id, 'fill-extrusion-color', buildingColorExpr);
+        map.setPaintProperty(layer.id, 'fill-extrusion-opacity', atmo.buildingOpacity);
+      } catch {
+        // Ignore transient style errors
+      }
     }
   }
 }
@@ -494,6 +581,8 @@ export function MapCanvas({
 
   const lastTrailUpdateMsRef = useRef<number>(0);
   const lastTrailKeyRef = useRef<string>('');
+  const cachedRoadLayersRef = useRef<CachedRoadLayer[]>([]);
+  const cachedLabelLayersRef = useRef<CachedLabelLayer[]>([]);
 
   const lastSolarUpdateRef = useRef<{
     tsMs: number;
@@ -643,7 +732,7 @@ export function MapCanvas({
       const isDynamicMode = curSettings.mapStyle === 'DYNAMIC';
 
       if (isDynamicMode) {
-        const solar = computeSolarPosition(frame.lat, frame.lng, frame.currentTimeMs);
+        const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
         const atmo = computeSolarAtmosphere(solar, curSettings.mapStyle);
 
         // Update puck sun-tracked shadow & night headlamp + ambient ground pool every frame
@@ -665,9 +754,9 @@ export function MapCanvas({
           !prevSolar ||
           !prevSolar.enabled ||
           prevSolar.style !== curSettings.mapStyle ||
-          (nowPerf - prevSolar.tsMs >= 220 &&
-            (Math.abs(solar.elevationDeg - prevSolar.elev) >= 0.45 ||
-              Math.abs(solar.azimuthDeg - prevSolar.az) >= 1.2));
+          (nowPerf - prevSolar.tsMs >= 180 &&
+            (Math.abs(solar.elevationDeg - prevSolar.elev) >= 0.35 ||
+              Math.abs(solar.azimuthDeg - prevSolar.az) >= 1.1));
 
         if (needsSolarUpdate) {
           lastSolarUpdateRef.current = {
@@ -689,21 +778,13 @@ export function MapCanvas({
               mapWithFog.setFog(atmo.fog);
             }
 
-            // Whole-map land, water, lit city arteries, labels, and 3D buildings grading
-            applyDynamicVectorGrading(map, atmo);
-
-            if (map.getLayer('chronomap-solar-atmosphere')) {
-              map.setPaintProperty(
-                'chronomap-solar-atmosphere',
-                'fill-color',
-                atmo.tint.color
-              );
-              map.setPaintProperty(
-                'chronomap-solar-atmosphere',
-                'fill-opacity',
-                atmo.tint.opacity
-              );
-            }
+            // Full-world solar veil + lit city streets + 3D buildings shading
+            applyDynamicCityLighting(
+              map,
+              atmo,
+              cachedRoadLayersRef.current,
+              cachedLabelLayersRef.current
+            );
 
             if (map.getLayer('active-route-glow') && curSettings.routeGlow) {
               map.setPaintProperty(
@@ -740,8 +821,8 @@ export function MapCanvas({
               intensity: 0.5,
               position: [1.15, 210, 30],
             });
-            if (map.getLayer('chronomap-solar-atmosphere')) {
-              map.setPaintProperty('chronomap-solar-atmosphere', 'fill-opacity', 0);
+            if (map.getLayer('chronomap-solar-veil')) {
+              map.setPaintProperty('chronomap-solar-veil', 'background-opacity', 0);
             }
             if (map.getLayer('active-route-glow')) {
               map.setPaintProperty(
@@ -860,24 +941,36 @@ export function MapCanvas({
       const prebaked = controller.getPrebakedRoute();
       const snap = controller.getSnapshot();
 
-      // 0. Full-coverage Solar Atmospheric Tint Layer (beneath 3D buildings & routes)
-      if (!map.getSource('solar-atmosphere-source')) {
-        map.addSource('solar-atmosphere-source', {
-          type: 'geojson',
-          data: WORLD_ATMOSPHERE_FC,
-        });
-      }
+      // 0. Inspect base style layers once & insert full-world `chronomap-solar-veil`
+      //    background layer directly beneath roads, bridges, buildings, labels & routes
+      const { firstOverlayLayerId, roads, labels } = inspectDynamicBaseLayers(map);
+      cachedRoadLayersRef.current = roads;
+      cachedLabelLayersRef.current = labels;
 
-      if (!map.getLayer('chronomap-solar-atmosphere')) {
-        map.addLayer({
-          id: 'chronomap-solar-atmosphere',
-          type: 'fill',
-          source: 'solar-atmosphere-source',
-          paint: {
-            'fill-color': '#040814',
-            'fill-opacity': 0,
-          },
-        });
+      if (!map.getLayer('chronomap-solar-veil')) {
+        try {
+          map.addLayer(
+            {
+              id: 'chronomap-solar-veil',
+              type: 'background',
+              paint: {
+                'background-color': '#040711',
+                'background-opacity': 0,
+              },
+            },
+            firstOverlayLayerId
+          );
+        } catch {
+          // Fallback without beforeId if style layer ordering changed
+          map.addLayer({
+            id: 'chronomap-solar-veil',
+            type: 'background',
+            paint: {
+              'background-color': '#040711',
+              'background-opacity': 0,
+            },
+          });
+        }
       }
 
       // 1. OpenFreeMap Planet vector source for zoom-faded 3D extruded buildings
@@ -1331,7 +1424,7 @@ export function MapCanvas({
       maxPitch: 68,
       fadeDuration: 0,
       pixelRatio: Math.min(window.devicePixelRatio || 1, 1.75),
-      maxTileCacheSize: 250,
+      maxTileCacheSize: 450,
       preserveDrawingBuffer: true,
       attributionControl: false,
     });
@@ -1793,8 +1886,12 @@ export function MapCanvas({
   }, []);
 
   return (
-    <div className="relative w-full h-full">
-      <div ref={containerRef} className="w-full h-full" />
+    <div className="relative w-full h-full bg-[#080B12]">
+      <div
+        ref={containerRef}
+        className="w-full h-full"
+        style={{ backgroundColor: '#080B12' }}
+      />
     </div>
   );
 }
