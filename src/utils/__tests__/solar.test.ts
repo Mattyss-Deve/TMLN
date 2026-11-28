@@ -66,11 +66,13 @@ describe('Solar-Synced Ephemeris, Continuous Sun/Moon Arc & Full-Scene Veil', ()
     expect(dynNight.veil.opacity).toBeCloseTo(0.86, 2);
     expect(dynNight.fog['star-intensity']).toBeCloseTo(0.9, 2);
 
-    // Lit city streets at night & warm stone -> dark slate 3D buildings
+    // Lit city streets, water specular sheen & warm stone -> dark slate 3D buildings
     expect(dynNoon.city.roadNightMix).toBe(0);
     expect(dynNight.city.roadNightMix).toBe(1);
     expect(dynNight.city.arterialRoadColor.toLowerCase()).toBe('#fbbf24');
     expect(dynNight.city.minorRoadColor.toLowerCase()).toBe('#78350f');
+    expect(dynNoon.city.waterColor.toLowerCase()).toBe('#60a5fa');
+    expect(dynNight.city.waterColor.toLowerCase()).toBe('#06122b');
     expect(dynNoon.city.buildingBaseColor.toLowerCase()).toBe('#e5dec9');
     expect(dynNight.city.buildingBaseColor.toLowerCase()).toBe('#0f172a');
 

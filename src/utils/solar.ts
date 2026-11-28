@@ -30,6 +30,7 @@ export interface DynamicCityPalette {
   roadNightMix: number; // 0 (daylight >= 4°) .. 1 (night <= -8°)
   arterialRoadColor: string; // #F59E0B -> #FBBF24 golden streetlamp glow
   minorRoadColor: string; // #78350F muted warm amber
+  waterColor: string; // golden specular at sunrise/sunset, azure at noon, moonlit navy at night
   labelColor: string;
   labelHaloColor: string;
   buildingBaseColor: string; // #E5DEC9 warm stone (day) -> #0F172A slate (night)
@@ -228,6 +229,7 @@ interface PaletteStop {
   starIntensity: number;
   arterialRoadColor: string;
   minorRoadColor: string;
+  waterColor: string;
   labelColor: string;
   labelHaloColor: string;
   buildingBase: string;
@@ -252,6 +254,7 @@ const SOLAR_STOPS: PaletteStop[] = [
     starIntensity: 0.9,
     arterialRoadColor: '#FBBF24', // Warm luminous golden streetlamps
     minorRoadColor: '#78350F', // Soft warm amber minor streets
+    waterColor: '#06122B', // Rich moonlit navy
     labelColor: '#cbd5e1',
     labelHaloColor: '#040711',
     buildingBase: '#0F172A',
@@ -274,6 +277,7 @@ const SOLAR_STOPS: PaletteStop[] = [
     starIntensity: 0.62,
     arterialRoadColor: '#F59E0B',
     minorRoadColor: '#78350F',
+    waterColor: '#12264D', // Deep twilight reflection
     labelColor: '#e2e8f0',
     labelHaloColor: '#091024',
     buildingBase: '#162038',
@@ -296,6 +300,7 @@ const SOLAR_STOPS: PaletteStop[] = [
     starIntensity: 0.14,
     arterialRoadColor: '#F59E0B',
     minorRoadColor: '#92400E',
+    waterColor: '#D99152', // Warm golden-amber sunset/sunrise specular sheen
     labelColor: '#f8fafc',
     labelHaloColor: '#1c1917',
     buildingBase: '#9c8573',
@@ -318,6 +323,7 @@ const SOLAR_STOPS: PaletteStop[] = [
     starIntensity: 0.0,
     arterialRoadColor: '#fbbf24',
     minorRoadColor: '#e2d7c8',
+    waterColor: '#E5B075', // Golden hour warm river shimmer
     labelColor: '#1e293b',
     labelHaloColor: '#fff7ed',
     buildingBase: '#d8cbb8',
@@ -340,6 +346,7 @@ const SOLAR_STOPS: PaletteStop[] = [
     starIntensity: 0.0,
     arterialRoadColor: '#fde68a',
     minorRoadColor: '#ffffff',
+    waterColor: '#60A5FA', // Deep sunlit azure
     labelColor: '#1e293b',
     labelHaloColor: '#ffffff',
     buildingBase: '#E5DEC9', // Sunlit warm stone
@@ -447,6 +454,7 @@ export function computeSolarAtmosphere(
       roadNightMix,
       arterialRoadColor: lerpColor(s0.arterialRoadColor, s1.arterialRoadColor, localT),
       minorRoadColor: lerpColor(s0.minorRoadColor, s1.minorRoadColor, localT),
+      waterColor: lerpColor(s0.waterColor, s1.waterColor, localT),
       labelColor: lerpColor(s0.labelColor, s1.labelColor, localT),
       labelHaloColor: lerpColor(s0.labelHaloColor, s1.labelHaloColor, localT),
       buildingBaseColor: lerpColor(s0.buildingBase, s1.buildingBase, localT),

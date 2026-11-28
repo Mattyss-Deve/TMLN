@@ -1,6 +1,6 @@
 import type { AccentThemeId, AppSettings } from '../types/timeline';
 
-export const APP_VERSION = 'v1.6.0';
+export const APP_VERSION = 'v1.7.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;

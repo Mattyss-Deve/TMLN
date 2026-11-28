@@ -865,6 +865,20 @@ export default function App() {
         onMapError={handleMapError}
       />
 
+      {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (pointer-events-none) */}
+      {!cinemaMode && (
+        <>
+          <div
+            className="fixed top-0 left-0 right-0 h-14 sm:h-16 z-10 pointer-events-none tilt-shift-top"
+            aria-hidden="true"
+          />
+          <div
+            className="fixed bottom-0 left-0 right-0 h-16 sm:h-20 z-10 pointer-events-none tilt-shift-bottom"
+            aria-hidden="true"
+          />
+        </>
+      )}
+
       {/* Director's Cinema Mode Overlay (2.39:1 Letterbox + Scrub + Floating Title Card) */}
       <CinemaOverlay
         active={cinemaMode}

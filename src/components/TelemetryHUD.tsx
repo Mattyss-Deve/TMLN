@@ -29,6 +29,34 @@ interface TelemetryHUDProps {
 }
 
 /**
+ * Rolling tabular digit display: animates individual changed numerals vertically
+ * without horizontal layout jitter (`tabular-nums`).
+ */
+function RollingText({
+  value,
+  className = '',
+}: {
+  value: string;
+  className?: string;
+}) {
+  return (
+    <span className={`inline-flex items-baseline tabular-nums ${className}`}>
+      {Array.from(value).map((ch, idx) => {
+        const isDigit = ch >= '0' && ch <= '9';
+        return (
+          <span
+            key={isDigit ? `${idx}-${ch}` : `${idx}-sep`}
+            className={isDigit ? 'digit-roll' : 'inline-block'}
+          >
+            {ch === ' ' ? '\u00A0' : ch}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/**
  * Live Sun / Crescent Moon Horizon Arc Indicator.
  * Uses continuous `arcProgress` (0..1) so the Sun travels left->zenith->right
  * during daytime (elevation >= -2°) and a Crescent Moon travels smoothly across
@@ -38,13 +66,12 @@ function SolarHorizonArc({ solar }: { solar: SolarState }) {
   const color = solar.isNight ? '#c7d2fe' : getSolarPhaseAccent(solar.phase);
   const progress = clamp(solar.arcProgress, 0, 1);
 
-  // Horizon baseline at y=15 in 34x19 viewBox; semicircular sky arc spans x=4..30
   const cx = 17;
   const horizonY = 15;
   const rx = 12.5;
   const ry = 10.5;
 
-  const angle = Math.PI * (1 - progress); // PI (left) -> PI/2 (top) -> 0 (right)
+  const angle = Math.PI * (1 - progress);
   const orbX = Number((cx + rx * Math.cos(angle)).toFixed(2));
   const orbY = Number((horizonY - ry * Math.sin(angle)).toFixed(2));
 
@@ -62,7 +89,6 @@ function SolarHorizonArc({ solar }: { solar: SolarState }) {
         className="shrink-0 overflow-visible"
         aria-label={`Solar phase: ${solar.phase}`}
       >
-        {/* Sky dome dashed arc */}
         <path
           d="M 4.5 15 A 12.5 10.5 0 0 1 29.5 15"
           fill="none"
@@ -70,18 +96,16 @@ function SolarHorizonArc({ solar }: { solar: SolarState }) {
           strokeWidth="1.15"
           strokeDasharray="2 1.8"
         />
-        {/* Horizon reference line */}
         <line
           x1="2"
           y1="15"
           x2="32"
           y2="15"
-          stroke="rgba(255, 255, 255, 0.18)"
+          stroke="rgba(255, 255, 255, 0.16)"
           strokeWidth="1"
         />
 
         {solar.isNight ? (
-          /* Crisp Crescent Moon traveling across the night arc */
           <g transform={`translate(${orbX}, ${orbY})`}>
             <circle r="4.2" fill="#818cf8" opacity="0.22" />
             <path
@@ -90,7 +114,6 @@ function SolarHorizonArc({ solar }: { solar: SolarState }) {
             />
           </g>
         ) : (
-          /* Luminous Sun orb traveling across the day arc */
           <g transform={`translate(${orbX}, ${orbY})`}>
             <circle r="4.4" fill={color} opacity="0.24" />
             <circle r="2.35" fill={color} />
@@ -137,30 +160,29 @@ export function TelemetryHUD({
     : '';
   const isEditingVisit = Boolean(activeVisitKey && editingKey === activeVisitKey);
 
-  // Recomputed directly on every frame.currentTimeMs update for smooth real-time motion
   const solar = solarSync
     ? computeSolarState(frame.lat, frame.lng, frame.currentTimeMs)
     : null;
 
   return (
     <div className="flex flex-col items-end gap-1.5 pointer-events-none select-none max-w-full">
-      {/* Low-profile Horizontal Telemetry Instrument Bar */}
+      {/* Dissolved-Glass Telemetry Instrument Strip with Rolling Tabular Digits */}
       <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 sm:px-3 py-1.5 flex items-center gap-2 sm:gap-2.5">
-        {/* Live Sun/Moon Horizon Arc + Tabular Clock */}
         <div className="flex items-center gap-2 shrink-0">
           {solar && <SolarHorizonArc solar={solar} />}
-          <span className="text-xs sm:text-sm font-mono font-semibold text-white tabular-nums tracking-tight">
-            {formatClock(frame.currentTimeMs)}
-          </span>
+          <RollingText
+            value={formatClock(frame.currentTimeMs)}
+            className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight"
+          />
         </div>
 
         <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-        {/* Speed */}
         <div className="flex items-baseline gap-1 shrink-0">
-          <span className="text-xs sm:text-sm font-mono font-semibold text-slate-100 tabular-nums">
-            {formatSpeed(frame.speedKmh, units)}
-          </span>
+          <RollingText
+            value={formatSpeed(frame.speedKmh, units)}
+            className="text-xs sm:text-sm font-mono font-semibold text-slate-100"
+          />
           <span className="text-[10px] text-slate-400">
             {getSpeedUnitLabel(units)}
           </span>
@@ -168,16 +190,15 @@ export function TelemetryHUD({
 
         <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-        {/* Distance */}
         <div className="hidden xs:flex sm:flex items-baseline shrink-0">
-          <span className="text-xs sm:text-sm font-mono font-medium text-slate-200 tabular-nums">
-            {formatDistance(frame.cumulativeDistanceM, units)}
-          </span>
+          <RollingText
+            value={formatDistance(frame.cumulativeDistanceM, units)}
+            className="text-xs sm:text-sm font-mono font-medium text-slate-200"
+          />
         </div>
 
         <div className="hidden xs:block sm:block w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-        {/* Mode Badge */}
         <div
           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium shrink-0"
           style={{
@@ -191,7 +212,7 @@ export function TelemetryHUD({
         </div>
       </div>
 
-      {/* Compact Visit Chip (Only while dwelling at a place visit) */}
+      {/* Compact Visit Chip */}
       {activeVisit && (
         <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 py-1.5 max-w-[260px] sm:max-w-[320px]">
           {isEditingVisit ? (

@@ -1,6 +1,14 @@
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import type { AnimationController } from '../engine/animationController';
+import {
+  computeLookAheadMeters,
+  computeSpeedBreathingTargets,
+  createSpringCameraState,
+  offsetLatLngMeters,
+  stepAngleSpring,
+  stepCriticalSpring,
+} from '../engine/springCamera';
 import type {
   AppSettings,
   CameraMode,
@@ -13,7 +21,7 @@ import type {
 } from '../types/timeline';
 import { formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
-import { lerp, lerpAngle, MODE_COLORS } from '../utils/geo';
+import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
 import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
 import { ACCENT_THEMES } from '../utils/settings';
 import {
@@ -127,7 +135,10 @@ function applyAll3DBuildingsVisibility(map: maplibregl.Map, enable3D: boolean): 
   if (!layers) return;
   const vis = enable3D ? 'visible' : 'none';
   for (const layer of layers) {
-    if (layer.type === 'fill-extrusion') {
+    if (
+      layer.type === 'fill-extrusion' ||
+      layer.id === 'chronomap-3d-building-shadows'
+    ) {
       try {
         map.setLayoutProperty(layer.id, 'visibility', vis);
       } catch {
@@ -149,21 +160,28 @@ interface CachedLabelLayer {
   originalHalo: unknown;
 }
 
+interface CachedWaterLayer {
+  id: string;
+  originalColor: unknown;
+}
+
 /**
  * Inspects the loaded base style once on `style.load` to:
  * 1) Locate the first road/bridge/building/label layer so `chronomap-solar-veil`
  *    can be inserted directly beneath them (tinting 100% of land, water & parks).
- * 2) Cache all base road `line` layers and `symbol` layers with their original
- *    daytime colors so Dynamic mode can light up city streets at night cleanly.
+ * 2) Cache base road `line` layers, `water` fill layers (for sunrise/sunset specular
+ *    sheen), and `symbol` layers with their original daytime colors.
  */
 function inspectDynamicBaseLayers(map: maplibregl.Map): {
   firstOverlayLayerId?: string;
   roads: CachedRoadLayer[];
+  water: CachedWaterLayer[];
   labels: CachedLabelLayer[];
 } {
   const layers = map.getStyle()?.layers ?? [];
   let firstOverlayLayerId: string | undefined;
   const roads: CachedRoadLayer[] = [];
+  const water: CachedWaterLayer[] = [];
   const labels: CachedLabelLayer[] = [];
 
   for (const layer of layers) {
@@ -194,6 +212,10 @@ function inspectDynamicBaseLayers(map: maplibregl.Map): {
         lower.includes('minor') ||
         lower.includes('service'));
 
+    const isWaterFill =
+      layer.type === 'fill' &&
+      (lower.includes('water') || lower.includes('ocean') || lower.includes('river'));
+
     const isBuildingOrLabel =
       layer.type === 'fill-extrusion' ||
       layer.type === 'symbol' ||
@@ -205,7 +227,15 @@ function inspectDynamicBaseLayers(map: maplibregl.Map): {
       firstOverlayLayerId = id;
     }
 
-    if (isRoadLike && !lower.includes('casing') && !lower.includes('outline')) {
+    if (isWaterFill) {
+      let originalColor: unknown;
+      try {
+        originalColor = map.getPaintProperty(id, 'fill-color');
+      } catch {
+        originalColor = undefined;
+      }
+      water.push({ id, originalColor });
+    } else if (isRoadLike && !lower.includes('casing') && !lower.includes('outline')) {
       const isArterial =
         lower.includes('motorway') ||
         lower.includes('trunk') ||
@@ -234,12 +264,13 @@ function inspectDynamicBaseLayers(map: maplibregl.Map): {
     }
   }
 
-  return { firstOverlayLayerId, roads, labels };
+  return { firstOverlayLayerId, roads, water, labels };
 }
 
 /**
  * Applies full-scene Dynamic Day/Night lighting:
  * - Updates `chronomap-solar-veil` background layer beneath roads/buildings/labels
+ * - Grades water fill layers with golden sunrise/sunset specular sheen -> azure -> moonlit navy
  * - Lights up cached arterial & minor city roads with golden streetlamp glow below 4°
  * - Shifts 3D building extrusions from sunlit warm stone (#E5DEC9) to dark slate (#0F172A)
  *   with subtle warm/cyan architectural accents at night
@@ -248,6 +279,7 @@ function applyDynamicCityLighting(
   map: maplibregl.Map,
   atmo: SolarAtmosphere,
   roads: CachedRoadLayer[],
+  water: CachedWaterLayer[],
   labels: CachedLabelLayer[]
 ): void {
   const { veil, city } = atmo;
@@ -262,7 +294,17 @@ function applyDynamicCityLighting(
     }
   }
 
-  // 2. Lit city streets (golden streetlamp glow as elevation drops below 4°)
+  // 2. River & Water Specular Sheen (golden at sunrise/sunset, azure at noon, moonlit navy at night)
+  for (const w of water) {
+    if (!map.getLayer(w.id)) continue;
+    try {
+      map.setPaintProperty(w.id, 'fill-color', city.waterColor);
+    } catch {
+      // Skip incompatible water layers
+    }
+  }
+
+  // 3. Lit city streets (golden streetlamp glow as elevation drops below 4°)
   const lightUpStreets = city.roadNightMix > 0.02;
   for (const road of roads) {
     if (!map.getLayer(road.id)) continue;
@@ -285,7 +327,7 @@ function applyDynamicCityLighting(
     }
   }
 
-  // 3. Legible labels in twilight & midnight
+  // 4. Legible labels in twilight & midnight
   const tintLabels = atmo.darkness > 0.28;
   for (const lbl of labels) {
     if (!map.getLayer(lbl.id)) continue;
@@ -314,7 +356,7 @@ function applyDynamicCityLighting(
     }
   }
 
-  // 4. 3D building extrusions: sunlit warm stone by day -> dark slate + architectural accents at night
+  // 5. 3D building extrusions: sunlit warm stone by day -> dark slate + architectural accents at night
   const buildingColorExpr = [
     'interpolate',
     ['linear'],
@@ -366,19 +408,10 @@ interface VisitMarkerHandle {
   marker: maplibregl.Marker;
   rootEl: HTMLButtonElement;
   ringEl: HTMLDivElement;
-  dotEl: HTMLDivElement;
+  pillarEl: HTMLDivElement;
+  crownEl: HTMLDivElement;
   labelEl: HTMLDivElement;
-}
-
-function getTargetZoomForFrame(frame: TelemetryFrame, isDrone = false): number {
-  let base: number;
-  if (frame.mode === 'FLYING' || frame.speedKmh > 220) base = 7.6;
-  else if (frame.mode === 'TRANSIT' || frame.speedKmh > 95) base = 11.8;
-  else if (frame.mode === 'DRIVING' || frame.speedKmh > 28) base = 13.4;
-  else if (frame.mode === 'CYCLING' || frame.speedKmh > 7) base = 14.8;
-  else base = 15.8;
-
-  return isDrone ? Math.min(18, base + 1.2) : base;
+  litState: 'idle' | 'near' | 'docked';
 }
 
 function getCameraPitchForMode(mode: CameraMode, enable3D: boolean): number {
@@ -391,20 +424,20 @@ function getCameraPitchForMode(mode: CameraMode, enable3D: boolean): number {
 
 function createPuckElement() {
   const root = document.createElement('div');
-  root.className = 'relative w-20 h-20 pointer-events-none select-none';
+  root.className = 'relative w-24 h-24 pointer-events-none select-none';
 
   // Ambient Night Ground Light Pool around puck (crossfades in at night)
   const groundPool = document.createElement('div');
   groundPool.style.position = 'absolute';
   groundPool.style.left = '50%';
   groundPool.style.top = '50%';
-  groundPool.style.width = '78px';
-  groundPool.style.height = '78px';
+  groundPool.style.width = '82px';
+  groundPool.style.height = '82px';
   groundPool.style.transform = 'translate(-50%, -50%)';
   groundPool.style.borderRadius = '9999px';
   groundPool.style.pointerEvents = 'none';
   groundPool.style.background =
-    'radial-gradient(circle, rgba(254, 243, 199, 0.44) 0%, rgba(251, 191, 36, 0.18) 42%, rgba(251, 191, 36, 0) 74%)';
+    'radial-gradient(circle, rgba(254, 243, 199, 0.46) 0%, rgba(251, 191, 36, 0.18) 44%, rgba(251, 191, 36, 0) 76%)';
   groundPool.style.opacity = '0';
   groundPool.style.transition = 'opacity 260ms ease';
 
@@ -413,13 +446,13 @@ function createPuckElement() {
   headlamp.style.position = 'absolute';
   headlamp.style.left = '50%';
   headlamp.style.top = '50%';
-  headlamp.style.width = '144px';
-  headlamp.style.height = '144px';
+  headlamp.style.width = '148px';
+  headlamp.style.height = '148px';
   headlamp.style.transform = 'translate(-50%, -50%)';
   headlamp.style.borderRadius = '9999px';
   headlamp.style.pointerEvents = 'none';
   headlamp.style.background =
-    'conic-gradient(from -34deg at 50% 50%, rgba(254, 249, 195, 0) 0deg, rgba(254, 240, 138, 0.48) 18deg, rgba(255, 255, 255, 0.82) 34deg, rgba(254, 240, 138, 0.48) 50deg, rgba(254, 249, 195, 0) 68deg, transparent 69deg)';
+    'conic-gradient(from -34deg at 50% 50%, rgba(254, 249, 195, 0) 0deg, rgba(254, 240, 138, 0.48) 18deg, rgba(255, 255, 255, 0.85) 34deg, rgba(254, 240, 138, 0.48) 50deg, rgba(254, 249, 195, 0) 68deg, transparent 69deg)';
   headlamp.style.maskImage =
     'radial-gradient(circle at 50% 50%, rgba(0,0,0,0.98) 6%, rgba(0,0,0,0.62) 48%, rgba(0,0,0,0) 78%)';
   headlamp.style.webkitMaskImage =
@@ -432,8 +465,8 @@ function createPuckElement() {
   shadow.style.position = 'absolute';
   shadow.style.left = '50%';
   shadow.style.top = '50%';
-  shadow.style.width = '18px';
-  shadow.style.height = '18px';
+  shadow.style.width = '22px';
+  shadow.style.height = '22px';
   shadow.style.borderRadius = '9999px';
   shadow.style.background =
     'radial-gradient(circle, rgba(2, 6, 23, 0.78) 0%, rgba(2, 6, 23, 0) 72%)';
@@ -443,62 +476,96 @@ function createPuckElement() {
   shadow.style.pointerEvents = 'none';
   shadow.style.transition = 'opacity 240ms ease';
 
+  // Stationary Sonar Stop Rings (emitted smoothly when speed < 1.5 km/h at visits)
+  const sonarWrap = document.createElement('div');
+  sonarWrap.style.position = 'absolute';
+  sonarWrap.style.inset = '0';
+  sonarWrap.style.pointerEvents = 'none';
+  sonarWrap.style.opacity = '0';
+  sonarWrap.style.transition = 'opacity 240ms ease';
+
   const sonar = document.createElement('div');
   sonar.className =
-    'puck-sonar-ring absolute left-1/2 top-1/2 w-9 h-9 rounded-full';
-  sonar.style.backgroundColor = 'rgba(34, 211, 238, 0.35)';
+    'puck-sonar-ring absolute left-1/2 top-1/2 w-10 h-10 rounded-full border';
+  sonar.style.borderColor = '#22d3ee';
+  sonar.style.backgroundColor = 'rgba(34, 211, 238, 0.22)';
+
+  const sonar2 = document.createElement('div');
+  sonar2.className =
+    'puck-sonar-ring-delay absolute left-1/2 top-1/2 w-10 h-10 rounded-full border';
+  sonar2.style.borderColor = '#22d3ee';
+  sonar2.style.backgroundColor = 'rgba(34, 211, 238, 0.14)';
+
+  sonarWrap.appendChild(sonar);
+  sonarWrap.appendChild(sonar2);
+
+  // 3D Perspective-Tilted Aerodynamic Directional Chevron (banks ±14° into turns)
+  const chevronWrap = document.createElement('div');
+  chevronWrap.style.position = 'absolute';
+  chevronWrap.style.left = '50%';
+  chevronWrap.style.top = '50%';
+  chevronWrap.style.width = '34px';
+  chevronWrap.style.height = '34px';
+  chevronWrap.style.marginLeft = '-17px';
+  chevronWrap.style.marginTop = '-17px';
+  chevronWrap.style.transform = 'perspective(220px) rotateX(18deg) rotateZ(0deg)';
+  chevronWrap.style.transformStyle = 'preserve-3d';
+  chevronWrap.style.willChange = 'transform';
 
   const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 80 80');
-  svg.setAttribute('width', '80');
-  svg.setAttribute('height', '80');
-  svg.style.position = 'absolute';
-  svg.style.inset = '0';
-  svg.style.pointerEvents = 'none';
+  const chevronSvg = document.createElementNS(ns, 'svg');
+  chevronSvg.setAttribute('viewBox', '0 0 36 36');
+  chevronSvg.setAttribute('width', '34');
+  chevronSvg.setAttribute('height', '34');
+  chevronSvg.style.filter = 'drop-shadow(0 3px 8px rgba(34, 211, 238, 0.72))';
 
-  const defs = document.createElementNS(ns, 'defs');
-  const grad = document.createElementNS(ns, 'linearGradient');
-  grad.setAttribute('id', 'puck-cone-grad');
-  grad.setAttribute('x1', '50%');
-  grad.setAttribute('y1', '50%');
-  grad.setAttribute('x2', '50%');
-  grad.setAttribute('y2', '0%');
+  // Left wing (luminous mode color)
+  const leftWing = document.createElementNS(ns, 'path');
+  leftWing.setAttribute('d', 'M18 3 L6 29 L18 22.5 Z');
+  leftWing.setAttribute('fill', '#22d3ee');
+  leftWing.setAttribute('stroke', '#ffffff');
+  leftWing.setAttribute('stroke-width', '1.25');
+  leftWing.setAttribute('stroke-linejoin', 'round');
 
-  const stopStart = document.createElementNS(ns, 'stop');
-  stopStart.setAttribute('offset', '0%');
-  stopStart.setAttribute('stop-color', '#22d3ee');
-  stopStart.setAttribute('stop-opacity', '0.68');
+  // Right wing (slightly deeper faceted shade for true 3D origami ridge)
+  const rightWing = document.createElementNS(ns, 'path');
+  rightWing.setAttribute('d', 'M18 3 L30 29 L18 22.5 Z');
+  rightWing.setAttribute('fill', '#0ea5e9');
+  rightWing.setAttribute('stroke', '#ffffff');
+  rightWing.setAttribute('stroke-width', '1.25');
+  rightWing.setAttribute('stroke-linejoin', 'round');
 
-  const stopEnd = document.createElementNS(ns, 'stop');
-  stopEnd.setAttribute('offset', '100%');
-  stopEnd.setAttribute('stop-color', '#22d3ee');
-  stopEnd.setAttribute('stop-opacity', '0');
+  // Crisp center spine specular glint
+  const spine = document.createElementNS(ns, 'path');
+  spine.setAttribute('d', 'M18 4.5 L18 22');
+  spine.setAttribute('stroke', 'rgba(255,255,255,0.92)');
+  spine.setAttribute('stroke-width', '1.4');
+  spine.setAttribute('stroke-linecap', 'round');
 
-  grad.appendChild(stopStart);
-  grad.appendChild(stopEnd);
-  defs.appendChild(grad);
-  svg.appendChild(defs);
-
-  const cone = document.createElementNS(ns, 'path');
-  cone.setAttribute('d', 'M40 40 L21 6 A34 34 0 0 1 59 6 Z');
-  cone.setAttribute('fill', 'url(#puck-cone-grad)');
-  svg.appendChild(cone);
-
-  const dot = document.createElement('div');
-  dot.className =
-    'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full border-2 border-white transition-colors duration-150';
-  dot.style.backgroundColor = '#22d3ee';
-  dot.style.boxShadow = '0 0 14px #22d3ee';
+  chevronSvg.appendChild(leftWing);
+  chevronSvg.appendChild(rightWing);
+  chevronSvg.appendChild(spine);
+  chevronWrap.appendChild(chevronSvg);
 
   root.appendChild(groundPool);
   root.appendChild(headlamp);
   root.appendChild(shadow);
-  root.appendChild(sonar);
-  root.appendChild(svg);
-  root.appendChild(dot);
+  root.appendChild(sonarWrap);
+  root.appendChild(chevronWrap);
 
-  return { root, groundPool, headlamp, shadow, sonar, dot, stopStart, stopEnd };
+  return {
+    root,
+    groundPool,
+    headlamp,
+    shadow,
+    sonarWrap,
+    sonar,
+    sonar2,
+    chevronWrap,
+    chevronSvg,
+    leftWing,
+    rightWing,
+  };
 }
 
 export function MapCanvas({
@@ -582,6 +649,7 @@ export function MapCanvas({
   const lastTrailUpdateMsRef = useRef<number>(0);
   const lastTrailKeyRef = useRef<string>('');
   const cachedRoadLayersRef = useRef<CachedRoadLayer[]>([]);
+  const cachedWaterLayersRef = useRef<CachedWaterLayer[]>([]);
   const cachedLabelLayersRef = useRef<CachedLabelLayer[]>([]);
 
   const lastSolarUpdateRef = useRef<{
@@ -603,55 +671,82 @@ export function MapCanvas({
     groundPool: HTMLDivElement;
     headlamp: HTMLDivElement;
     shadow: HTMLDivElement;
+    sonarWrap: HTMLDivElement;
     sonar: HTMLDivElement;
-    dot: HTMLDivElement;
-    stopStart: SVGStopElement;
-    stopEnd: SVGStopElement;
+    sonar2: HTMLDivElement;
+    chevronWrap: HTMLDivElement;
+    chevronSvg: SVGSVGElement;
+    leftWing: SVGPathElement;
+    rightWing: SVGPathElement;
     lastMode?: TransportMode;
+    lastBearing?: number;
+    bankDeg: number;
+    lastMotionTsMs: number;
   } | null>(null);
 
   const visitHandlesRef = useRef<VisitMarkerHandle[]>([]);
-  const activeVisitIdRef = useRef<string | null>(null);
-
-  const chaseCameraRef = useRef<{
-    zoom: number;
-    bearing: number;
-    pitch: number;
-    initialized: boolean;
-    transitionUntilMs: number;
-  }>({
-    zoom: 14,
-    bearing: 0,
-    pitch: 50,
-    initialized: false,
-    transitionUntilMs: 0,
-  });
-
-  const frameVisitHighlight = useCallback((activeVisitId: string | null) => {
-    if (activeVisitIdRef.current === activeVisitId) return;
-    activeVisitIdRef.current = activeVisitId;
-
-    for (const handle of visitHandlesRef.current) {
-      const isActive = handle.visit.id === activeVisitId;
-      handle.ringEl.style.opacity = isActive ? '1' : '0';
-      handle.dotEl.style.transform = isActive ? 'scale(1.35)' : 'scale(1)';
-      handle.dotEl.style.borderColor = isActive ? '#34d399' : 'rgba(255,255,255,0.85)';
-      handle.dotEl.style.backgroundColor = isActive ? '#34d399' : '#0f172a';
-      handle.labelEl.style.opacity = isActive ? '1' : '';
-      handle.labelEl.style.transform = isActive
-        ? 'translate(-50%, 0) scale(1.04)'
-        : 'translate(-50%, 0) scale(1)';
-      handle.labelEl.style.borderColor = isActive
-        ? 'rgba(52, 211, 153, 0.7)'
-        : 'rgba(255, 255, 255, 0.14)';
-    }
-  }, []);
+  const springCamRef = useRef(createSpringCameraState());
 
   /**
-   * Updates the active traveled trail from a pre-allocated coordinate slice
-   * (0..bakedIndex + exact interpolated [lng, lat] tip) at a steady 30fps
-   * (or immediately on scrub/seek). Guarantees the multi-colored trail never
-   * disappears and stays 100% locked to the moving puck.
+   * Illuminates vertical light-pillar beacons whenever the puck docks at a visit
+   * or approaches within 120m.
+   */
+  const updateVisitBeacons = useCallback(
+    (activeVisitId: string | null, puckLat: number, puckLng: number) => {
+      for (const handle of visitHandlesRef.current) {
+        const isDocked = handle.visit.id === activeVisitId;
+        const distM = isDocked
+          ? 0
+          : haversineMeters(puckLat, puckLng, handle.visit.lat, handle.visit.lng);
+        const nextState: 'idle' | 'near' | 'docked' = isDocked
+          ? 'docked'
+          : distM <= 120
+            ? 'near'
+            : 'idle';
+
+        if (handle.litState === nextState) continue;
+        handle.litState = nextState;
+
+        if (nextState === 'docked') {
+          handle.ringEl.style.opacity = '1';
+          handle.pillarEl.style.height = '44px';
+          handle.pillarEl.style.opacity = '1';
+          handle.pillarEl.style.boxShadow = '0 0 14px rgba(52, 211, 153, 0.95)';
+          handle.crownEl.style.transform = 'translateX(-50%) scale(1.45)';
+          handle.crownEl.style.backgroundColor = '#34d399';
+          handle.crownEl.style.boxShadow = '0 0 14px #34d399';
+          handle.labelEl.style.opacity = '1';
+          handle.labelEl.style.borderColor = 'rgba(52, 211, 153, 0.72)';
+        } else if (nextState === 'near') {
+          handle.ringEl.style.opacity = '0.72';
+          handle.pillarEl.style.height = '34px';
+          handle.pillarEl.style.opacity = '0.92';
+          handle.pillarEl.style.boxShadow = '0 0 10px rgba(34, 211, 238, 0.75)';
+          handle.crownEl.style.transform = 'translateX(-50%) scale(1.2)';
+          handle.crownEl.style.backgroundColor = '#22d3ee';
+          handle.crownEl.style.boxShadow = '0 0 10px #22d3ee';
+          handle.labelEl.style.opacity = '0.95';
+          handle.labelEl.style.borderColor = 'rgba(34, 211, 238, 0.55)';
+        } else {
+          handle.ringEl.style.opacity = '0';
+          handle.pillarEl.style.height = '24px';
+          handle.pillarEl.style.opacity = '0.62';
+          handle.pillarEl.style.boxShadow = 'none';
+          handle.crownEl.style.transform = 'translateX(-50%) scale(1)';
+          handle.crownEl.style.backgroundColor = '#e2e8f0';
+          handle.crownEl.style.boxShadow = '0 0 6px rgba(255, 255, 255, 0.55)';
+          handle.labelEl.style.opacity = '';
+          handle.labelEl.style.borderColor = 'rgba(255, 255, 255, 0.14)';
+        }
+      }
+    },
+    []
+  );
+
+  /**
+   * Updates the 3-layered kinetic traveled trajectory AND high-energy trailing
+   * comet head (last ~120 baked points) at a steady 30fps (immediate on scrub/seek),
+   * scaling comet bloom radius & brightness dynamically with real-time velocity.
    */
   const updateActiveRouteTrail = useCallback(
     (map: maplibregl.Map, frame: TelemetryFrame, force = false) => {
@@ -670,13 +765,49 @@ export function MapCanvas({
       lastTrailUpdateMsRef.current = now;
       lastTrailKeyRef.current = key;
       activeSource.setData(controller.buildTraveledGeoJson(frame));
+
+      const cometSource = map.getSource('active-comet') as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      if (cometSource) {
+        cometSource.setData(controller.buildCometHeadGeoJson(frame, 120));
+      }
+
+      // Dynamically swell comet head bloom & core brightness with real-time velocity
+      const curSettings = settingsRef.current;
+      const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
+      if (map.getLayer('chronomap-comet-bloom')) {
+        map.setPaintProperty(
+          'chronomap-comet-bloom',
+          'line-width',
+          curSettings.routeWidth * (2.6 + speedNorm * 2.2)
+        );
+        map.setPaintProperty(
+          'chronomap-comet-bloom',
+          'line-opacity',
+          curSettings.routeGlow ? Number((0.44 + speedNorm * 0.36).toFixed(2)) : 0
+        );
+      }
+      if (map.getLayer('chronomap-comet-core')) {
+        map.setPaintProperty(
+          'chronomap-comet-core',
+          'line-width',
+          Math.max(1.6, curSettings.routeWidth * (0.48 + speedNorm * 0.32))
+        );
+        map.setPaintProperty(
+          'chronomap-comet-core',
+          'line-opacity',
+          Number((0.76 + speedNorm * 0.24).toFixed(2))
+        );
+      }
     },
     [controller]
   );
 
   /**
-   * 60fps animation frame handler: updates puck at 60fps, active route trail at 30fps,
-   * solar-synced Dynamic Day/Night lighting, and smooth camera tracking.
+   * 60fps animation frame handler: updates 3D banking chevron puck & sonar rings
+   * at 60fps, comet-tail energy ribbon at 30fps, Dynamic lighting, proximity beacons,
+   * and critically damped spring-damper camera physics with look-ahead lead.
    */
   const applyFrameToMap = useCallback(
     (frame: TelemetryFrame) => {
@@ -686,28 +817,59 @@ export function MapCanvas({
       const currentTrip = tripRef.current;
       if (!currentTrip || currentTrip.id !== frame.tripId) return;
 
-      // 1. Exact pre-allocated route tail update (30fps during playback, immediate when scrubbing)
+      const curSettings = settingsRef.current;
+      const nowPerf = performance.now();
+
+      // 1. Kinetic comet-tail route update (30fps during playback, immediate when scrubbing)
       updateActiveRouteTrail(map, frame, !frame.isPlaying);
 
-      // 2. Direct 60fps DOM marker positioning & directional cone rotation
+      // 2. Direct 60fps 3D perspective chevron positioning, turn banking (±14°) & stop sonar
       const puck = puckRef.current;
       if (puck) {
         puck.marker.setLngLat([frame.lng, frame.lat]);
         puck.marker.setRotation(frame.bearing);
 
+        const dtPuckSec = clamp((nowPerf - puck.lastMotionTsMs) / 1000, 0.004, 0.05);
+        puck.lastMotionTsMs = nowPerf;
+        let targetBank = 0;
+        if (puck.lastBearing !== undefined && frame.speedKmh >= 1.5) {
+          let deltaDeg = ((frame.bearing - puck.lastBearing + 540) % 360) - 180;
+          if (deltaDeg < -180) deltaDeg += 360;
+          const turnRate = deltaDeg / dtPuckSec; // deg/sec
+          targetBank = clamp(turnRate * 0.16, -14, 14);
+        }
+        puck.lastBearing = frame.bearing;
+        puck.bankDeg += (targetBank - puck.bankDeg) * Math.min(1, dtPuckSec * 12);
+
+        const tiltX = curSettings.enable3D ? 24 : 8;
+        puck.chevronWrap.style.transform = `perspective(220px) rotateX(${tiltX}deg) rotateY(${(
+          puck.bankDeg * 1.15
+        ).toFixed(1)}deg) rotateZ(${(puck.bankDeg * 0.45).toFixed(1)}deg)`;
+
+        // Smoothly emit expanding sonar rings whenever stationary (speed < 1.5 km/h)
+        const isStationary = frame.speedKmh < 1.5 || frame.mode === 'STILL';
+        puck.sonarWrap.style.opacity = isStationary ? '1' : '0';
+
         if (puck.lastMode !== frame.mode) {
           puck.lastMode = frame.mode;
           const color = MODE_COLORS[frame.mode];
-          puck.dot.style.backgroundColor = color;
-          puck.dot.style.boxShadow = `0 0 16px ${color}`;
-          puck.sonar.style.backgroundColor = `${color}55`;
-          puck.stopStart.setAttribute('stop-color', color);
-          puck.stopEnd.setAttribute('stop-color', color);
+          puck.leftWing.setAttribute('fill', color);
+          puck.rightWing.setAttribute('fill', color);
+          puck.rightWing.setAttribute('fill-opacity', '0.72');
+          puck.chevronSvg.style.filter = `drop-shadow(0 3px 9px ${color})`;
+          puck.sonar.style.borderColor = color;
+          puck.sonar.style.backgroundColor = `${color}36`;
+          puck.sonar2.style.borderColor = color;
+          puck.sonar2.style.backgroundColor = `${color}22`;
         }
       }
 
-      // 3. Highlight active place visit marker
-      frameVisitHighlight(frame.activeVisit ? frame.activeVisit.id : null);
+      // 3. Illuminate Vertical Light Beacons within 120m or docked
+      updateVisitBeacons(
+        frame.activeVisit ? frame.activeVisit.id : null,
+        frame.lat,
+        frame.lng
+      );
 
       // 3b. Mechanical segment / visit arrival haptic pulse during active playback
       const curVisitId = frame.activeVisit ? frame.activeVisit.id : null;
@@ -726,8 +888,6 @@ export function MapCanvas({
       };
 
       // 3c. Dedicated Dynamic Day/Night Full-Scene Lighting & Puck Headlamp/Shadow
-      const curSettings = settingsRef.current;
-      const nowPerf = performance.now();
       const prevSolar = lastSolarUpdateRef.current;
       const isDynamicMode = curSettings.mapStyle === 'DYNAMIC';
 
@@ -735,7 +895,6 @@ export function MapCanvas({
         const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
         const atmo = computeSolarAtmosphere(solar, curSettings.mapStyle);
 
-        // Update puck sun-tracked shadow & night headlamp + ambient ground pool every frame
         if (puckRef.current) {
           const rad = (-frame.bearing * Math.PI) / 180;
           const localDx =
@@ -778,19 +937,19 @@ export function MapCanvas({
               mapWithFog.setFog(atmo.fog);
             }
 
-            // Full-world solar veil + lit city streets + 3D buildings shading
             applyDynamicCityLighting(
               map,
               atmo,
               cachedRoadLayersRef.current,
+              cachedWaterLayersRef.current,
               cachedLabelLayersRef.current
             );
 
-            if (map.getLayer('active-route-glow') && curSettings.routeGlow) {
+            if (map.getLayer('chronomap-route-bloom') && curSettings.routeGlow) {
               map.setPaintProperty(
-                'active-route-glow',
+                'chronomap-route-bloom',
                 'line-opacity',
-                Math.min(0.88, Number((0.5 * atmo.routeGlowOpacityBoost).toFixed(2)))
+                Math.min(0.84, Number((0.46 * atmo.routeGlowOpacityBoost).toFixed(2)))
               );
             }
           } catch {
@@ -798,7 +957,6 @@ export function MapCanvas({
           }
         }
       } else {
-        // Static modes (Night, Day, Satellite): clean, faithful styling
         if (puckRef.current) {
           puckRef.current.shadow.style.opacity = '0';
           puckRef.current.headlamp.style.opacity =
@@ -824,11 +982,11 @@ export function MapCanvas({
             if (map.getLayer('chronomap-solar-veil')) {
               map.setPaintProperty('chronomap-solar-veil', 'background-opacity', 0);
             }
-            if (map.getLayer('active-route-glow')) {
+            if (map.getLayer('chronomap-route-bloom')) {
               map.setPaintProperty(
-                'active-route-glow',
+                'chronomap-route-bloom',
                 'line-opacity',
-                curSettings.routeGlow ? 0.52 : 0
+                curSettings.routeGlow ? 0.46 : 0
               );
             }
           } catch {
@@ -837,96 +995,96 @@ export function MapCanvas({
         }
       }
 
-      // 4. Camera Chase / Drone Chase / Director's Cinema tracking (paused during corridor pre-staging)
+      // 4. Critically Damped Spring-Damper Camera Physics with Look-Ahead & Speed Breathing
       if (isStagingRef.current) return;
 
       const mode = cameraModeRef.current;
       const inCinemaDirector = cinemaModeRef.current && mode !== 'FREE';
       if (mode === 'CHASE' || mode === 'DRONE' || inCinemaDirector) {
-        const now = performance.now();
-        if (now < chaseCameraRef.current.transitionUntilMs) {
+        const cam = springCamRef.current;
+        if (nowPerf < cam.transitionUntilMs) {
+          cam.lastTimestampMs = nowPerf;
           return;
         }
 
         const isDrone = mode === 'DRONE' || inCinemaDirector;
-        const isSlowOrVisit =
-          frame.mode === 'STILL' || frame.mode === 'WALKING' || frame.speedKmh < 8;
-        const isFastTransit =
-          frame.mode === 'TRANSIT' ||
-          frame.mode === 'DRIVING' ||
-          frame.mode === 'FLYING' ||
-          frame.speedKmh >= 25;
+        const breathing = computeSpeedBreathingTargets(
+          frame.speedKmh,
+          frame.mode,
+          curSettings.enable3D,
+          isDrone
+        );
 
-        let targetZoom = getTargetZoomForFrame(frame, isDrone);
-        let targetPitch = getCameraPitchForMode(mode, curSettings.enable3D);
+        let targetZoom = breathing.zoom;
+        let targetPitch = breathing.pitch;
         let targetBearing =
-          frame.mode === 'STILL' ? chaseCameraRef.current.bearing : frame.bearing;
+          frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
 
         if (inCinemaDirector) {
-          const driftDeg = Math.sin((now / 25000) * Math.PI * 2) * 18;
+          const driftDeg = Math.sin((nowPerf / 25000) * Math.PI * 2) * 18;
           const baseHeading =
-            frame.mode === 'STILL' ? chaseCameraRef.current.bearing : frame.bearing;
+            frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
           targetBearing = (baseHeading + driftDeg + 360) % 360;
-
-          if (!curSettings.enable3D) {
-            targetPitch = 0;
-          } else if (isSlowOrVisit) {
-            targetPitch = 58;
-            targetZoom = Math.min(18.2, targetZoom + 0.45);
-          } else if (isFastTransit) {
-            targetPitch = 46;
-            targetZoom = Math.max(7.2, targetZoom - 0.35);
+          if (curSettings.enable3D) {
+            if (frame.mode === 'STILL' || frame.mode === 'WALKING' || frame.speedKmh < 8) {
+              targetPitch = 58;
+              targetZoom = Math.min(18.0, targetZoom + 0.35);
+            } else if (frame.speedKmh >= 25) {
+              targetPitch = 46;
+            }
           } else {
-            targetPitch = 52;
+            targetPitch = 0;
           }
         }
 
-        if (!chaseCameraRef.current.initialized) {
-          chaseCameraRef.current.zoom = targetZoom;
-          chaseCameraRef.current.bearing = targetBearing;
-          chaseCameraRef.current.pitch = targetPitch;
-          chaseCameraRef.current.initialized = true;
+        // Velocity-scaled look-ahead lead (15m..65m forward along smoothed heading)
+        const leadMeters = computeLookAheadMeters(
+          frame.speedKmh,
+          frame.mode !== 'STILL' && frame.mode !== 'FLYING'
+        );
+        const leadCenter = offsetLatLngMeters(
+          frame.lat,
+          frame.lng,
+          frame.bearing,
+          isDrone ? leadMeters * 1.15 : leadMeters
+        );
+
+        if (!cam.initialized) {
+          cam.lng = { value: leadCenter.lng, velocity: 0 };
+          cam.lat = { value: leadCenter.lat, velocity: 0 };
+          cam.bearing = { value: targetBearing, velocity: 0 };
+          cam.zoom = { value: targetZoom, velocity: 0 };
+          cam.pitch = { value: targetPitch, velocity: 0 };
+          cam.lastTimestampMs = nowPerf;
+          cam.initialized = true;
         } else {
-          chaseCameraRef.current.zoom = lerp(
-            chaseCameraRef.current.zoom,
-            targetZoom,
-            isDrone ? 0.08 : 0.055
-          );
-          chaseCameraRef.current.pitch = lerp(
-            chaseCameraRef.current.pitch,
-            targetPitch,
-            0.07
-          );
+          // Clamped dt <= 0.05s guarantees zero overshoot on frame spikes
+          const dtSec = clamp((nowPerf - cam.lastTimestampMs) / 1000, 0.004, 0.05);
+          cam.lastTimestampMs = nowPerf;
+
+          cam.lng = stepCriticalSpring(cam.lng, leadCenter.lng, 0.24, dtSec);
+          cam.lat = stepCriticalSpring(cam.lat, leadCenter.lat, 0.24, dtSec);
+          cam.zoom = stepCriticalSpring(cam.zoom, targetZoom, 0.55, dtSec);
+          cam.pitch = stepCriticalSpring(cam.pitch, targetPitch, 0.48, dtSec);
           if (frame.mode !== 'STILL' || inCinemaDirector) {
-            chaseCameraRef.current.bearing = lerpAngle(
-              chaseCameraRef.current.bearing,
+            cam.bearing = stepAngleSpring(
+              cam.bearing,
               targetBearing,
-              inCinemaDirector ? 0.06 : isDrone ? 0.12 : 0.07
+              inCinemaDirector ? 0.65 : isDrone ? 0.38 : 0.45,
+              dtSec
             );
           }
         }
 
-        let centerLng = frame.lng;
-        let centerLat = frame.lat;
-
-        if (isDrone && frame.mode !== 'STILL') {
-          const rad = (chaseCameraRef.current.bearing * Math.PI) / 180;
-          const aheadDeg = frame.mode === 'FLYING' ? 0.014 : 0.00032;
-          centerLat += Math.cos(rad) * aheadDeg;
-          centerLng +=
-            (Math.sin(rad) * aheadDeg) /
-            Math.max(0.25, Math.cos((frame.lat * Math.PI) / 180));
-        }
-
         map.jumpTo({
-          center: [centerLng, centerLat],
-          zoom: chaseCameraRef.current.zoom,
-          pitch: chaseCameraRef.current.pitch,
-          bearing: chaseCameraRef.current.bearing,
+          center: [cam.lng.value, cam.lat.value],
+          zoom: cam.zoom.value,
+          pitch: cam.pitch.value,
+          bearing: cam.bearing.value,
         });
       }
     },
-    [frameVisitHighlight, updateActiveRouteTrail]
+    [updateVisitBeacons, updateActiveRouteTrail]
   );
 
   /**
@@ -942,9 +1100,10 @@ export function MapCanvas({
       const snap = controller.getSnapshot();
 
       // 0. Inspect base style layers once & insert full-world `chronomap-solar-veil`
-      //    background layer directly beneath roads, bridges, buildings, labels & routes
-      const { firstOverlayLayerId, roads, labels } = inspectDynamicBaseLayers(map);
+      const { firstOverlayLayerId, roads, water, labels } =
+        inspectDynamicBaseLayers(map);
       cachedRoadLayersRef.current = roads;
+      cachedWaterLayersRef.current = water;
       cachedLabelLayersRef.current = labels;
 
       if (!map.getLayer('chronomap-solar-veil')) {
@@ -973,7 +1132,7 @@ export function MapCanvas({
         }
       }
 
-      // 1. OpenFreeMap Planet vector source for zoom-faded 3D extruded buildings
+      // 1. OpenFreeMap Planet vector source: Ground-Contact AO Shadows + Architectural 3D Buildings
       if (!map.getSource('openfreemap-3d')) {
         map.addSource('openfreemap-3d', {
           type: 'vector',
@@ -981,10 +1140,28 @@ export function MapCanvas({
         });
       }
 
+      if (!map.getLayer('chronomap-3d-building-shadows')) {
+        map.addLayer({
+          id: 'chronomap-3d-building-shadows',
+          type: 'fill',
+          source: 'openfreemap-3d',
+          'source-layer': 'building',
+          minzoom: 13.5,
+          layout: {
+            visibility: curSettings.enable3D ? 'visible' : 'none',
+          },
+          paint: {
+            'fill-color': '#020409',
+            'fill-opacity': 0.32,
+            'fill-translate': [4, 5],
+          },
+        });
+      }
+
       if (!map.getLayer('chronomap-3d-buildings')) {
         const buildingColor =
-          curSettings.mapStyle === 'DAYLIGHT'
-            ? '#cbd5e1'
+          curSettings.mapStyle === 'DAYLIGHT' || curSettings.mapStyle === 'DYNAMIC'
+            ? '#E5DEC9'
             : curSettings.mapStyle === 'SATELLITE'
               ? '#1e293b'
               : '#162235';
@@ -999,6 +1176,7 @@ export function MapCanvas({
           },
           paint: {
             'fill-extrusion-color': buildingColor,
+            'fill-extrusion-vertical-gradient': true,
             'fill-extrusion-height': [
               'interpolate',
               ['linear'],
@@ -1018,7 +1196,7 @@ export function MapCanvas({
               ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
             ],
             'fill-extrusion-opacity':
-              curSettings.mapStyle === 'SATELLITE' ? 0.56 : 0.72,
+              curSettings.mapStyle === 'SATELLITE' ? 0.58 : 0.78,
           },
         });
       }
@@ -1108,12 +1286,20 @@ export function MapCanvas({
         });
       }
 
-      // 4. Active Traveled Route source (exact pre-allocated multi-colored slice, zero gradient drift)
+      // 4. Three-Layered Kinetic Comet-Tail Energy Ribbon (Bloom + Mid + White-Hot Core)
       const initialTraveled = snap ? controller.buildTraveledGeoJson(snap) : EMPTY_FC;
       if (!map.getSource('active-route')) {
         map.addSource('active-route', {
           type: 'geojson',
           data: initialTraveled,
+        });
+      }
+
+      const initialComet = snap ? controller.buildCometHeadGeoJson(snap, 120) : EMPTY_FC;
+      if (!map.getSource('active-comet')) {
+        map.addSource('active-comet', {
+          type: 'geojson',
+          data: initialComet,
         });
       }
 
@@ -1125,42 +1311,80 @@ export function MapCanvas({
       const glowColorValue =
         curSettings.accentTheme === 'CYAN' ? routeColorExpr : accent.primary;
 
-      if (!map.getLayer('active-route-glow')) {
+      if (!map.getLayer('chronomap-route-bloom')) {
         map.addLayer({
-          id: 'active-route-glow',
+          id: 'chronomap-route-bloom',
           type: 'line',
           source: 'active-route',
-          layout: {
-            'line-cap': 'round',
-            'line-join': 'round',
-          },
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
             'line-color': glowColorValue,
-            'line-width': curSettings.routeWidth * 3.1,
-            'line-blur': curSettings.routeGlow ? 7 : 0,
-            'line-opacity': curSettings.routeGlow ? 0.52 : 0,
+            'line-width': curSettings.routeWidth * 3.4,
+            'line-blur': curSettings.routeGlow ? 9 : 0,
+            'line-opacity': curSettings.routeGlow ? 0.46 : 0,
           },
         });
       }
 
-      if (!map.getLayer('active-route-core')) {
+      if (!map.getLayer('chronomap-route-mid')) {
         map.addLayer({
-          id: 'active-route-core',
+          id: 'chronomap-route-mid',
           type: 'line',
           source: 'active-route',
-          layout: {
-            'line-cap': 'round',
-            'line-join': 'round',
-          },
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
             'line-color': routeColorExpr,
-            'line-width': curSettings.routeWidth,
-            'line-opacity': 0.98,
+            'line-width': curSettings.routeWidth * 1.12,
+            'line-opacity': 0.96,
           },
         });
       }
 
-      // Enforce true 2D vs 3D visibility across ALL fill-extrusion layers (custom + style-native)
+      if (!map.getLayer('chronomap-route-core')) {
+        map.addLayer({
+          id: 'chronomap-route-core',
+          type: 'line',
+          source: 'active-route',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#ffffff',
+            'line-width': Math.max(1.2, curSettings.routeWidth * 0.34),
+            'line-opacity': 0.82,
+          },
+        });
+      }
+
+      // High-energy trailing comet head (~120 pts behind puck, velocity-scaled bloom)
+      if (!map.getLayer('chronomap-comet-bloom')) {
+        map.addLayer({
+          id: 'chronomap-comet-bloom',
+          type: 'line',
+          source: 'active-comet',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': glowColorValue,
+            'line-width': curSettings.routeWidth * 3.2,
+            'line-blur': curSettings.routeGlow ? 10 : 0,
+            'line-opacity': curSettings.routeGlow ? 0.56 : 0,
+          },
+        });
+      }
+
+      if (!map.getLayer('chronomap-comet-core')) {
+        map.addLayer({
+          id: 'chronomap-comet-core',
+          type: 'line',
+          source: 'active-comet',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#ffffff',
+            'line-width': Math.max(1.6, curSettings.routeWidth * 0.55),
+            'line-opacity': 0.92,
+          },
+        });
+      }
+
+      // Enforce true 2D vs 3D visibility across ALL fill-extrusion & ground shadow layers
       applyAll3DBuildingsVisibility(map, curSettings.enable3D);
 
       if (!puckRef.current) {
@@ -1183,10 +1407,15 @@ export function MapCanvas({
           groundPool: puckEl.groundPool,
           headlamp: puckEl.headlamp,
           shadow: puckEl.shadow,
+          sonarWrap: puckEl.sonarWrap,
           sonar: puckEl.sonar,
-          dot: puckEl.dot,
-          stopStart: puckEl.stopStart,
-          stopEnd: puckEl.stopEnd,
+          sonar2: puckEl.sonar2,
+          chevronWrap: puckEl.chevronWrap,
+          chevronSvg: puckEl.chevronSvg,
+          leftWing: puckEl.leftWing,
+          rightWing: puckEl.rightWing,
+          bankDeg: 0,
+          lastMotionTsMs: performance.now(),
         };
       }
 
@@ -1225,15 +1454,25 @@ export function MapCanvas({
 
       if (snap) {
         const isDrone = mode === 'DRONE';
-        const targetZoom = getTargetZoomForFrame(snap, isDrone);
-        const targetPitch = getCameraPitchForMode(mode, settingsRef.current.enable3D);
-        chaseCameraRef.current.zoom = targetZoom;
-        chaseCameraRef.current.bearing = snap.bearing;
-        chaseCameraRef.current.pitch = targetPitch;
-        chaseCameraRef.current.initialized = true;
+        const breathing = computeSpeedBreathingTargets(
+          snap.speedKmh,
+          snap.mode,
+          settingsRef.current.enable3D,
+          isDrone
+        );
+        const targetZoom = breathing.zoom;
+        const targetPitch = breathing.pitch;
+        const cam = springCamRef.current;
+        cam.lng = { value: snap.lng, velocity: 0 };
+        cam.lat = { value: snap.lat, velocity: 0 };
+        cam.zoom = { value: targetZoom, velocity: 0 };
+        cam.bearing = { value: snap.bearing, velocity: 0 };
+        cam.pitch = { value: targetPitch, velocity: 0 };
+        cam.lastTimestampMs = performance.now();
+        cam.initialized = true;
 
         if (animate) {
-          chaseCameraRef.current.transitionUntilMs = performance.now() + 560;
+          cam.transitionUntilMs = performance.now() + 560;
           map.easeTo({
             center: [snap.lng, snap.lat],
             zoom: targetZoom,
@@ -1242,7 +1481,7 @@ export function MapCanvas({
             duration: 540,
           });
         } else {
-          chaseCameraRef.current.transitionUntilMs = 0;
+          cam.transitionUntilMs = 0;
           map.jumpTo({
             center: [snap.lng, snap.lat],
             zoom: targetZoom,
@@ -1547,8 +1786,8 @@ export function MapCanvas({
     if (prevEnable3DRef.current !== settings.enable3D) {
       prevEnable3DRef.current = settings.enable3D;
       const targetPitch = getCameraPitchForMode(cameraModeRef.current, settings.enable3D);
-      chaseCameraRef.current.pitch = targetPitch;
-      chaseCameraRef.current.transitionUntilMs = performance.now() + 560;
+      springCamRef.current.pitch = { value: targetPitch, velocity: 0 };
+      springCamRef.current.transitionUntilMs = performance.now() + 560;
       map.easeTo({
         pitch: targetPitch,
         duration: 500,
@@ -1566,30 +1805,47 @@ export function MapCanvas({
       ['get', 'color'],
       '#22d3ee',
     ] as maplibregl.ExpressionSpecification;
+    const glowColor = settings.accentTheme === 'CYAN' ? routeColorExpr : accent.primary;
 
-    if (map.getLayer('active-route-core')) {
-      map.setPaintProperty('active-route-core', 'line-width', settings.routeWidth);
+    if (map.getLayer('chronomap-route-mid')) {
+      map.setPaintProperty('chronomap-route-mid', 'line-width', settings.routeWidth * 1.12);
     }
-    if (map.getLayer('active-route-glow')) {
+    if (map.getLayer('chronomap-route-core')) {
       map.setPaintProperty(
-        'active-route-glow',
-        'line-color',
-        settings.accentTheme === 'CYAN' ? routeColorExpr : accent.primary
-      );
-      map.setPaintProperty(
-        'active-route-glow',
+        'chronomap-route-core',
         'line-width',
-        settings.routeWidth * 3.1
+        Math.max(1.2, settings.routeWidth * 0.34)
+      );
+    }
+    if (map.getLayer('chronomap-route-bloom')) {
+      map.setPaintProperty('chronomap-route-bloom', 'line-color', glowColor);
+      map.setPaintProperty(
+        'chronomap-route-bloom',
+        'line-width',
+        settings.routeWidth * 3.4
       );
       map.setPaintProperty(
-        'active-route-glow',
+        'chronomap-route-bloom',
         'line-blur',
-        settings.routeGlow ? 7 : 0
+        settings.routeGlow ? 9 : 0
       );
       map.setPaintProperty(
-        'active-route-glow',
+        'chronomap-route-bloom',
         'line-opacity',
-        settings.routeGlow ? 0.52 : 0
+        settings.routeGlow ? 0.46 : 0
+      );
+    }
+    if (map.getLayer('chronomap-comet-bloom')) {
+      map.setPaintProperty('chronomap-comet-bloom', 'line-color', glowColor);
+      map.setPaintProperty(
+        'chronomap-comet-bloom',
+        'line-blur',
+        settings.routeGlow ? 10 : 0
+      );
+      map.setPaintProperty(
+        'chronomap-comet-bloom',
+        'line-opacity',
+        settings.routeGlow ? 0.56 : 0
       );
     }
     if (map.getLayer('ghost-route-line')) {
@@ -1657,7 +1913,6 @@ export function MapCanvas({
       h.marker.remove();
     }
     visitHandlesRef.current = [];
-    activeVisitIdRef.current = null;
 
     if (!trip) {
       lastStagedTripIdRef.current = null;
@@ -1674,6 +1929,11 @@ export function MapCanvas({
         | maplibregl.GeoJSONSource
         | undefined;
       activeSource?.setData(EMPTY_FC);
+
+      const cometSource = map.getSource('active-comet') as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      cometSource?.setData(EMPTY_FC);
 
       if (puckRef.current) {
         puckRef.current.marker.getElement().style.display = 'none';
@@ -1696,20 +1956,42 @@ export function MapCanvas({
       rootEl.type = 'button';
       rootEl.className =
         'group relative flex items-center justify-center cursor-pointer focus:outline-none';
+      rootEl.style.width = '20px';
+      rootEl.style.height = '20px';
       rootEl.title = `${displayName} (${formatDuration(visit.dwellDurationMs)})`;
 
+      // Grounded halo ring
       const ringEl = document.createElement('div');
       ringEl.className =
-        'visit-pulse-ring absolute w-7 h-7 rounded-full bg-emerald-400/30 pointer-events-none transition-opacity duration-200';
+        'visit-pulse-ring absolute w-8 h-8 rounded-full bg-emerald-400/25 border border-emerald-400/55 pointer-events-none transition-opacity duration-200';
       ringEl.style.opacity = '0';
 
-      const dotEl = document.createElement('div');
-      dotEl.className =
-        'w-3 h-3 rounded-full bg-slate-900 border-2 border-white/85 shadow-md transition-all duration-200 group-hover:scale-125';
+      // Grounded base disc
+      const baseDisc = document.createElement('div');
+      baseDisc.className =
+        'w-2.5 h-2.5 rounded-full bg-white/80 border border-slate-950 shadow-sm pointer-events-none';
+
+      // Rising 2px vertical light-pillar stem
+      const pillarEl = document.createElement('div');
+      pillarEl.className =
+        'absolute bottom-1/2 left-1/2 -translate-x-1/2 pointer-events-none transition-all duration-300';
+      pillarEl.style.width = '2px';
+      pillarEl.style.height = '24px';
+      pillarEl.style.opacity = '0.62';
+      pillarEl.style.background =
+        'linear-gradient(to top, rgba(255,255,255,0.92) 0%, rgba(52, 211, 153, 0.85) 55%, rgba(52, 211, 153, 0) 100%)';
+
+      // Luminous top beacon crown
+      const crownEl = document.createElement('div');
+      crownEl.className =
+        'absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full pointer-events-none transition-all duration-300';
+      crownEl.style.backgroundColor = '#e2e8f0';
+      crownEl.style.boxShadow = '0 0 6px rgba(255, 255, 255, 0.55)';
+      pillarEl.appendChild(crownEl);
 
       const labelEl = document.createElement('div');
       labelEl.className =
-        'absolute bottom-5 left-1/2 px-2 py-1 rounded-lg bg-slate-950/90 border border-white/15 backdrop-blur-md text-[10px] font-medium text-slate-100 whitespace-nowrap shadow-xl pointer-events-none opacity-0 group-hover:opacity-100 transition-all duration-150';
+        'absolute bottom-9 left-1/2 px-2 py-1 rounded-lg bg-slate-950/85 border border-white/15 backdrop-blur-md text-[10px] font-medium text-slate-100 whitespace-nowrap shadow-xl pointer-events-none opacity-0 group-hover:opacity-100 transition-all duration-150';
       labelEl.style.transform = 'translate(-50%, 0)';
       labelEl.innerHTML = `<span class="font-semibold">${escapeHtml(
         displayName
@@ -1718,7 +2000,8 @@ export function MapCanvas({
       )}</span>`;
 
       rootEl.appendChild(ringEl);
-      rootEl.appendChild(dotEl);
+      rootEl.appendChild(baseDisc);
+      rootEl.appendChild(pillarEl);
       rootEl.appendChild(labelEl);
 
       rootEl.addEventListener('click', (e) => {
@@ -1733,7 +2016,16 @@ export function MapCanvas({
         .setLngLat([visit.lng, visit.lat])
         .addTo(map);
 
-      return { visit, marker, rootEl, ringEl, dotEl, labelEl };
+      return {
+        visit,
+        marker,
+        rootEl,
+        ringEl,
+        pillarEl,
+        crownEl,
+        labelEl,
+        litState: 'idle',
+      };
     });
 
     visitHandlesRef.current = newHandles;

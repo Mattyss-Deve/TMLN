@@ -443,6 +443,55 @@ export class AnimationController {
     };
   }
 
+  /**
+   * Builds a high-energy trailing comet head GeoJSON covering the last ~120
+   * pre-baked spline points behind the puck up to the exact interpolated tip
+   * `[frame.lng, frame.lat]`.
+   */
+  public buildCometHeadGeoJson(
+    frame: TelemetryFrame,
+    tailPoints = 120
+  ): GeoJSON.FeatureCollection {
+    const b = this.baked;
+    if (!b || b.count === 0 || b.route.tripId !== frame.tripId) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+
+    const endIdx = clamp(frame.bakedIndex, 0, b.count - 1);
+    const startIdx = Math.max(0, endIdx - Math.max(4, tailPoints));
+    const coords: [number, number][] = [b.coordPairs[startIdx]];
+
+    for (let i = startIdx + 1; i <= endIdx; i++) {
+      const pt = b.coordPairs[i];
+      const prev = coords[coords.length - 1];
+      if (Math.abs(prev[0] - pt[0]) > 1e-7 || Math.abs(prev[1] - pt[1]) > 1e-7) {
+        coords.push(pt);
+      }
+    }
+
+    const tip: [number, number] = [frame.lng, frame.lat];
+    const last = coords[coords.length - 1];
+    if (Math.abs(last[0] - tip[0]) > 1e-8 || Math.abs(last[1] - tip[1]) > 1e-8) {
+      coords.push(tip);
+    }
+
+    if (coords.length < 2) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+
+    const mode = frame.mode === 'STILL' ? MODE_LIST[b.modeIndices[endIdx]] : frame.mode;
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { color: MODE_COLORS[mode], mode },
+          geometry: { type: 'LineString', coordinates: coords },
+        },
+      ],
+    };
+  }
+
   public play(): void {
     if (!this.trip || this.isPlaying) return;
     if (this.currentTimeMs >= this.trip.endTimeMs) {

@@ -7,6 +7,12 @@ import {
   AnimationController,
   SPEED_PRESETS,
 } from '../animationController';
+import {
+  computeLookAheadMeters,
+  computeSpeedBreathingTargets,
+  stepAngleSpring,
+  stepCriticalSpring,
+} from '../springCamera';
 
 describe('lerpAngle circular bearing interpolation', () => {
   it('interpolates along the shortest arc across 0/360 degrees', () => {
@@ -170,7 +176,47 @@ describe('AnimationController 60fps playback and telemetry', () => {
     expect(lastCoord[0]).toBeCloseTo(midFrame.lng, 6);
     expect(lastCoord[1]).toBeCloseTo(midFrame.lat, 6);
 
+    // High-energy trailing comet head slice also terminates exactly at puck tip
+    const comet = controller.buildCometHeadGeoJson(midFrame, 120);
+    expect(comet.features.length).toBe(1);
+    const cometCoords = (comet.features[0].geometry as GeoJSON.LineString).coordinates;
+    expect(cometCoords.length).toBeGreaterThanOrEqual(2);
+    expect(cometCoords.length).toBeLessThanOrEqual(123);
+    expect(cometCoords[cometCoords.length - 1][0]).toBeCloseTo(midFrame.lng, 6);
+    expect(cometCoords[cometCoords.length - 1][1]).toBeCloseTo(midFrame.lat, 6);
+
     controller.destroy();
+  });
+});
+
+describe('Spring-Damper Camera Physics & Speed Breathing', () => {
+  it('converges critically damped without overshoot even under large dt frame spikes', () => {
+    let scalar = { value: 0, velocity: 0 };
+    for (let i = 0; i < 40; i++) {
+      // Simulate huge 0.5s frame spike (must clamp dt <= 0.05s internally)
+      scalar = stepCriticalSpring(scalar, 100, 0.25, 0.5);
+      expect(scalar.value).toBeLessThanOrEqual(100.01);
+    }
+    expect(scalar.value).toBeGreaterThan(98);
+
+    // Circular angle spring takes shortest arc across 355° -> 5°
+    const ang = stepAngleSpring({ value: 355, velocity: 0 }, 5, 0.2, 0.05);
+    expect(ang.value >= 355 || ang.value <= 6).toBe(true);
+  });
+
+  it('scales look-ahead 15m..65m and breathes pitch ~46° fast -> ~58° slow in 3D', () => {
+    expect(computeLookAheadMeters(0, false)).toBe(0);
+    expect(computeLookAheadMeters(5, true)).toBeGreaterThanOrEqual(15);
+    expect(computeLookAheadMeters(90, true)).toBeCloseTo(65, 1);
+
+    const walk3D = computeSpeedBreathingTargets(4, 'WALKING', true, false);
+    const highway3D = computeSpeedBreathingTargets(90, 'DRIVING', true, false);
+    const walk2D = computeSpeedBreathingTargets(4, 'WALKING', false, false);
+
+    expect(walk3D.pitch).toBeCloseTo(58, 0);
+    expect(highway3D.pitch).toBeCloseTo(46, 0);
+    expect(walk3D.zoom).toBeGreaterThan(highway3D.zoom);
+    expect(walk2D.pitch).toBe(0);
   });
 });
 

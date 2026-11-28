@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  ChevronUp,
   Film,
   Loader2,
   MoreHorizontal,
@@ -24,7 +25,7 @@ import {
   formatDuration,
   formatShortTime,
 } from '../utils/format';
-import { clamp, lerp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
+import { clamp, MODE_COLORS } from '../utils/geo';
 import {
   resetCrownDetent,
   triggerCrownTick,
@@ -32,9 +33,10 @@ import {
 } from '../utils/haptics';
 import { ACCENT_THEMES } from '../utils/settings';
 
-const SPARKLINE_BUCKETS = 72;
-const SPARKLINE_W = 360;
-const SPARKLINE_H = 26;
+const SPARKLINE_BUCKETS = 80;
+const SPARKLINE_W = 400;
+const SPARKLINE_H = 30;
+const VERNIER_TICKS = 60; // Fine watch-bezel ruler ticks across 0..100%
 
 interface PlaybackDockProps {
   trip: Trip | null;
@@ -54,11 +56,6 @@ interface PlaybackDockProps {
   isExportingReel: boolean;
 }
 
-/**
- * Builds an SVG velocity waveform path and stationary dwell rectangles
- * across the trip's time window using log-compressed speeds so walking,
- * driving, and flights are all clearly legible together.
- */
 function buildVelocitySparkline(trip: Trip): {
   areaPath: string;
   linePath: string;
@@ -77,7 +74,6 @@ function buildVelocitySparkline(trip: Trip): {
     }
   }
 
-  // Fallback fill from segment average speeds for sparse synthetic segments
   for (const seg of trip.segments) {
     if (seg.kind === 'VISIT' || seg.mode === 'STILL') continue;
     const startB = clamp(
@@ -97,7 +93,6 @@ function buildVelocitySparkline(trip: Trip): {
     }
   }
 
-  // Log-compress speeds so walking (~5km/h) & driving (~90km/h) both show clear structure
   let peakCompressed = 0.001;
   const compressed = new Float32Array(SPARKLINE_BUCKETS);
   for (let i = 0; i < SPARKLINE_BUCKETS; i++) {
@@ -106,7 +101,6 @@ function buildVelocitySparkline(trip: Trip): {
     if (v > peakCompressed) peakCompressed = v;
   }
 
-  // Light 3-tap smoothing for clean organic waveform
   const pts: Array<[number, number]> = [];
   for (let i = 0; i < SPARKLINE_BUCKETS; i++) {
     const prev = compressed[Math.max(0, i - 1)];
@@ -115,7 +109,7 @@ function buildVelocitySparkline(trip: Trip): {
     const smoothed = (prev + cur * 2 + next) * 0.25;
     const norm = clamp(smoothed / peakCompressed, 0, 1);
     const x = (i / (SPARKLINE_BUCKETS - 1)) * SPARKLINE_W;
-    const y = SPARKLINE_H - 3 - norm * (SPARKLINE_H - 6);
+    const y = SPARKLINE_H - 4 - norm * (SPARKLINE_H - 8);
     pts.push([Number(x.toFixed(1)), Number(y.toFixed(1))]);
   }
 
@@ -156,7 +150,7 @@ export function PlaybackDock({
   onExportReel,
   isExportingReel,
 }: PlaybackDockProps) {
-  const trackRef = useRef<HTMLDivElement>(null);
+  const dialRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dockSwipeRef = useRef<{
     pointerId: number;
@@ -164,12 +158,20 @@ export function PlaybackDock({
     startY: number;
   } | null>(null);
 
-  const [hoverProgress, setHoverProgress] = useState<number | null>(null);
   const [dragProgress, setDragProgress] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [manualExpand, setManualExpand] = useState(false);
   const isScrubbingRef = useRef(false);
+  const lastTickIndexRef = useRef<number>(-1);
 
-  // Close overflow popover on outside click
+  // Auto-collapse secondary controls when playback resumes
+  useEffect(() => {
+    if (frame?.isPlaying) {
+      setManualExpand(false);
+      setMenuOpen(false);
+    }
+  }, [frame?.isPlaying]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: PointerEvent) => {
@@ -186,35 +188,50 @@ export function PlaybackDock({
     [trip]
   );
 
-  const computeProgressFromClientX = useCallback((clientX: number): number => {
-    const el = trackRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return clamp((clientX - rect.left) / rect.width, 0, 1);
-  }, []);
-
-  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!trip) return;
+  // Vernier Watch-Bezel Scrub Ruler: dragging glides the precision ruler smoothly
+  // beneath the fixed center hairline needle; tapping jumps relative to center.
+  const handleVernierPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!trip || !frame) return;
     e.preventDefault();
     e.stopPropagation();
+
+    const dialEl = dialRef.current;
+    const dialWidth = Math.max(200, dialEl?.getBoundingClientRect().width ?? 300);
+    const startX = e.clientX;
+    const startProgress = frame.progress;
+    let moved = false;
+
     isScrubbingRef.current = true;
-    const p = computeProgressFromClientX(e.clientX);
-    setDragProgress(p);
-    triggerCrownTick(p);
-    onSeekProgress(p);
+    lastTickIndexRef.current = Math.round(startProgress * VERNIER_TICKS);
+
+    const applyProgress = (nextP: number) => {
+      const clamped = clamp(nextP, 0, 1);
+      setDragProgress(clamped);
+      const tickIdx = Math.round(clamped * VERNIER_TICKS);
+      if (tickIdx !== lastTickIndexRef.current) {
+        lastTickIndexRef.current = tickIdx;
+        triggerCrownTick(clamped);
+      }
+      onSeekProgress(clamped);
+    };
 
     const onMove = (ev: PointerEvent) => {
       if (!isScrubbingRef.current) return;
-      const mp = computeProgressFromClientX(ev.clientX);
-      setHoverProgress(mp);
-      setDragProgress(mp);
-      triggerCrownTick(mp);
-      onSeekProgress(mp);
+      const dx = ev.clientX - startX;
+      if (Math.abs(dx) > 3) moved = true;
+      // Gliding the ruler left advances forward in time under the fixed center needle
+      const nextP = startProgress - dx / dialWidth;
+      applyProgress(nextP);
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
       isScrubbingRef.current = false;
+      if (!moved && dialEl) {
+        // Direct tap on ruler jumps relative to the center needle
+        const rect = dialEl.getBoundingClientRect();
+        const relFromCenter = (ev.clientX - (rect.left + rect.width / 2)) / rect.width;
+        applyProgress(startProgress + relFromCenter);
+      }
       setDragProgress(null);
       resetCrownDetent();
       window.removeEventListener('pointermove', onMove);
@@ -225,7 +242,7 @@ export function PlaybackDock({
     window.addEventListener('pointerup', onUp);
   };
 
-  // Swipe-left / swipe-right on dock body (outside scrubber) to jump to previous/next day
+  // Horizontal swipe on dock header (outside Vernier dial) steps previous/next day
   const handleDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!onStepTrip || !e.isPrimary) return;
     const target = e.target as HTMLElement | null;
@@ -245,7 +262,6 @@ export function PlaybackDock({
     const dy = e.clientY - swipe.startY;
     if (Math.abs(dx) >= 54 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       triggerSegmentPulse();
-      // Swipe left -> next chronological day (+1); swipe right -> previous day (-1)
       onStepTrip(dx < 0 ? 1 : -1);
     }
   };
@@ -255,15 +271,8 @@ export function PlaybackDock({
   const displayProgress = dragProgress ?? frame.progress;
   const accent = ACCENT_THEMES[accentTheme];
   const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
-  const hoverTimeMs =
-    hoverProgress !== null ? lerp(trip.startTimeMs, trip.endTimeMs, hoverProgress) : null;
-  const hoverSegment =
-    hoverTimeMs !== null
-      ? trip.segments.find(
-          (s) => hoverTimeMs >= s.startTimeMs && hoverTimeMs <= s.endTimeMs
-        ) ?? trip.segments[0]
-      : null;
 
+  const isAutoCompact = frame.isPlaying && !manualExpand && dragProgress === null;
   const multiplierPresets = SPEED_PRESETS.filter((p) => p.kind === 'MULTIPLIER');
   const fitPresets = SPEED_PRESETS.filter((p) => p.kind === 'FIT_DURATION');
 
@@ -281,7 +290,7 @@ export function PlaybackDock({
   return (
     <div
       style={{ bottom: 'max(env(safe-area-inset-bottom, 0px), 12px)' }}
-      className={`fixed right-3 z-20 flex justify-center pointer-events-none transition-all ${
+      className={`fixed right-3 z-20 flex justify-center pointer-events-none transition-all duration-300 ${
         sidebarOpen ? 'left-3 md:left-[356px]' : 'left-3'
       }`}
     >
@@ -291,345 +300,389 @@ export function PlaybackDock({
         onPointerCancel={() => {
           dockSwipeRef.current = null;
         }}
-        className="pointer-events-auto w-full max-w-[700px] instrument-surface rounded-xl px-3.5 py-2.5 space-y-2"
+        className={`pointer-events-auto w-full instrument-surface rounded-xl px-3 py-2 transition-all duration-300 ${
+          isAutoCompact ? 'max-w-[560px]' : 'max-w-[680px]'
+        }`}
       >
-        {/* Top Row: Route Title (swipe left/right here to switch days) & Time Window */}
+        {/* Auto-Breathing Header Row (collapses smoothly during playback) */}
         <div
-          className="flex items-center justify-between gap-3 text-xs select-none"
-          title="Swipe left or right on the dock to jump to the previous or next day"
+          className={`overflow-hidden transition-all duration-300 ${
+            isAutoCompact ? 'max-h-0 opacity-0 mb-0' : 'max-h-8 opacity-100 mb-1.5'
+          }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-medium text-slate-100 truncate">
-              {trip.title}
-            </span>
-            <span className="hidden sm:inline text-slate-600">·</span>
-            <span className="hidden sm:inline text-[11px] text-slate-400 tabular-nums shrink-0">
-              {formatDistance(trip.distanceM, units)} · {formatDuration(trip.durationMs)}
-            </span>
-          </div>
-
-          <div className="font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
-            <span>{formatClock(frame.currentTimeMs)}</span>
-            <span className="text-slate-600 mx-1">/</span>
-            <span className="text-slate-400">{formatShortTime(trip.endTimeMs)}</span>
-          </div>
-        </div>
-
-        {/* Velocity & Dwell Sparkline Scrubber */}
-        <div
-          ref={trackRef}
-          onPointerDown={handleTrackPointerDown}
-          onPointerMove={(e) => setHoverProgress(computeProgressFromClientX(e.clientX))}
-          onPointerLeave={() => {
-            if (!isScrubbingRef.current) setHoverProgress(null);
-          }}
-          role="slider"
-          aria-label="Timeline playback position"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(displayProgress * 100)}
-          tabIndex={0}
-          className="relative h-8 flex items-center cursor-pointer group select-none touch-none"
-        >
-          {hoverProgress !== null && hoverTimeMs !== null && (
-            <div
-              className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded-lg instrument-surface-strong text-[11px] text-slate-100 whitespace-nowrap pointer-events-none z-10 flex items-center gap-1.5"
-              style={{ left: `${clamp(hoverProgress * 100, 7, 93)}%` }}
-            >
-              <span className="font-mono font-medium tabular-nums">
-                {formatClock(hoverTimeMs)}
-              </span>
-              {hoverSegment && (
-                <>
-                  <span className="text-slate-600">·</span>
-                  <span style={{ color: MODE_COLORS[hoverSegment.mode] }}>
-                    {hoverSegment.kind === 'VISIT'
-                      ? hoverSegment.label
-                      : MODE_LABELS[hoverSegment.mode]}
-                  </span>
-                </>
-              )}
-            </div>
-          )}
-
-          {/* Sparkline + Mode Ribbon Container */}
-          <div className="relative w-full h-7 rounded-lg bg-white/[0.04] border border-white/[0.07] overflow-hidden">
-            {/* SVG Velocity Waveform & Dwell Blocks */}
-            {sparkline && (
-              <svg
-                viewBox={`0 0 ${SPARKLINE_W} ${SPARKLINE_H}`}
-                preserveAspectRatio="none"
-                className="absolute inset-0 w-full h-full pointer-events-none"
-                aria-hidden="true"
-              >
-                {/* Stationary dwell blocks */}
-                {sparkline.dwellBlocks.map((b, idx) => (
-                  <rect
-                    key={idx}
-                    x={b.x}
-                    y={SPARKLINE_H - 8}
-                    width={b.width}
-                    height={8}
-                    fill="rgba(52, 211, 153, 0.22)"
-                  />
-                ))}
-                {/* Velocity waveform fill & crisp stroke */}
-                <path
-                  d={sparkline.areaPath}
-                  fill={accent.primary}
-                  fillOpacity="0.22"
-                />
-                <path
-                  d={sparkline.linePath}
-                  fill="none"
-                  stroke={accent.primary}
-                  strokeWidth="1.25"
-                  strokeOpacity="0.82"
-                />
-              </svg>
-            )}
-
-            {/* Bottom Mode Color Strip */}
-            <div className="absolute left-0 right-0 bottom-0 h-1.5 flex">
-              {trip.segments.map((seg) => {
-                const leftPct = ((seg.startTimeMs - trip.startTimeMs) / totalSpan) * 100;
-                const widthPct = Math.max(
-                  0.6,
-                  ((seg.endTimeMs - seg.startTimeMs) / totalSpan) * 100
-                );
-                const color = MODE_COLORS[seg.mode];
-                return (
-                  <div
-                    key={seg.id}
-                    style={{
-                      position: 'absolute',
-                      left: `${leftPct}%`,
-                      width: `${widthPct}%`,
-                      backgroundColor: color,
-                      opacity: seg.kind === 'VISIT' ? 0.35 : 0.88,
-                    }}
-                    className="h-full border-r border-[#0B0E14]/60"
-                  />
-                );
-              })}
-            </div>
-
-            {/* Unplayed Right Curtain */}
-            <div
-              className="absolute top-0 right-0 bottom-0 bg-[#0B0E14]/68 pointer-events-none"
-              style={{ left: `${displayProgress * 100}%` }}
-            />
-          </div>
-
-          {/* Crisp Vertical Playhead Needle */}
           <div
-            style={{ left: `${displayProgress * 100}%` }}
-            className="absolute top-0.5 bottom-0.5 -translate-x-1/2 w-[2px] bg-white rounded-full pointer-events-none"
+            className="flex items-center justify-between gap-3 text-xs select-none"
+            title="Swipe left or right here to switch days"
           >
-            <div
-              style={{ borderColor: accent.primary }}
-              className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white border-2 group-hover:scale-110 transition-transform"
-            />
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-medium text-slate-100 truncate">
+                {trip.title}
+              </span>
+              <span className="hidden sm:inline text-slate-600">·</span>
+              <span className="hidden sm:inline text-[11px] text-slate-400 tabular-nums shrink-0">
+                {formatDistance(trip.distanceM, units)} · {formatDuration(trip.durationMs)}
+              </span>
+            </div>
+
+            <div className="font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+              <span>{formatClock(frame.currentTimeMs)}</span>
+              <span className="text-slate-600 mx-1">/</span>
+              <span className="text-slate-400">{formatShortTime(trip.endTimeMs)}</span>
+            </div>
           </div>
         </div>
 
-        {/* Bottom Sleek Instrument Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onStepSegment(-1)}
-              className="p-2 rounded-lg instrument-inset hover:bg-white/[0.08] text-slate-300 hover:text-white active:scale-[0.98] transition-all"
-              title="Previous segment (Left Arrow)"
-              aria-label="Previous segment"
-            >
-              <SkipBack className="w-3.5 h-3.5" />
-            </button>
+        {/* Core Row: Play/Pause + Tactile Vernier Watch-Bezel Scrub Ruler */}
+        <div className="flex items-center gap-2">
+          {/* Compact Transport Button */}
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 active:scale-[0.96] transition-all hover:brightness-110"
+            style={{
+              backgroundColor: accent.buttonBg,
+              color: accent.buttonText,
+            }}
+            title={frame.isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+            aria-label={frame.isPlaying ? 'Pause playback' : 'Play playback'}
+          >
+            {frame.isPlaying ? (
+              <Pause className="w-4 h-4 fill-current" />
+            ) : (
+              <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+            )}
+          </button>
 
-            <button
-              type="button"
-              onClick={onTogglePlay}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-medium text-xs active:scale-[0.98] transition-all hover:brightness-110"
+          {/* Horizontal Vernier-Dial Watch-Bezel Scrub Ruler */}
+          <div
+            ref={dialRef}
+            onPointerDown={handleVernierPointerDown}
+            role="slider"
+            aria-label="Vernier timeline scrub ruler"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(displayProgress * 100)}
+            tabIndex={0}
+            className="relative flex-1 h-9 rounded-lg bg-white/[0.03] border border-white/[0.08] overflow-hidden cursor-grab active:cursor-grabbing select-none touch-none"
+          >
+            {/* Gliding Precision Scale (centered on current displayProgress) */}
+            <div
+              className="absolute top-0 bottom-0 left-1/2 w-full will-change-transform"
               style={{
-                backgroundColor: accent.buttonBg,
-                color: accent.buttonText,
+                transform: `translate3d(${-(displayProgress * 100)}%, 0, 0)`,
               }}
-              title={frame.isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-              aria-label={frame.isPlaying ? 'Pause playback' : 'Play playback'}
             >
-              {frame.isPlaying ? (
-                <>
-                  <Pause className="w-3.5 h-3.5 fill-current" />
-                  <span>Pause</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>Play</span>
-                </>
+              {/* Velocity Sparkline & Dwell Blocks */}
+              {sparkline && (
+                <svg
+                  viewBox={`0 0 ${SPARKLINE_W} ${SPARKLINE_H}`}
+                  preserveAspectRatio="none"
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  aria-hidden="true"
+                >
+                  {sparkline.dwellBlocks.map((b, idx) => (
+                    <rect
+                      key={idx}
+                      x={b.x}
+                      y={SPARKLINE_H - 9}
+                      width={b.width}
+                      height={9}
+                      fill="rgba(52, 211, 153, 0.22)"
+                    />
+                  ))}
+                  <path
+                    d={sparkline.areaPath}
+                    fill={accent.primary}
+                    fillOpacity="0.18"
+                  />
+                  <path
+                    d={sparkline.linePath}
+                    fill="none"
+                    stroke={accent.primary}
+                    strokeWidth="1.2"
+                    strokeOpacity="0.72"
+                  />
+                </svg>
               )}
-            </button>
 
+              {/* Fine Watch-Bezel Vernier Ticks */}
+              <div className="absolute inset-x-0 top-0 h-3.5 flex items-start justify-between pointer-events-none">
+                {Array.from({ length: VERNIER_TICKS + 1 }).map((_, idx) => {
+                  const isMajor = idx % 10 === 0;
+                  const isMid = idx % 5 === 0 && !isMajor;
+                  return (
+                    <span
+                      key={idx}
+                      className="block w-px"
+                      style={{
+                        height: isMajor ? '10px' : isMid ? '7px' : '4px',
+                        backgroundColor: isMajor
+                          ? 'rgba(255, 255, 255, 0.42)'
+                          : 'rgba(148, 163, 184, 0.24)',
+                      }}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* Bottom Mode Color Ribbon */}
+              <div className="absolute left-0 right-0 bottom-0 h-1.5 flex">
+                {trip.segments.map((seg) => {
+                  const leftPct = ((seg.startTimeMs - trip.startTimeMs) / totalSpan) * 100;
+                  const widthPct = Math.max(
+                    0.6,
+                    ((seg.endTimeMs - seg.startTimeMs) / totalSpan) * 100
+                  );
+                  return (
+                    <div
+                      key={seg.id}
+                      style={{
+                        position: 'absolute',
+                        left: `${leftPct}%`,
+                        width: `${widthPct}%`,
+                        backgroundColor: MODE_COLORS[seg.mode],
+                        opacity: seg.kind === 'VISIT' ? 0.35 : 0.9,
+                      }}
+                      className="h-full border-r border-[#0A0D14]/60"
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Subtle Left/Right Optical Edge Fade on Vernier Window */}
+            <div
+              className="absolute inset-y-0 left-0 w-7 pointer-events-none"
+              style={{
+                background:
+                  'linear-gradient(to right, rgba(10,13,20,0.85), rgba(10,13,20,0))',
+              }}
+            />
+            <div
+              className="absolute inset-y-0 right-0 w-7 pointer-events-none"
+              style={{
+                background:
+                  'linear-gradient(to left, rgba(10,13,20,0.85), rgba(10,13,20,0))',
+              }}
+            />
+
+            {/* Fixed Center Vernier Hairline Needle with Active Accent Glow */}
+            <div
+              className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[2px] pointer-events-none"
+              style={{
+                backgroundColor: '#ffffff',
+                boxShadow: `0 0 10px ${accent.primary}, 0 0 4px #ffffff`,
+              }}
+            >
+              <div
+                className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-2 h-2 rotate-45"
+                style={{ backgroundColor: accent.primary }}
+              />
+            </div>
+
+            {/* Live Scrub Readout Pill when dragging */}
+            {dragProgress !== null && (
+              <div className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded bg-black/75 border border-white/10 text-[10px] font-mono text-white tabular-nums pointer-events-none">
+                {formatClock(frame.currentTimeMs)}
+              </div>
+            )}
+          </div>
+
+          {/* Expand / Collapse Drawer Chevron when auto-breathing compact */}
+          {isAutoCompact && (
             <button
               type="button"
-              onClick={() => onStepSegment(1)}
-              className="p-2 rounded-lg instrument-inset hover:bg-white/[0.08] text-slate-300 hover:text-white active:scale-[0.98] transition-all"
-              title="Next segment (Right Arrow)"
-              aria-label="Next segment"
+              onClick={() => setManualExpand(true)}
+              className="w-8 h-9 rounded-lg instrument-inset hover:bg-white/[0.08] flex items-center justify-center text-slate-300 hover:text-white active:scale-[0.96] transition-all shrink-0"
+              title="Expand speed & export controls"
+              aria-label="Expand playback controls"
             >
-              <SkipForward className="w-3.5 h-3.5" />
+              <ChevronUp className="w-4 h-4" />
             </button>
+          )}
+        </div>
 
-            {/* Compact ••• Overflow Popover (Loop, Share Card, Reel 9:16) */}
-            <div ref={menuRef} className="relative">
+        {/* Secondary Controls Row (smoothly breathes open on Pause or tap, collapses on Play) */}
+        <div
+          className={`transition-all duration-300 ${
+            isAutoCompact
+              ? 'max-h-0 opacity-0 overflow-hidden mt-0 pointer-events-none'
+              : 'max-h-24 opacity-100 mt-2 overflow-visible'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setMenuOpen((v) => !v)}
-                className="relative p-2 rounded-lg border active:scale-[0.98] transition-all"
-                style={{
-                  backgroundColor: menuOpen
-                    ? accent.softBg
-                    : 'rgba(255,255,255,0.03)',
-                  borderColor: menuOpen
-                    ? accent.border
-                    : 'rgba(255,255,255,0.07)',
-                  color: menuOpen ? accent.text : '#cbd5e1',
-                }}
-                title="More actions (Loop, Postcard, 9:16 Reel)"
-                aria-label="More playback and export actions"
-                aria-expanded={menuOpen}
+                onClick={() => onStepSegment(-1)}
+                className="p-1.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-slate-300 hover:text-white active:scale-[0.98] transition-all"
+                title="Previous segment (Left Arrow)"
+                aria-label="Previous segment"
               >
-                {isExportingPostcard || isExportingReel ? (
-                  <Loader2
-                    className="w-3.5 h-3.5 animate-spin"
-                    style={{ color: accent.primary }}
-                  />
-                ) : (
-                  <MoreHorizontal className="w-3.5 h-3.5" />
-                )}
-                {hasOverflowIndicator && !menuOpen && (
-                  <span
-                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-                    style={{ backgroundColor: accent.primary }}
-                  />
-                )}
+                <SkipBack className="w-3.5 h-3.5" />
               </button>
 
-              {menuOpen && (
-                <div className="absolute left-0 bottom-full mb-2 w-48 rounded-xl instrument-surface-strong p-1.5 space-y-1 z-30">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleLoop();
-                      setMenuOpen(false);
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-white/[0.07] active:scale-[0.98] transition-all"
-                    style={{ color: frame.loop ? accent.text : '#e2e8f0' }}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Repeat className="w-3.5 h-3.5" />
-                      <span>Loop replay</span>
-                    </span>
-                    <span className="text-[10px] font-mono opacity-80">
-                      {frame.loop ? 'ON' : 'OFF'}
-                    </span>
-                  </button>
+              <button
+                type="button"
+                onClick={() => onStepSegment(1)}
+                className="p-1.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-slate-300 hover:text-white active:scale-[0.98] transition-all"
+                title="Next segment (Right Arrow)"
+                aria-label="Next segment"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
 
-                  <div className="h-px bg-white/[0.07] my-0.5" />
+              {/* Compact ••• Overflow Popover (Loop, Share Card, Reel 9:16) */}
+              <div ref={menuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((v) => !v)}
+                  className="relative p-1.5 rounded-lg border active:scale-[0.98] transition-all"
+                  style={{
+                    backgroundColor: menuOpen
+                      ? accent.softBg
+                      : 'rgba(255,255,255,0.03)',
+                    borderColor: menuOpen
+                      ? accent.border
+                      : 'rgba(255,255,255,0.075)',
+                    color: menuOpen ? accent.text : '#cbd5e1',
+                  }}
+                  title="More actions (Loop, Postcard, 9:16 Reel)"
+                  aria-label="More playback and export actions"
+                  aria-expanded={menuOpen}
+                >
+                  {isExportingPostcard || isExportingReel ? (
+                    <Loader2
+                      className="w-3.5 h-3.5 animate-spin"
+                      style={{ color: accent.primary }}
+                    />
+                  ) : (
+                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  )}
+                  {hasOverflowIndicator && !menuOpen && (
+                    <span
+                      className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full"
+                      style={{ backgroundColor: accent.primary }}
+                    />
+                  )}
+                </button>
 
-                  <button
-                    type="button"
-                    disabled={isExportingPostcard || isExportingReel}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onExportPostcard();
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Camera
-                        className="w-3.5 h-3.5"
-                        style={{ color: accent.primary }}
-                      />
-                      <span>Share Card</span>
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      4:5 PNG
-                    </span>
-                  </button>
+                {menuOpen && (
+                  <div className="absolute left-0 bottom-full mb-2 w-48 rounded-xl instrument-surface-strong p-1.5 space-y-1 z-30">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleLoop();
+                        setMenuOpen(false);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+                      style={{ color: frame.loop ? accent.text : '#e2e8f0' }}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Repeat className="w-3.5 h-3.5" />
+                        <span>Loop replay</span>
+                      </span>
+                      <span className="text-[10px] font-mono opacity-80">
+                        {frame.loop ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
 
-                  <button
-                    type="button"
-                    disabled={isExportingReel || isExportingPostcard}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onExportReel();
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Film
-                        className="w-3.5 h-3.5"
-                        style={{ color: accent.primary }}
-                      />
-                      <span>Export Reel</span>
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      9:16 12s
-                    </span>
-                  </button>
-                </div>
+                    <div className="h-px bg-white/[0.07] my-0.5" />
+
+                    <button
+                      type="button"
+                      disabled={isExportingPostcard || isExportingReel}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportPostcard();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Camera
+                          className="w-3.5 h-3.5"
+                          style={{ color: accent.primary }}
+                        />
+                        <span>Share Card</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        4:5 PNG
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isExportingReel || isExportingPostcard}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportReel();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Film
+                          className="w-3.5 h-3.5"
+                          style={{ color: accent.primary }}
+                        />
+                        <span>Export Reel</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        9:16 12s
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center p-0.5 rounded-lg instrument-inset">
+                {multiplierPresets.map((preset) => {
+                  const active = isSamePreset(frame.speedPreset, preset);
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => onSelectSpeed(preset)}
+                      className="px-2 py-1 rounded-md text-[11px] font-mono font-medium tabular-nums active:scale-[0.98] transition-all border"
+                      style={{
+                        backgroundColor: active ? accent.softBg : 'transparent',
+                        borderColor: active ? accent.border : 'transparent',
+                        color: active ? accent.text : '#94a3b8',
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center p-0.5 rounded-lg instrument-inset">
+                {fitPresets.map((preset) => {
+                  const active = isSamePreset(frame.speedPreset, preset);
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => onSelectSpeed(preset)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium tabular-nums active:scale-[0.98] transition-all border ${
+                        active
+                          ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
+                          : 'text-slate-400 hover:text-slate-100 border-transparent'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {frame.speedPreset.kind === 'FIT_DURATION' && (
+                <span className="hidden md:inline-block text-[10px] font-mono text-slate-400 tabular-nums px-0.5">
+                  ~{Math.round(frame.effectiveMultiplier)}x
+                </span>
               )}
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center p-0.5 rounded-lg instrument-inset">
-              {multiplierPresets.map((preset) => {
-                const active = isSamePreset(frame.speedPreset, preset);
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => onSelectSpeed(preset)}
-                    className="px-2 py-1 rounded-md text-[11px] font-mono font-medium tabular-nums active:scale-[0.98] transition-all border"
-                    style={{
-                      backgroundColor: active ? accent.softBg : 'transparent',
-                      borderColor: active ? accent.border : 'transparent',
-                      color: active ? accent.text : '#94a3b8',
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center p-0.5 rounded-lg instrument-inset">
-              {fitPresets.map((preset) => {
-                const active = isSamePreset(frame.speedPreset, preset);
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => onSelectSpeed(preset)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium tabular-nums active:scale-[0.98] transition-all border ${
-                      active
-                        ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
-                        : 'text-slate-400 hover:text-slate-100 border-transparent'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {frame.speedPreset.kind === 'FIT_DURATION' && (
-              <span className="hidden md:inline-block text-[10px] font-mono text-slate-400 tabular-nums px-0.5">
-                ~{Math.round(frame.effectiveMultiplier)}x
-              </span>
-            )}
           </div>
         </div>
       </div>
