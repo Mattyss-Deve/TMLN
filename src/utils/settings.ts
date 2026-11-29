@@ -7,7 +7,7 @@ import type {
   SeasonOverride,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.0.0';
+export const APP_VERSION = 'v2.1.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;

@@ -131,6 +131,7 @@ const OVERLAY_CHIPS: { key: keyof RenderOverlayToggles; label: string }[] = [
   { key: 'speed', label: 'Speed' },
   { key: 'distance', label: 'Distance' },
   { key: 'modeBadge', label: 'Mode Badge' },
+  { key: 'photos', label: 'Photo Memories' },
   { key: 'watermark', label: 'Watermark' },
 ];
 

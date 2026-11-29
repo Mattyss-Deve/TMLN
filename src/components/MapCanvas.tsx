@@ -17,6 +17,7 @@ import type {
   GraphicsSettings,
   MapCanvasRenderHandle,
   MapStyleId,
+  PhotoBurstStack,
   PlaceVisit,
   RenderAspectRatio,
   RenderResolutionTier,
@@ -26,7 +27,7 @@ import type {
   TransportMode,
   Trip,
 } from '../types/timeline';
-import { formatDuration } from '../utils/format';
+import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
 import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
@@ -727,6 +728,8 @@ interface MapCanvasProps {
   heatmapGeoJson: GeoJSON.FeatureCollection | null;
   nicknames: Record<string, string>;
   geocodeCache: Record<string, string>;
+  photoStacks?: PhotoBurstStack[];
+  onSelectPhotoStack?: (stack: PhotoBurstStack) => void;
   cinemaMode: boolean;
   mapInstanceRef?: MutableRefObject<maplibregl.Map | null>;
   renderHandleRef?: MutableRefObject<MapCanvasRenderHandle | null>;
@@ -749,6 +752,17 @@ interface VisitMarkerHandle {
   crownEl: HTMLDivElement;
   labelEl: HTMLDivElement;
   litState: 'idle' | 'near' | 'docked';
+}
+
+interface PhotoMarkerHandle {
+  stack: PhotoBurstStack;
+  marker: maplibregl.Marker;
+  objectUrl: string;
+  rootEl: HTMLButtonElement;
+  cardEl: HTMLDivElement;
+  stemEl: HTMLDivElement;
+  captionEl: HTMLDivElement;
+  focusState: 'idle' | 'near' | 'focused';
 }
 
 function getCameraPitchForMode(mode: CameraMode, enable3D: boolean): number {
@@ -918,6 +932,8 @@ export function MapCanvas({
   heatmapGeoJson,
   nicknames,
   geocodeCache,
+  photoStacks,
+  onSelectPhotoStack,
   cinemaMode,
   mapInstanceRef,
   renderHandleRef,
@@ -1037,7 +1053,86 @@ export function MapCanvas({
   } | null>(null);
 
   const visitHandlesRef = useRef<VisitMarkerHandle[]>([]);
+  const photoHandlesRef = useRef<PhotoMarkerHandle[]>([]);
+  const onSelectPhotoStackRef = useRef(onSelectPhotoStack);
+  onSelectPhotoStackRef.current = onSelectPhotoStack;
   const springCamRef = useRef(createSpringCameraState());
+
+  /**
+   * Choreographed 3D Memory Focus: smoothly elevates and blooms confirmed
+   * Burst-Moment photo pins as playback crosses their capture timestamp.
+   */
+  const updatePhotoMemoryFocus = useCallback(
+    (frame: TelemetryFrame, tripDurationMs: number) => {
+      const handles = photoHandlesRef.current;
+      if (handles.length === 0) return;
+
+      const accentColor = ACCENT_THEMES[settingsRef.current.accentTheme].primary;
+      const focusWindowMs = clamp(tripDurationMs * 0.025, 45_000, 210_000);
+      const nearWindowMs = focusWindowMs * 2.8;
+
+      let closestFocusIdx = -1;
+      let closestDelta = Infinity;
+      for (let i = 0; i < handles.length; i++) {
+        const dt = Math.abs(frame.currentTimeMs - handles[i].stack.timestampMs);
+        if (dt <= focusWindowMs && dt < closestDelta) {
+          closestDelta = dt;
+          closestFocusIdx = i;
+        }
+      }
+
+      for (let i = 0; i < handles.length; i++) {
+        const h = handles[i];
+        const dt = Math.abs(frame.currentTimeMs - h.stack.timestampMs);
+        const distM = haversineMeters(
+          frame.lat,
+          frame.lng,
+          h.stack.lat,
+          h.stack.lng
+        );
+        const nextState: 'idle' | 'near' | 'focused' =
+          i === closestFocusIdx
+            ? 'focused'
+            : dt <= nearWindowMs || distM <= 130
+              ? 'near'
+              : 'idle';
+
+        if (h.focusState === nextState) continue;
+        h.focusState = nextState;
+
+        if (nextState === 'focused') {
+          h.rootEl.style.zIndex = '28';
+          h.cardEl.style.transform =
+            'translateX(-50%) translateY(-14px) scale(1.95) perspective(280px) rotateX(6deg)';
+          h.cardEl.style.borderColor = accentColor;
+          h.cardEl.style.boxShadow = `0 14px 34px rgba(0,0,0,0.65), 0 0 22px ${accentColor}77`;
+          h.stemEl.style.height = '34px';
+          h.stemEl.style.opacity = '1';
+          h.captionEl.style.opacity = '1';
+          h.captionEl.style.transform = 'translateX(-50%) translateY(0)';
+        } else if (nextState === 'near') {
+          h.rootEl.style.zIndex = '16';
+          h.cardEl.style.transform = 'translateX(-50%) translateY(-4px) scale(1.16)';
+          h.cardEl.style.borderColor = 'rgba(255,255,255,0.45)';
+          h.cardEl.style.boxShadow = '0 8px 20px rgba(0,0,0,0.52)';
+          h.stemEl.style.height = '22px';
+          h.stemEl.style.opacity = '0.88';
+          h.captionEl.style.opacity = '0';
+          h.captionEl.style.transform = 'translateX(-50%) translateY(4px)';
+        } else {
+          h.rootEl.style.zIndex = '8';
+          h.cardEl.style.transform = 'translateX(-50%) translateY(0) scale(1)';
+          h.cardEl.style.borderColor = 'rgba(255,255,255,0.22)';
+          h.cardEl.style.boxShadow = '0 6px 14px rgba(0,0,0,0.45)';
+          h.stemEl.style.height = '16px';
+          h.stemEl.style.opacity = '0.62';
+          h.captionEl.style.opacity = '0';
+          h.captionEl.style.transform = 'translateX(-50%) translateY(4px)';
+        }
+      }
+    },
+    []
+  );
 
   /**
    * Illuminates vertical light-pillar beacons whenever the puck docks at a visit
@@ -1247,12 +1342,13 @@ export function MapCanvas({
         }
       }
 
-      // 3. Illuminate Vertical Light Beacons within 120m or docked
+      // 3. Illuminate Vertical Light Beacons within 120m or docked + 3D Photo Memory Focus
       updateVisitBeacons(
         frame.activeVisit ? frame.activeVisit.id : null,
         frame.lat,
         frame.lng
       );
+      updatePhotoMemoryFocus(frame, currentTrip.durationMs);
 
       // 3b. Mechanical segment / visit arrival haptic pulse during active playback
       const curVisitId = frame.activeVisit ? frame.activeVisit.id : null;
@@ -1613,7 +1709,7 @@ export function MapCanvas({
         });
       }
     },
-    [updateVisitBeacons, updateActiveRouteTrail]
+    [updateVisitBeacons, updatePhotoMemoryFocus, updateActiveRouteTrail]
   );
 
   /**
@@ -2803,6 +2899,11 @@ export function MapCanvas({
         h.marker.remove();
       }
       visitHandlesRef.current = [];
+      for (const ph of photoHandlesRef.current) {
+        ph.marker.remove();
+        URL.revokeObjectURL(ph.objectUrl);
+      }
+      photoHandlesRef.current = [];
       puckRef.current?.marker.remove();
       puckRef.current = null;
       map.remove();
@@ -3188,6 +3289,135 @@ export function MapCanvas({
       }
     }
   }, [trip, styleRevision, controller, runCorridorPreStaging, updateActiveRouteTrail, applyFrameToMap]);
+
+  // Sync confirmed 3D Photo Memory Burst-Stack markers on the map
+  useEffect(() => {
+    const map = mapRef.current;
+    for (const ph of photoHandlesRef.current) {
+      ph.marker.remove();
+      URL.revokeObjectURL(ph.objectUrl);
+    }
+    photoHandlesRef.current = [];
+
+    if (
+      !map ||
+      !styleLoadedRef.current ||
+      styleRevision === 0 ||
+      !trip ||
+      !photoStacks ||
+      photoStacks.length === 0
+    ) {
+      return;
+    }
+
+    const accentColor = ACCENT_THEMES[settingsRef.current.accentTheme].primary;
+
+    const created: PhotoMarkerHandle[] = photoStacks.map((stack) => {
+      const objectUrl = URL.createObjectURL(stack.cover.thumbnailBlob);
+
+      const rootEl = document.createElement('button');
+      rootEl.type = 'button';
+      rootEl.className =
+        'relative flex items-center justify-center cursor-pointer focus:outline-none';
+      rootEl.style.width = '18px';
+      rootEl.style.height = '18px';
+      rootEl.style.zIndex = '8';
+      rootEl.title = `${stack.cover.title} · ${formatClock(stack.timestampMs)}`;
+
+      // Grounded anchor dot
+      const dot = document.createElement('div');
+      dot.className =
+        'w-2.5 h-2.5 rounded-full border border-white/80 shadow-md pointer-events-none';
+      dot.style.backgroundColor = accentColor;
+
+      // Vertical glowing tether stem
+      const stemEl = document.createElement('div');
+      stemEl.className =
+        'absolute bottom-1/2 left-1/2 -translate-x-1/2 pointer-events-none transition-all duration-300';
+      stemEl.style.width = '2px';
+      stemEl.style.height = '16px';
+      stemEl.style.opacity = '0.62';
+      stemEl.style.background = `linear-gradient(to top, ${accentColor} 0%, rgba(255,255,255,0.85) 100%)`;
+
+      // Floating glass polaroid photo card
+      const cardEl = document.createElement('div');
+      cardEl.className =
+        'absolute bottom-[22px] left-1/2 w-11 h-11 rounded-lg overflow-hidden border-[1.5px] bg-[#0a0d14] transition-all duration-300 ease-out pointer-events-auto';
+      cardEl.style.transform = 'translateX(-50%) translateY(0) scale(1)';
+      cardEl.style.borderColor = 'rgba(255,255,255,0.22)';
+      cardEl.style.boxShadow = '0 6px 14px rgba(0,0,0,0.45)';
+      cardEl.style.transformOrigin = 'bottom center';
+
+      const img = document.createElement('img');
+      img.src = objectUrl;
+      img.alt = stack.cover.title;
+      img.className = 'w-full h-full object-cover block pointer-events-none';
+      cardEl.appendChild(img);
+
+      if (stack.photos.length > 1) {
+        const badge = document.createElement('span');
+        badge.className =
+          'absolute top-0.5 right-0.5 px-1 rounded bg-black/80 text-[8px] font-mono font-semibold text-white leading-tight pointer-events-none';
+        badge.textContent = `+${stack.photos.length - 1}`;
+        cardEl.appendChild(badge);
+      }
+
+      // Floating Memory Focus caption pill (reveals smoothly on focus)
+      const captionEl = document.createElement('div');
+      captionEl.className =
+        'absolute bottom-[118px] left-1/2 px-2 py-0.5 rounded-md bg-[#070a11]/90 border border-white/15 backdrop-blur-md text-[9px] font-mono text-slate-100 whitespace-nowrap shadow-xl pointer-events-none transition-all duration-300';
+      captionEl.style.opacity = '0';
+      captionEl.style.transform = 'translateX(-50%) translateY(4px)';
+      captionEl.textContent = `${formatClock(stack.timestampMs).slice(0, 5)} · ${
+        stack.photos.length > 1 ? `${stack.photos.length} shots` : stack.cover.title.slice(0, 18)
+      }`;
+
+      rootEl.appendChild(dot);
+      rootEl.appendChild(stemEl);
+      rootEl.appendChild(cardEl);
+      rootEl.appendChild(captionEl);
+
+      rootEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectPhotoStackRef.current?.(stack);
+      });
+
+      const marker = new maplibregl.Marker({
+        element: rootEl,
+        anchor: 'center',
+      })
+        .setLngLat([stack.lng, stack.lat])
+        .addTo(map);
+
+      return {
+        stack,
+        marker,
+        objectUrl,
+        rootEl,
+        cardEl,
+        stemEl,
+        captionEl,
+        focusState: 'idle',
+      };
+    });
+
+    photoHandlesRef.current = created;
+
+    const snap = controller.getSnapshot();
+    if (snap) {
+      updatePhotoMemoryFocus(snap, trip.durationMs);
+    }
+
+    return () => {
+      for (const ph of created) {
+        ph.marker.remove();
+        URL.revokeObjectURL(ph.objectUrl);
+      }
+      if (photoHandlesRef.current === created) {
+        photoHandlesRef.current = [];
+      }
+    };
+  }, [photoStacks, trip, styleRevision, controller, updatePhotoMemoryFocus]);
 
   // Live-update visit marker labels whenever geocoder resolves or user edits a nickname
   useEffect(() => {

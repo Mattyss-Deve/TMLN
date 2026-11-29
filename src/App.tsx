@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type maplibregl from 'maplibre-gl';
 import {
   Box,
@@ -11,6 +11,7 @@ import {
   Flame,
   Hand,
   Home,
+  Image as ImageIcon,
   Loader2,
   Moon,
   Navigation2,
@@ -24,6 +25,8 @@ import {
 import { CinemaOverlay } from './components/CinemaOverlay';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
+import { PhotoImportModal } from './components/PhotoImportModal';
+import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
 import { PlaybackDock } from './components/PlaybackDock';
 import {
   RenderStudioModal,
@@ -50,6 +53,10 @@ import type {
   CorridorStagingState,
   MapCanvasRenderHandle,
   MapStyleId,
+  PhotoBurstStack,
+  PhotoImportSummary,
+  PhotoPin,
+  PhotoPinStatus,
   RenderDiagnostics,
   RenderExportResult,
   RenderStudioConfig,
@@ -65,6 +72,13 @@ import type {
 import { formatDistance, formatSchemaName } from './utils/format';
 import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
 import { setHapticsEnabled, triggerSuccessPulse } from './utils/haptics';
+import {
+  getAllPhotoPins,
+  getDayCoverPhotoIds,
+  groupPhotoPinsIntoStacks,
+  setDayCoverPhotoId,
+  updatePhotoPinStatus,
+} from './utils/photoStore';
 import { exportRoutePostcard } from './utils/postcard';
 import { computeSeasonState } from './utils/seasons';
 import { ACCENT_THEMES, loadSettings, saveSettings } from './utils/settings';
@@ -90,6 +104,7 @@ import {
   setPlaceNicknameMetadata,
   toggleFavoriteDayMetadata,
 } from './utils/userDataStore';
+import { usePhotoImportWorker } from './workers/PhotoImportWorker';
 import { useTimelineWorker, type WorkerParseResult } from './workers/TimelineWorker';
 
 export default function App() {
@@ -108,8 +123,17 @@ export default function App() {
     getTrip,
     getTripPreview,
     getHeatmap,
+    getFusionIndex,
     cancel: cancelParse,
   } = useTimelineWorker();
+
+  const {
+    isImporting: isImportingPhotos,
+    progress: photoImportProgress,
+    importTakeoutZip,
+    importPhotoFiles,
+    cancelImport: cancelPhotoImport,
+  } = usePhotoImportWorker();
 
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [userDaysMeta, setUserDaysMeta] = useState<UserDaysMetadata>(() =>
@@ -168,6 +192,18 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
 
+  // On-Device Photo Co-Import, Triage & 3D Memory Focus state (v2.1.0)
+  const [allPhotoPins, setAllPhotoPins] = useState<PhotoPin[]>([]);
+  const [dayCoverPhotoIds, setDayCoverPhotoIds] = useState<Record<string, string>>(
+    {}
+  );
+  const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
+  const [lastPhotoImportSummary, setLastPhotoImportSummary] =
+    useState<PhotoImportSummary | null>(null);
+  const [lightboxStack, setLightboxStack] = useState<PhotoBurstStack | null>(
+    null
+  );
+
   const [geocodeCache, setGeocodeCache] = useState<Record<string, string>>(() =>
     loadGeocodeCache()
   );
@@ -205,12 +241,17 @@ export default function App() {
     let cancelled = false;
     const bootstrap = async () => {
       try {
-        const [hydratedMeta, savedPresence] = await Promise.all([
-          hydrateUserDaysMetadata(),
-          getSavedTimelinePresenceFromIndexedDB(),
-        ]);
+        const [hydratedMeta, savedPresence, storedPhotos, storedCovers] =
+          await Promise.all([
+            hydrateUserDaysMetadata(),
+            getSavedTimelinePresenceFromIndexedDB(),
+            getAllPhotoPins(),
+            getDayCoverPhotoIds(),
+          ]);
         if (cancelled) return;
         setUserDaysMeta(hydratedMeta);
+        setAllPhotoPins(storedPhotos);
+        setDayCoverPhotoIds(storedCovers);
         if (savedPresence) {
           setHasSavedTimeline(true);
           setSavedFileSizeBytes(savedPresence.fileSizeBytes);
@@ -356,9 +397,213 @@ export default function App() {
     pushToast('success', 'Restored deleted days', 'All hidden days are visible again.');
   }, [pushToast]);
 
+  const pendingPhotoCount = useMemo(
+    () => allPhotoPins.filter((p) => p.status === 'pending').length,
+    [allPhotoPins]
+  );
+
+  const activeDayConfirmedStacks = useMemo(() => {
+    if (!activeTrip) return [];
+    const confirmed = allPhotoPins.filter(
+      (p) => p.dayId === activeTrip.dateKey && p.status === 'confirmed'
+    );
+    return groupPhotoPinsIntoStacks(confirmed);
+  }, [activeTrip, allPhotoPins]);
+
+  const handleOpenPhotoImport = useCallback(() => {
+    controller.pause();
+    setSidebarOpen(false);
+    setIsSettingsOpen(false);
+    setIsStatsOpen(false);
+    setIsPhotoModalOpen(true);
+  }, [controller]);
+
+  const handleOpenPhotoLightbox = useCallback(
+    (stack: PhotoBurstStack) => {
+      controller.pause();
+      setLightboxStack(stack);
+    },
+    [controller]
+  );
+
+  const handleImportTakeoutZip = useCallback(
+    async (file: File, includeScreenshots: boolean) => {
+      if (!summaryIndex) {
+        pushToast(
+          'info',
+          'Import a timeline first',
+          'Load a Google Timeline .json or Prague demo before co-importing photos.'
+        );
+        return;
+      }
+      try {
+        const fusionDays = await getFusionIndex();
+        const summary = await importTakeoutZip(
+          file,
+          fusionDays,
+          includeScreenshots
+        );
+        setLastPhotoImportSummary(summary);
+        const refreshed = await getAllPhotoPins();
+        setAllPhotoPins(refreshed);
+        if (summary.importedCount > 0) {
+          triggerSuccessPulse();
+          const dayCount = summary.matchedDayIds.length;
+          pushToast(
+            'success',
+            `Linked ${summary.importedCount} photo${
+              summary.importedCount === 1 ? '' : 's'
+            }`,
+            `${dayCount} ${dayCount === 1 ? 'day' : 'days'} · ${
+              summary.stackCount
+            } burst moment${summary.stackCount === 1 ? '' : 's'} (${
+              summary.confirmedCount
+            } confirmed, ${summary.pendingCount} pending)`
+          );
+        } else {
+          pushToast(
+            'info',
+            'No matching photos in archive',
+            'No Takeout photos matched the loaded timeline dates.'
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to import Takeout .zip.';
+        if (msg !== 'Photo import cancelled.') {
+          pushToast('error', 'Takeout import failed', msg);
+        }
+      }
+    },
+    [summaryIndex, getFusionIndex, importTakeoutZip, pushToast]
+  );
+
+  const handleImportPhotoFiles = useCallback(
+    async (files: File[], includeScreenshots: boolean) => {
+      if (!summaryIndex) {
+        pushToast(
+          'info',
+          'Import a timeline first',
+          'Load a Google Timeline .json or Prague demo before co-importing photos.'
+        );
+        return;
+      }
+      try {
+        const fusionDays = await getFusionIndex();
+        const summary = await importPhotoFiles(
+          files,
+          fusionDays,
+          includeScreenshots
+        );
+        setLastPhotoImportSummary(summary);
+        const refreshed = await getAllPhotoPins();
+        setAllPhotoPins(refreshed);
+        if (summary.importedCount > 0) {
+          triggerSuccessPulse();
+          const dayCount = summary.matchedDayIds.length;
+          pushToast(
+            'success',
+            `Linked ${summary.importedCount} photo${
+              summary.importedCount === 1 ? '' : 's'
+            }`,
+            `${dayCount} ${dayCount === 1 ? 'day' : 'days'} · ${
+              summary.stackCount
+            } burst moment${summary.stackCount === 1 ? '' : 's'} (${
+              summary.confirmedCount
+            } confirmed, ${summary.pendingCount} pending)`
+          );
+        } else {
+          pushToast(
+            'info',
+            'No matching photos found',
+            'Selected photos did not match the loaded timeline date range.'
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to process selected photos.';
+        if (msg !== 'Photo import cancelled.') {
+          pushToast('error', 'Photo import failed', msg);
+        }
+      }
+    },
+    [summaryIndex, getFusionIndex, importPhotoFiles, pushToast]
+  );
+
+  const handleUpdatePhotoStatus = useCallback(
+    (pinIds: string[], status: PhotoPinStatus) => {
+      if (pinIds.length === 0) return;
+      const idSet = new Set(pinIds);
+      setAllPhotoPins((prev) =>
+        prev.map((pin) => (idSet.has(pin.id) ? { ...pin, status } : pin))
+      );
+      void updatePhotoPinStatus(pinIds, status);
+      if (status === 'discarded') {
+        setLightboxStack((prev) => {
+          if (!prev) return null;
+          const remaining = prev.photos.filter((p) => !idSet.has(p.id));
+          if (remaining.length === 0) return null;
+          return {
+            ...prev,
+            cover: remaining[0],
+            photos: remaining,
+          };
+        });
+      } else if (status === 'confirmed' && pinIds.length > 1) {
+        triggerSuccessPulse();
+        pushToast(
+          'success',
+          `Confirmed ${pinIds.length} photos`,
+          'Confirmed memories now float along the 3D route during playback & Render Studio.'
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleSetDayCover = useCallback(
+    async (dayId: string, photoPinId: string) => {
+      const nextCovers = await setDayCoverPhotoId(dayId, photoPinId);
+      setDayCoverPhotoIds(nextCovers);
+      triggerSuccessPulse();
+      pushToast(
+        'success',
+        'Day Cover synced',
+        `Updated cover photo for ${dayId} in the Wheel Explorer.`
+      );
+    },
+    [pushToast]
+  );
+
+  const handleJumpToPhoto = useCallback(
+    async (pin: PhotoPin) => {
+      setIsPhotoModalOpen(false);
+      setLightboxStack(null);
+      if (activeTrip && activeTrip.dateKey === pin.dayId) {
+        controller.seekToTime(pin.timestampMs);
+        return;
+      }
+      if (!summaryIndex) return;
+      const targetDay = summaryIndex.days.find((d) => d.dateKey === pin.dayId);
+      if (!targetDay) return;
+      setViewMode('DAY');
+      await loadTripFromWorker(targetDay.id, 'DAY', false);
+      controller.seekToTime(pin.timestampMs);
+    },
+    [activeTrip, summaryIndex, loadTripFromWorker, controller]
+  );
+
   // Cinema Mode enter/exit with Android Back (`popstate`) support
   const enterCinemaMode = useCallback(() => {
-    if (!activeTrip || renderStudioOpen || showLaunchHub) return;
+    if (
+      !activeTrip ||
+      renderStudioOpen ||
+      showLaunchHub ||
+      isPhotoModalOpen ||
+      lightboxStack !== null
+    ) {
+      return;
+    }
     setIsSettingsOpen(false);
     setIsStatsOpen(false);
     setCinemaMode(true);
@@ -370,7 +615,7 @@ export default function App() {
         // Ignore history restrictions
       }
     }
-  }, [activeTrip, renderStudioOpen, showLaunchHub]);
+  }, [activeTrip, renderStudioOpen, showLaunchHub, isPhotoModalOpen, lightboxStack]);
 
   const exitCinemaMode = useCallback((fromPopState = false) => {
     setCinemaMode(false);
@@ -413,7 +658,16 @@ export default function App() {
   }, [controller]);
 
   const handleMapSingleTap = useCallback(() => {
-    if (renderStudioOpen || isSettingsOpen || isStatsOpen || showLaunchHub) return;
+    if (
+      renderStudioOpen ||
+      isSettingsOpen ||
+      isStatsOpen ||
+      isPhotoModalOpen ||
+      lightboxStack !== null ||
+      showLaunchHub
+    ) {
+      return;
+    }
     if (cinemaMode) {
       exitCinemaMode(false);
     } else if (activeTrip) {
@@ -423,6 +677,8 @@ export default function App() {
     renderStudioOpen,
     isSettingsOpen,
     isStatsOpen,
+    isPhotoModalOpen,
+    lightboxStack,
     showLaunchHub,
     cinemaMode,
     activeTrip,
@@ -815,6 +1071,7 @@ export default function App() {
         units: settings.units,
         accentTheme: settings.accentTheme,
         solarSync: settings.solarSync,
+        photoStacks: activeDayConfirmedStacks,
         signal: abortController.signal,
         onDiagnostics: setRenderDiagnostics,
       });
@@ -852,6 +1109,7 @@ export default function App() {
     settings.units,
     settings.accentTheme,
     settings.solarSync,
+    activeDayConfirmedStacks,
     revokeRenderResultUrl,
     pushToast,
   ]);
@@ -985,6 +1243,16 @@ export default function App() {
       }
 
       if (e.code === 'Escape') {
+        if (lightboxStack) {
+          e.preventDefault();
+          setLightboxStack(null);
+          return;
+        }
+        if (isPhotoModalOpen && !isImportingPhotos) {
+          e.preventDefault();
+          setIsPhotoModalOpen(false);
+          return;
+        }
         if (renderStudioOpen && renderStudioStage !== 'RENDERING') {
           e.preventDefault();
           handleCloseRenderStudio();
@@ -997,7 +1265,7 @@ export default function App() {
         }
       }
 
-      if (!activeTrip || renderStudioOpen) return;
+      if (!activeTrip || renderStudioOpen || isPhotoModalOpen || lightboxStack) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1029,6 +1297,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showLaunchHub,
+    lightboxStack,
+    isPhotoModalOpen,
+    isImportingPhotos,
     renderStudioOpen,
     renderStudioStage,
     handleCloseRenderStudio,
@@ -1160,6 +1431,8 @@ export default function App() {
         heatmapGeoJson={heatmapGeoJson}
         nicknames={nicknames}
         geocodeCache={geocodeCache}
+        photoStacks={activeDayConfirmedStacks}
+        onSelectPhotoStack={handleOpenPhotoLightbox}
         cinemaMode={cinemaMode}
         mapInstanceRef={mapInstanceRef}
         renderHandleRef={renderHandleRef}
@@ -1320,7 +1593,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleOpenLaunchHub}
-                className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                className="w-6 h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                 title="Return to Launch Hub"
                 aria-label="Return to Launch Hub"
               >
@@ -1333,7 +1606,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSidebarOpen(true)}
-                    className="w-[26px] h-7 sm:w-auto sm:h-7 sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    className="w-6 h-7 sm:w-auto sm:h-7 sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                     title="Open Wheel Date Selector"
                     aria-label="Open Wheel Date Selector"
                   >
@@ -1367,7 +1640,7 @@ export default function App() {
                     key={s.id}
                     type="button"
                     onClick={() => handleUpdateSettings({ mapStyle: s.id })}
-                    className="w-[26px] h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                    className="w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
                     style={{
                       backgroundColor: active ? accent.softBg : 'transparent',
                       borderColor: active ? accent.border : 'transparent',
@@ -1390,7 +1663,7 @@ export default function App() {
                 onClick={() =>
                   handleUpdateSettings({ enable3D: !settings.enable3D })
                 }
-                className="w-[26px] h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
+                className="w-6 h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
                 style={{
                   backgroundColor: settings.enable3D ? accent.softBg : 'transparent',
                   borderColor: settings.enable3D ? accent.border : 'transparent',
@@ -1402,7 +1675,7 @@ export default function App() {
                 <span>3D</span>
               </button>
 
-              {/* Camera, Cinema & Postcard Controls (when trip loaded) */}
+              {/* Camera, Cinema, Photos & Postcard Controls (when trip loaded) */}
               {activeTrip && (
                 <>
                   <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
@@ -1411,7 +1684,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCycleCameraMode}
-                    className="sm:hidden w-[26px] h-7 flex items-center justify-center rounded-lg border active:scale-[0.98] transition-all shrink-0"
+                    className="sm:hidden w-6 h-7 flex items-center justify-center rounded-lg border active:scale-[0.98] transition-all shrink-0"
                     style={{
                       backgroundColor: accent.softBg,
                       borderColor: accent.border,
@@ -1452,7 +1725,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={enterCinemaMode}
-                    className="w-[26px] h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    className="w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                     title="Enter Director's Cinema Mode (or tap empty map)"
                     aria-label="Enter Cinema Mode"
                   >
@@ -1460,12 +1733,48 @@ export default function App() {
                     <span className="hidden xl:inline">Cinema</span>
                   </button>
 
+                  {/* Photo Co-Import & 3D Memory Triage */}
+                  <button
+                    type="button"
+                    onClick={handleOpenPhotoImport}
+                    className="relative w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                    style={{
+                      backgroundColor:
+                        activeDayConfirmedStacks.length > 0
+                          ? accent.softBg
+                          : 'transparent',
+                      borderColor:
+                        activeDayConfirmedStacks.length > 0
+                          ? accent.border
+                          : 'transparent',
+                      color:
+                        activeDayConfirmedStacks.length > 0
+                          ? accent.text
+                          : '#cbd5e1',
+                    }}
+                    title={
+                      pendingPhotoCount > 0
+                        ? `Photo Memories (${pendingPhotoCount} pending triage)`
+                        : 'Co-Import Takeout Photos & 3D Memories'
+                    }
+                    aria-label="Photo Co-Import and Triage"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">Photos</span>
+                    {pendingPhotoCount > 0 && (
+                      <span
+                        className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+
                   {/* Quick Route Postcard Snapshot */}
                   <button
                     type="button"
                     onClick={() => void handleExportPostcard()}
                     disabled={isExportingPostcard || isRenderActive}
-                    className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
+                    className="w-6 h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
                     title="Export 1080×1350 Route Postcard"
                     aria-label="Export Route Postcard"
                   >
@@ -1487,7 +1796,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                className="w-6 h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                 title="Settings & Graphics"
                 aria-label="Open Settings"
               >
@@ -1571,6 +1880,11 @@ export default function App() {
           geocodeCache={geocodeCache}
           cachedFileName={cachedFileName}
           isRestoringCache={isRestoringCache}
+          photoPins={allPhotoPins}
+          dayCoverPhotoIds={dayCoverPhotoIds}
+          pendingPhotoCount={pendingPhotoCount}
+          onOpenPhotoImport={handleOpenPhotoImport}
+          onSelectPhotoStack={handleOpenPhotoLightbox}
         />
       )}
 
@@ -1618,6 +1932,41 @@ export default function App() {
         nicknames={nicknames}
         geocodeCache={geocodeCache}
         onSaveNickname={handleSaveNickname}
+      />
+
+      {/* Google Takeout Photo Co-Import & Burst-Moment Triage Modal */}
+      <PhotoImportModal
+        isOpen={isPhotoModalOpen}
+        onClose={() => setIsPhotoModalOpen(false)}
+        accentTheme={settings.accentTheme}
+        hasTimelineLoaded={Boolean(summaryIndex)}
+        activeDayId={activeTrip?.dateKey ?? null}
+        allPins={allPhotoPins}
+        dayCoverPhotoIds={dayCoverPhotoIds}
+        isImporting={isImportingPhotos}
+        importProgress={photoImportProgress}
+        lastSummary={lastPhotoImportSummary}
+        onImportTakeoutZip={(file, inc) =>
+          void handleImportTakeoutZip(file, inc)
+        }
+        onImportPhotoFiles={(files, inc) =>
+          void handleImportPhotoFiles(files, inc)
+        }
+        onCancelImport={cancelPhotoImport}
+        onUpdateStatus={handleUpdatePhotoStatus}
+        onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
+        onJumpToPhoto={(pin) => void handleJumpToPhoto(pin)}
+      />
+
+      {/* 3D Photo Memory Burst Gallery Lightbox */}
+      <PhotoMemoryLightbox
+        stack={lightboxStack}
+        accentTheme={settings.accentTheme}
+        dayCoverPhotoIds={dayCoverPhotoIds}
+        onClose={() => setLightboxStack(null)}
+        onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
+        onUpdateStatus={handleUpdatePhotoStatus}
+        onSeekToPhoto={(pin) => void handleJumpToPhoto(pin)}
       />
 
       {/* Toast Notifications */}

@@ -2,6 +2,7 @@
 import type {
   ActivitySubtype,
   ModeBreakdownItem,
+  TimelineFusionDay,
   TimelineViewMode,
   TransportMode,
   Trip,
@@ -180,6 +181,47 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       id: req.id,
       type: 'TRIP_PREVIEW_DATA',
       preview,
+    };
+    self.postMessage(response);
+    return;
+  }
+
+  if (req.type === 'GET_FUSION_INDEX') {
+    const days: TimelineFusionDay[] = [];
+    for (const day of dayTripCache.values()) {
+      const wps = day.waypoints;
+      const maxPts = 180;
+      const stride = Math.max(1, Math.ceil(wps.length / maxPts));
+      const compactWps: TimelineFusionDay['waypoints'] = [];
+      for (let i = 0; i < wps.length; i += stride) {
+        const w = wps[i];
+        compactWps.push({ t: w.timestampMs, lat: w.lat, lng: w.lng });
+      }
+      if (wps.length > 0) {
+        const last = wps[wps.length - 1];
+        const prev = compactWps[compactWps.length - 1];
+        if (!prev || prev.t !== last.timestampMs) {
+          compactWps.push({ t: last.timestampMs, lat: last.lat, lng: last.lng });
+        }
+      }
+      days.push({
+        dayId: day.dateKey,
+        startTimeMs: day.startTimeMs,
+        endTimeMs: day.endTimeMs,
+        waypoints: compactWps,
+        visits: day.visits.map((v) => ({
+          lat: v.lat,
+          lng: v.lng,
+          name: v.name,
+          startTimeMs: v.startTimeMs,
+          endTimeMs: v.endTimeMs,
+        })),
+      });
+    }
+    const response: WorkerResponse = {
+      id: req.id,
+      type: 'FUSION_INDEX_DATA',
+      days,
     };
     self.postMessage(response);
     return;

@@ -155,6 +155,75 @@ export interface RenderOverlayToggles {
   distance: boolean;
   modeBadge: boolean;
   watermark: boolean;
+  photos: boolean;
+}
+
+export type PhotoSourceType = 'takeout-sidecar' | 'timeline-inferred' | 'exif';
+export type PhotoPinStatus = 'confirmed' | 'pending' | 'discarded';
+
+export interface PhotoPin {
+  id: string;
+  dayId: string; // Local YYYY-MM-DD
+  timestampMs: number;
+  lat: number;
+  lng: number;
+  sourceType: PhotoSourceType;
+  confidence: number; // 0..100
+  distanceToRouteMeters: number;
+  status: PhotoPinStatus;
+  isScreenshot: boolean;
+  title: string;
+  cameraModel?: string;
+  thumbnailBlob: Blob;
+  stackId: string;
+  isStackCover?: boolean;
+  byteSize?: number;
+}
+
+export interface PhotoBurstStack {
+  stackId: string;
+  dayId: string;
+  cover: PhotoPin;
+  photos: PhotoPin[];
+  timestampMs: number;
+  lat: number;
+  lng: number;
+  confidence: number;
+}
+
+export interface TimelineFusionDay {
+  dayId: string; // Local YYYY-MM-DD
+  startTimeMs: number;
+  endTimeMs: number;
+  waypoints: Array<{ t: number; lat: number; lng: number }>;
+  visits: Array<{
+    lat: number;
+    lng: number;
+    name: string;
+    startTimeMs: number;
+    endTimeMs: number;
+  }>;
+}
+
+export interface PhotoImportProgress {
+  phase: 'SCANNING' | 'FUSING' | 'BAKING' | 'COMPLETE';
+  stage: string;
+  percent: number;
+  scannedEntries: number;
+  sidecarCount: number;
+  matchedCount: number;
+  processedCount: number;
+  totalMatched: number;
+  screenshotSkippedCount: number;
+}
+
+export interface PhotoImportSummary {
+  importedCount: number;
+  confirmedCount: number;
+  pendingCount: number;
+  stackCount: number;
+  screenshotSkippedCount: number;
+  matchedDayIds: string[];
 }
 
 export interface RenderStudioConfig {
@@ -428,6 +497,7 @@ export type WorkerRequest =
       tripId: string;
       viewMode: TimelineViewMode;
     }
+  | { id: number; type: 'GET_FUSION_INDEX' }
   | { id: number; type: 'GET_HEATMAP' };
 
 export type WorkerResponse =
@@ -441,6 +511,7 @@ export type WorkerResponse =
     }
   | { id: number; type: 'TRIP_DATA'; trip: Trip | null }
   | { id: number; type: 'TRIP_PREVIEW_DATA'; preview: TripPreviewData | null }
+  | { id: number; type: 'FUSION_INDEX_DATA'; days: TimelineFusionDay[] }
   | { id: number; type: 'HEATMAP_DATA'; geojson: GeoJSON.FeatureCollection }
   | { id: number; type: 'ERROR'; message: string };
 

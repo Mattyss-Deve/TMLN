@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   CalendarDays,
+  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -9,6 +10,8 @@ import {
   Compass,
   Database,
   Flame,
+  Image as ImageIcon,
+  Layers,
   Loader2,
   MapPin,
   Pencil,
@@ -23,6 +26,8 @@ import {
 } from 'lucide-react';
 import type {
   AccentThemeId,
+  PhotoBurstStack,
+  PhotoPin,
   SeasonOverride,
   TimelineSummaryIndex,
   TimelineViewMode,
@@ -39,6 +44,10 @@ import {
 import { MODE_COLORS, MODE_LABELS } from '../utils/geo';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { triggerCrownTick } from '../utils/haptics';
+import {
+  groupPhotoPinsIntoStacks,
+  resolveDayCoverPin,
+} from '../utils/photoStore';
 import { computeSeasonState } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
 import {
@@ -91,6 +100,37 @@ interface TripSidebarProps {
   geocodeCache: Record<string, string>;
   cachedFileName: string | null;
   isRestoringCache: boolean;
+  photoPins: PhotoPin[];
+  dayCoverPhotoIds: Record<string, string>;
+  pendingPhotoCount: number;
+  onOpenPhotoImport: () => void;
+  onSelectPhotoStack: (stack: PhotoBurstStack) => void;
+}
+
+function SidebarPhotoThumb({
+  blob,
+  alt,
+  className = '',
+}: {
+  blob: Blob;
+  alt: string;
+  className?: string;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const objUrl = URL.createObjectURL(blob);
+    setUrl(objUrl);
+    return () => {
+      URL.revokeObjectURL(objUrl);
+    };
+  }, [blob]);
+
+  if (!url) {
+    return <div className={`bg-slate-900/90 ${className}`} />;
+  }
+
+  return <img src={url} alt={alt} className={className} loading="lazy" />;
 }
 
 function getTodayMonthDay(): string {
@@ -412,6 +452,11 @@ export function TripSidebar({
   geocodeCache,
   cachedFileName,
   isRestoringCache,
+  photoPins,
+  dayCoverPhotoIds,
+  pendingPhotoCount,
+  onOpenPhotoImport,
+  onSelectPhotoStack,
 }: TripSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wheelRef = useRef<HTMLDivElement>(null);
@@ -440,6 +485,15 @@ export function TripSidebar({
 
   const accent = ACCENT_THEMES[accentTheme];
   const todayMonthDay = useMemo(() => getTodayMonthDay(), []);
+
+  const photoCountByDay = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const pin of photoPins) {
+      if (pin.status === 'discarded') continue;
+      map.set(pin.dayId, (map.get(pin.dayId) ?? 0) + 1);
+    }
+    return map;
+  }, [photoPins]);
 
   // Clear preview cache when a new timeline index is loaded
   useEffect(() => {
@@ -737,6 +791,22 @@ export function TripSidebar({
   const inspectedSeason = inspectedItem
     ? computeSeasonState(inspectedItem.startTimeMs, inspectedLat, seasonOverride)
     : null;
+  const inspectedDayPins = inspectedItem
+    ? photoPins.filter(
+        (p) => p.dayId === inspectedItem.dateKey && p.status !== 'discarded'
+      )
+    : [];
+  const inspectedConfirmedPins = inspectedDayPins.filter(
+    (p) => p.status === 'confirmed'
+  );
+  const inspectedPhotoStacks = groupPhotoPinsIntoStacks(
+    inspectedConfirmedPins.length > 0
+      ? inspectedConfirmedPins
+      : inspectedDayPins
+  );
+  const inspectedCoverPin = inspectedItem
+    ? resolveDayCoverPin(inspectedItem.dateKey, photoPins, dayCoverPhotoIds)
+    : null;
 
   return (
     <aside
@@ -939,15 +1009,37 @@ export function TripSidebar({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg instrument-inset hover:bg-white/[0.08] text-[11px] font-medium text-slate-200 whitespace-nowrap active:scale-[0.98] transition-all shrink-0"
-              title="Import another Google Timeline .json"
-            >
-              <Plus className="w-3 h-3" style={{ color: accent.primary }} />
-              <span>Import</span>
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenPhotoImport}
+                className="relative inline-flex items-center gap-1 px-2 py-1 rounded-lg instrument-inset hover:bg-white/[0.08] text-[11px] font-medium text-slate-200 whitespace-nowrap active:scale-[0.98] transition-all shrink-0"
+                title="Co-import Google Takeout or device photos"
+              >
+                <ImageIcon
+                  className="w-3 h-3"
+                  style={{ color: accent.primary }}
+                />
+                <span>Photos</span>
+                {pendingPhotoCount > 0 && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-400"
+                    title={`${pendingPhotoCount} photo${
+                      pendingPhotoCount === 1 ? '' : 's'
+                    } pending triage`}
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg instrument-inset hover:bg-white/[0.08] text-[11px] font-medium text-slate-200 whitespace-nowrap active:scale-[0.98] transition-all shrink-0"
+                title="Import another Google Timeline .json"
+              >
+                <Plus className="w-3 h-3" style={{ color: accent.primary }} />
+                <span>Import</span>
+              </button>
+            </div>
           </div>
 
           {/* Year/Month Jump Pills */}
@@ -1149,6 +1241,7 @@ export function TripSidebar({
                   const opacity = Math.max(0.22, 1 - absDist * 0.28);
                   const isCenter = idx === clampedIdx;
                   const isFav = isDayFavorite(userDaysMeta, item);
+                  const dayPhotoCount = photoCountByDay.get(item.dateKey) ?? 0;
                   const parts = parseDateParts(item.dateKey);
 
                   return (
@@ -1172,6 +1265,17 @@ export function TripSidebar({
                           {parts.monthShort} {parts.dayNum}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
+                          {dayPhotoCount > 0 && (
+                            <span
+                              className="inline-flex items-center gap-0.5 text-[9px] font-mono text-cyan-300/90 tabular-nums"
+                              title={`${dayPhotoCount} linked photo${
+                                dayPhotoCount === 1 ? '' : 's'
+                              }`}
+                            >
+                              <Camera className="w-2.5 h-2.5" />
+                              <span>{dayPhotoCount}</span>
+                            </span>
+                          )}
                           {isFav && (
                             <Star className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
                           )}
@@ -1232,6 +1336,107 @@ export function TripSidebar({
                   nicknames={userDaysMeta.placeNicknames}
                   geocodeCache={geocodeCache}
                 />
+
+                {/* 1b. Synced Day Cover & Photo Memories Strip */}
+                {inspectedCoverPin ? (
+                  <div className="rounded-xl instrument-inset p-2 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const matchingStack =
+                            inspectedPhotoStacks.find((s) =>
+                              s.photos.some((p) => p.id === inspectedCoverPin.id)
+                            ) ?? inspectedPhotoStacks[0];
+                          if (matchingStack) onSelectPhotoStack(matchingStack);
+                        }}
+                        className="relative w-12 h-12 rounded-lg overflow-hidden border border-white/15 shrink-0 hover:brightness-110 active:scale-[0.97] transition-all"
+                        title="Open Day Cover photo memory"
+                      >
+                        <SidebarPhotoThumb
+                          blob={inspectedCoverPin.thumbnailBlob}
+                          alt={inspectedCoverPin.title}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/75 text-[8px] font-mono text-amber-300 uppercase">
+                          Cover
+                        </span>
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-semibold text-white truncate">
+                            {inspectedDayPins.length}{' '}
+                            {inspectedDayPins.length === 1
+                              ? 'Photo Memory'
+                              : 'Photo Memories'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onOpenPhotoImport}
+                            className="text-[10px] font-medium hover:underline shrink-0"
+                            style={{ color: accent.text }}
+                          >
+                            Manage
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                          {inspectedConfirmedPins.length} confirmed ·{' '}
+                          {inspectedPhotoStacks.length} moment
+                          {inspectedPhotoStacks.length === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {inspectedPhotoStacks.length > 1 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+                        {inspectedPhotoStacks.slice(0, 6).map((stack) => (
+                          <button
+                            key={stack.stackId}
+                            type="button"
+                            onClick={() => onSelectPhotoStack(stack)}
+                            className="relative w-10 h-10 rounded-lg overflow-hidden border border-white/12 shrink-0 hover:border-white/35 active:scale-[0.96] transition-all"
+                            title={stack.cover.title}
+                          >
+                            <SidebarPhotoThumb
+                              blob={stack.cover.thumbnailBlob}
+                              alt={stack.cover.title}
+                              className="w-full h-full object-cover"
+                            />
+                            {stack.photos.length > 1 && (
+                              <span className="absolute bottom-0.5 right-0.5 inline-flex items-center gap-0.5 px-1 rounded bg-black/80 text-[8px] font-mono text-white">
+                                <Layers className="w-2 h-2" />
+                                {stack.photos.length}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenPhotoImport}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.06] border border-dashed border-white/[0.12] text-[10px] text-slate-400 hover:text-slate-200 transition-all"
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <ImageIcon
+                        className="w-3 h-3 shrink-0"
+                        style={{ color: accent.primary }}
+                      />
+                      <span className="truncate">
+                        Co-import Google Takeout or device photos
+                      </span>
+                    </span>
+                    <span
+                      className="font-semibold shrink-0"
+                      style={{ color: accent.text }}
+                    >
+                      + Photos
+                    </span>
+                  </button>
+                )}
 
                 {/* 2. Editable Title, Season Badge, Favorite Star & 2-Tap Delete Controls */}
                 <div className="space-y-1.5">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  TimelineFusionDay,
   TimelineSummaryIndex,
   TimelineViewMode,
   Trip,
@@ -21,7 +22,7 @@ export interface WorkerParseResult {
 }
 
 interface PendingEntry {
-  kind: 'PARSE' | 'GET_TRIP' | 'GET_TRIP_PREVIEW' | 'GET_HEATMAP';
+  kind: 'PARSE' | 'GET_TRIP' | 'GET_TRIP_PREVIEW' | 'GET_FUSION_INDEX' | 'GET_HEATMAP';
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   onProgress?: (percent: number, stage: string) => void;
@@ -67,6 +68,8 @@ export class TimelineWorkerClient {
           entry.resolve(msg.trip);
         } else if (msg.type === 'TRIP_PREVIEW_DATA') {
           entry.resolve(msg.preview);
+        } else if (msg.type === 'FUSION_INDEX_DATA') {
+          entry.resolve(msg.days);
         } else if (msg.type === 'HEATMAP_DATA') {
           entry.resolve(msg.geojson);
         } else if (msg.type === 'ERROR') {
@@ -137,6 +140,14 @@ export class TimelineWorkerClient {
     return this.dispatch<TripPreviewData | null>(
       { id, type: 'GET_TRIP_PREVIEW', tripId, viewMode },
       'GET_TRIP_PREVIEW'
+    );
+  }
+
+  public getFusionIndex(): Promise<TimelineFusionDay[]> {
+    const id = this.nextRequestId++;
+    return this.dispatch<TimelineFusionDay[]>(
+      { id, type: 'GET_FUSION_INDEX' },
+      'GET_FUSION_INDEX'
     );
   }
 
@@ -254,6 +265,11 @@ export function useTimelineWorker() {
     []
   );
 
+  const getFusionIndex = useCallback(async (): Promise<TimelineFusionDay[]> => {
+    if (!clientRef.current) return [];
+    return clientRef.current.getFusionIndex();
+  }, []);
+
   const getHeatmap = useCallback(async (): Promise<GeoJSON.FeatureCollection> => {
     if (!clientRef.current) {
       return { type: 'FeatureCollection', features: [] };
@@ -272,6 +288,7 @@ export function useTimelineWorker() {
     parseText,
     getTrip,
     getTripPreview,
+    getFusionIndex,
     getHeatmap,
     cancel,
   };

@@ -8,6 +8,7 @@ import type {
   DeterministicCameraConfig,
   MapCanvasRenderHandle,
   MapStyleId,
+  PhotoBurstStack,
   RenderAspectRatio,
   RenderDiagnostics,
   RenderExportResult,
@@ -84,6 +85,7 @@ export function createDefaultRenderConfig(
       distance: true,
       modeBadge: true,
       watermark: true,
+      photos: true,
     },
   };
 }
@@ -468,6 +470,156 @@ function wrapTitle(
   return lines.slice(0, 2);
 }
 
+interface PreloadedRenderPhoto {
+  stack: PhotoBurstStack;
+  bitmap: ImageBitmap;
+}
+
+/**
+ * Draws a choreographed Floating Memory Focus Card onto the Render Studio
+ * master canvas whenever playback passes a confirmed photo burst moment.
+ */
+function drawMemoryFocusOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  s: number,
+  trip: Trip,
+  frame: TelemetryFrame,
+  preloadedPhotos: PreloadedRenderPhoto[],
+  accentPrimary: string
+): void {
+  if (preloadedPhotos.length === 0) return;
+
+  const focusWindowMs = clamp(trip.durationMs * 0.032, 55_000, 240_000);
+  let activePhoto: PreloadedRenderPhoto | null = null;
+  let minDt = Infinity;
+
+  for (const item of preloadedPhotos) {
+    const dt = Math.abs(frame.currentTimeMs - item.stack.timestampMs);
+    if (dt <= focusWindowMs && dt < minDt) {
+      minDt = dt;
+      activePhoto = item;
+    }
+  }
+
+  if (!activePhoto) return;
+
+  // Smooth ease-in -> hold -> ease-out envelope
+  const norm = clamp(1 - minDt / focusWindowMs, 0, 1);
+  const alpha = clamp(Math.sin(norm * Math.PI * 0.5) * 1.4, 0, 1);
+  if (alpha < 0.03) return;
+
+  const isPortrait = height >= width;
+  const cardW = Math.round((isPortrait ? 248 : 272) * s);
+  const imgH = Math.round((isPortrait ? 186 : 168) * s);
+  const captionH = Math.round(40 * s);
+  const pad = Math.round(8 * s);
+  const cardH = imgH + captionH + pad * 2;
+
+  const marginX = Math.round(36 * s);
+  const targetX = width - marginX - cardW;
+  const targetY = isPortrait
+    ? Math.round(188 * s)
+    : Math.round(124 * s);
+  const liftY = (1 - alpha) * 18 * s;
+  const scaleAmt = 0.88 + alpha * 0.12;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(targetX + cardW / 2, targetY + cardH / 2 + liftY);
+  ctx.scale(scaleAmt, scaleAmt);
+  ctx.translate(-cardW / 2, -cardH / 2);
+
+  // Subtle burst stack back-card layers when multiple photos share this moment
+  const burstCount = activePhoto.stack.photos.length;
+  if (burstCount > 1) {
+    ctx.save();
+    ctx.rotate(0.045);
+    drawRoundedRect(ctx, 6 * s, 4 * s, cardW, cardH, 16 * s);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = Math.max(1, s);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Main Frosted Obsidian Memory Frame
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+  ctx.shadowBlur = 24 * s;
+  ctx.shadowOffsetY = 10 * s;
+  drawRoundedRect(ctx, 0, 0, cardW, cardH, 16 * s);
+  ctx.fillStyle = 'rgba(10, 13, 20, 0.90)';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = `${accentPrimary}88`;
+  ctx.lineWidth = Math.max(1.2, 1.5 * s);
+  ctx.stroke();
+
+  // Aspect-fill cover crop of photo thumbnail inside rounded inset
+  const imgX = pad;
+  const imgY = pad;
+  const imgW = cardW - pad * 2;
+  ctx.save();
+  drawRoundedRect(ctx, imgX, imgY, imgW, imgH, 10 * s);
+  ctx.clip();
+
+  const bmp = activePhoto.bitmap;
+  const srcRatio = bmp.width / Math.max(1, bmp.height);
+  const dstRatio = imgW / Math.max(1, imgH);
+  let sx = 0;
+  let sy = 0;
+  let sw = bmp.width;
+  let sh = bmp.height;
+  if (srcRatio > dstRatio) {
+    sw = bmp.height * dstRatio;
+    sx = (bmp.width - sw) / 2;
+  } else {
+    sh = bmp.width / dstRatio;
+    sy = (bmp.height - sh) / 2;
+  }
+  ctx.drawImage(bmp, sx, sy, sw, sh, imgX, imgY, imgW, imgH);
+  ctx.restore();
+
+  // Burst count badge in top-right of photo
+  if (burstCount > 1) {
+    const tag = `${burstCount} SHOTS`;
+    ctx.font = `600 ${Math.round(10 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const tagW = ctx.measureText(tag).width + 12 * s;
+    const tagH = 18 * s;
+    drawRoundedRect(ctx, imgX + imgW - tagW - 6 * s, imgY + 6 * s, tagW, tagH, 6 * s);
+    ctx.fillStyle = 'rgba(6, 9, 17, 0.82)';
+    ctx.fill();
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tag, imgX + imgW - tagW, imgY + 6 * s + tagH / 2);
+  }
+
+  // Caption Footer inside Memory Card
+  const capY = imgY + imgH + captionH / 2;
+  ctx.font = `600 ${Math.round(13 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillStyle = accentPrimary;
+  ctx.textBaseline = 'middle';
+  const timeTxt = formatClock(activePhoto.stack.timestampMs).slice(0, 5);
+  ctx.fillText(timeTxt, pad + 4 * s, capY);
+
+  const timeW = ctx.measureText(timeTxt).width;
+  ctx.font = `500 ${Math.round(12 * s)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+  ctx.fillStyle = '#E2E8F0';
+  const maxCapW = cardW - pad * 2 - timeW - 18 * s;
+  let titleTxt = activePhoto.stack.cover.title;
+  while (titleTxt.length > 3 && ctx.measureText(`${titleTxt}…`).width > maxCapW) {
+    titleTxt = titleTxt.slice(0, -1);
+  }
+  if (titleTxt !== activePhoto.stack.cover.title) {
+    titleTxt = `${titleTxt.trimEnd()}…`;
+  }
+  ctx.fillText(titleTxt, pad + timeW + 12 * s, capY);
+
+  ctx.restore();
+}
+
 /**
  * Center-crops the live WebGL MapCanvas into the master offscreen canvas and
  * composites high-DPI studio HUD overlays respecting every user toggle.
@@ -482,6 +634,7 @@ function compositeStudioFrame(
   outputProgress: number,
   outputTimeSec: number,
   particlePool: SeasonalParticle[],
+  preloadedPhotos: PreloadedRenderPhoto[],
   config: RenderStudioConfig,
   units: UnitSystem,
   accentTheme: AccentThemeId,
@@ -528,6 +681,20 @@ function compositeStudioFrame(
       outputTimeSec,
       solar.elevationDeg,
       particlePool
+    );
+  }
+
+  // 1c. Choreographed Memory Focus Photo Card (when confirmed photos exist & Photos HUD enabled)
+  if (config.overlays.photos && preloadedPhotos.length > 0) {
+    drawMemoryFocusOverlay(
+      ctx,
+      width,
+      height,
+      s,
+      trip,
+      frame,
+      preloadedPhotos,
+      accent.primary
     );
   }
 
@@ -740,6 +907,7 @@ export interface DeterministicRenderRequest {
   units: UnitSystem;
   accentTheme: AccentThemeId;
   solarSync: boolean;
+  photoStacks?: PhotoBurstStack[];
   signal: AbortSignal;
   onDiagnostics: (diag: RenderDiagnostics) => void;
 }
@@ -760,6 +928,7 @@ export async function runDeterministicRender({
   units,
   accentTheme,
   solarSync,
+  photoStacks,
   signal,
   onDiagnostics,
 }: DeterministicRenderRequest): Promise<RenderExportResult | null> {
@@ -848,8 +1017,27 @@ export async function runDeterministicRender({
 
   let stream: MediaStream | null = null;
   let recorder: MediaRecorder | null = null;
+  const preloadedPhotos: PreloadedRenderPhoto[] = [];
 
   try {
+    // Stage 0: Preload confirmed photo stack bitmaps for zero-stall Memory Focus compositing
+    if (
+      config.overlays.photos &&
+      photoStacks &&
+      photoStacks.length > 0 &&
+      typeof createImageBitmap === 'function'
+    ) {
+      for (const stack of photoStacks) {
+        if (signal.aborted) return null;
+        try {
+          const bmp = await createImageBitmap(stack.cover.thumbnailBlob);
+          preloadedPhotos.push({ stack, bitmap: bmp });
+        } catch {
+          // Skip unreadable photo blobs cleanly
+        }
+      }
+    }
+
     // Stage 1: Corridor Pre-Staging Pass (0% -> 10%, 2.5s timeout cap)
     emitDiag('Pre-staging corridor tiles...', 0, 3, false);
     await renderHandle.prestageCorridor(
@@ -953,6 +1141,7 @@ export async function runDeterministicRender({
           rawU,
           frameIdx / Math.max(1, config.fps),
           particlePool,
+          preloadedPhotos,
           config,
           units,
           accentTheme,
@@ -1014,6 +1203,9 @@ export async function runDeterministicRender({
       elapsedMs,
     };
   } finally {
+    for (const item of preloadedPhotos) {
+      item.bitmap.close();
+    }
     if (recorder && recorder.state !== 'inactive') {
       try {
         recorder.stop();
