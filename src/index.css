@@ -130,6 +130,85 @@
   background: rgba(148, 163, 184, 0.36);
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* iPhone-style 3D cylindrical wheel drum */
+.wheel-drum-scroll {
+  scroll-snap-type: y mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.wheel-drum-slot {
+  scroll-snap-align: center;
+  scroll-snap-stop: normal;
+  transform-style: preserve-3d;
+  will-change: transform, opacity;
+}
+
+/* Flagship Launch Hub animated cartographic grid & trajectory arcs */
+@keyframes chronomap-arc-flow {
+  0% {
+    stroke-dashoffset: 680;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes chronomap-grid-drift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-18px, -12px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes chronomap-beacon-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.65);
+    opacity: 0.25;
+  }
+}
+
+.launch-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 36px 36px;
+  animation: chronomap-grid-drift 26s ease-in-out infinite;
+}
+
+.launch-arc-cyan {
+  stroke-dasharray: 220 460;
+  animation: chronomap-arc-flow 12s linear infinite;
+}
+
+.launch-arc-amber {
+  stroke-dasharray: 180 500;
+  animation: chronomap-arc-flow 15s linear infinite reverse;
+}
+
+.launch-beacon-pulse {
+  animation: chronomap-beacon-pulse 2.6s ease-in-out infinite;
+}
+
 /* Stationary puck expanding sonar stop rings */
 @keyframes puck-sonar {
   0% {

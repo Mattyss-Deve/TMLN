@@ -1,6 +1,12 @@
-import type { AccentThemeId, AppSettings } from '../types/timeline';
+import type {
+  AccentThemeId,
+  AppSettings,
+  GraphicsPresetId,
+  GraphicsSettings,
+  PixelRatioCap,
+} from '../types/timeline';
 
-export const APP_VERSION = 'v1.7.0';
+export const APP_VERSION = 'v1.8.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -61,6 +67,62 @@ export const ACCENT_THEMES: Record<AccentThemeId, AccentThemeConfig> = {
   },
 };
 
+export type NamedGraphicsPresetId = Exclude<GraphicsPresetId, 'CUSTOM'>;
+
+export interface GraphicsPresetMeta {
+  id: NamedGraphicsPresetId;
+  label: string;
+  subtitle: string;
+  values: Omit<GraphicsSettings, 'preset'>;
+}
+
+export const GRAPHICS_PRESETS: Record<NamedGraphicsPresetId, GraphicsPresetMeta> = {
+  BATTERY: {
+    id: 'BATTERY',
+    label: 'Battery Saver',
+    subtitle: '1.0x DPR · Low GPU load',
+    values: {
+      scenery3D: false,
+      buildingShadows: false,
+      cartographic2D: false,
+      tiltShiftVignette: false,
+      routeGlowIntensity: 40,
+      pixelRatioCap: 1,
+    },
+  },
+  BALANCED: {
+    id: 'BALANCED',
+    label: 'Balanced (60fps)',
+    subtitle: '1.5x DPR · Crisp 60fps',
+    values: {
+      scenery3D: true,
+      buildingShadows: true,
+      cartographic2D: true,
+      tiltShiftVignette: true,
+      routeGlowIntensity: 100,
+      pixelRatioCap: 1.5,
+    },
+  },
+  ULTRA: {
+    id: 'ULTRA',
+    label: 'Ultra Showcase',
+    subtitle: '2.0x DPR · Max detail',
+    values: {
+      scenery3D: true,
+      buildingShadows: true,
+      cartographic2D: true,
+      tiltShiftVignette: true,
+      routeGlowIntensity: 140,
+      pixelRatioCap: 2,
+    },
+  },
+};
+
+export const DEFAULT_GRAPHICS: GraphicsSettings = {
+  preset: 'BALANCED',
+  ...GRAPHICS_PRESETS.BALANCED.values,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   accentTheme: 'CYAN',
   routeWidth: 4,
@@ -70,9 +132,92 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enable3D: false,
   solarSync: true,
   hapticsEnabled: true,
+  graphics: DEFAULT_GRAPHICS,
 };
 
 const STORAGE_KEY = 'chronomap.settings.v1';
+
+export function detectGraphicsPreset(
+  g: Omit<GraphicsSettings, 'preset'>
+): GraphicsPresetId {
+  const keys: NamedGraphicsPresetId[] = ['BATTERY', 'BALANCED', 'ULTRA'];
+  for (const key of keys) {
+    const p = GRAPHICS_PRESETS[key].values;
+    if (
+      g.scenery3D === p.scenery3D &&
+      g.buildingShadows === p.buildingShadows &&
+      g.cartographic2D === p.cartographic2D &&
+      g.tiltShiftVignette === p.tiltShiftVignette &&
+      g.routeGlowIntensity === p.routeGlowIntensity &&
+      g.pixelRatioCap === p.pixelRatioCap
+    ) {
+      return key;
+    }
+  }
+  return 'CUSTOM';
+}
+
+export function buildGraphicsPreset(
+  presetId: NamedGraphicsPresetId
+): GraphicsSettings {
+  return {
+    preset: presetId,
+    ...GRAPHICS_PRESETS[presetId].values,
+  };
+}
+
+function normalizePixelRatioCap(val: unknown): PixelRatioCap {
+  if (val === 1 || val === 1.5 || val === 2) return val;
+  return DEFAULT_GRAPHICS.pixelRatioCap;
+}
+
+function normalizeGraphics(
+  raw: Partial<GraphicsSettings> | undefined,
+  legacyRouteGlow: boolean
+): GraphicsSettings {
+  if (!raw || typeof raw !== 'object') {
+    const fallbackValues = {
+      ...DEFAULT_GRAPHICS,
+      routeGlowIntensity: legacyRouteGlow ? DEFAULT_GRAPHICS.routeGlowIntensity : 0,
+    };
+    return {
+      ...fallbackValues,
+      preset: detectGraphicsPreset(fallbackValues),
+    };
+  }
+
+  const values: Omit<GraphicsSettings, 'preset'> = {
+    scenery3D:
+      typeof raw.scenery3D === 'boolean'
+        ? raw.scenery3D
+        : DEFAULT_GRAPHICS.scenery3D,
+    buildingShadows:
+      typeof raw.buildingShadows === 'boolean'
+        ? raw.buildingShadows
+        : DEFAULT_GRAPHICS.buildingShadows,
+    cartographic2D:
+      typeof raw.cartographic2D === 'boolean'
+        ? raw.cartographic2D
+        : DEFAULT_GRAPHICS.cartographic2D,
+    tiltShiftVignette:
+      typeof raw.tiltShiftVignette === 'boolean'
+        ? raw.tiltShiftVignette
+        : DEFAULT_GRAPHICS.tiltShiftVignette,
+    routeGlowIntensity:
+      typeof raw.routeGlowIntensity === 'number' &&
+      Number.isFinite(raw.routeGlowIntensity)
+        ? Math.min(150, Math.max(0, Math.round(raw.routeGlowIntensity)))
+        : legacyRouteGlow
+          ? DEFAULT_GRAPHICS.routeGlowIntensity
+          : 0,
+    pixelRatioCap: normalizePixelRatioCap(raw.pixelRatioCap),
+  };
+
+  return {
+    preset: detectGraphicsPreset(values),
+    ...values,
+  };
+}
 
 export function loadSettings(): AppSettings {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -90,8 +235,12 @@ export function loadSettings(): AppSettings {
       typeof parsed.routeWidth === 'number' && Number.isFinite(parsed.routeWidth)
         ? Math.min(8, Math.max(2, Math.round(parsed.routeWidth)))
         : DEFAULT_SETTINGS.routeWidth;
-    const routeGlow =
-      typeof parsed.routeGlow === 'boolean' ? parsed.routeGlow : DEFAULT_SETTINGS.routeGlow;
+    const legacyRouteGlow =
+      typeof parsed.routeGlow === 'boolean'
+        ? parsed.routeGlow
+        : DEFAULT_SETTINGS.routeGlow;
+    const graphics = normalizeGraphics(parsed.graphics, legacyRouteGlow);
+    const routeGlow = graphics.routeGlowIntensity > 0;
     const units =
       parsed.units === 'IMPERIAL' || parsed.units === 'METRIC'
         ? parsed.units
@@ -104,7 +253,9 @@ export function loadSettings(): AppSettings {
         ? parsed.mapStyle
         : DEFAULT_SETTINGS.mapStyle;
     const enable3D =
-      typeof parsed.enable3D === 'boolean' ? parsed.enable3D : DEFAULT_SETTINGS.enable3D;
+      typeof parsed.enable3D === 'boolean'
+        ? parsed.enable3D
+        : DEFAULT_SETTINGS.enable3D;
     const solarSync =
       typeof parsed.solarSync === 'boolean'
         ? parsed.solarSync
@@ -123,6 +274,7 @@ export function loadSettings(): AppSettings {
       enable3D,
       solarSync,
       hapticsEnabled,
+      graphics,
     };
   } catch {
     return DEFAULT_SETTINGS;

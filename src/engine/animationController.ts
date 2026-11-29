@@ -45,6 +45,21 @@ const MODE_TO_INDEX: Record<TransportMode, number> = {
 
 export type FrameListener = (frame: TelemetryFrame) => void;
 
+/**
+ * Swiss cartographic velocity palette for 2D speed-graded route coloring.
+ */
+export function getSpeedGradeColor(
+  speedKmh: number,
+  mode: TransportMode
+): string {
+  if (mode === 'STILL' || speedKmh < 2) return '#64748b'; // slate-500 (dwell/stop)
+  if (speedKmh < 7) return '#10b981'; // emerald-500 (walking pace)
+  if (speedKmh < 22) return '#06b6d4'; // cyan-500 (cycling / urban tram)
+  if (speedKmh < 52) return '#38bdf8'; // sky-400 (arterial / metro)
+  if (speedKmh < 95) return '#f59e0b'; // amber-500 (express / highway)
+  return '#f43f5e'; // rose-500 (high-speed rail / flight)
+}
+
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
   const t3 = t2 * t;
@@ -374,38 +389,53 @@ export class AnimationController {
    * from vertex 0 up to `frame.bakedIndex` plus the exact current interpolated
    * `[frame.lng, frame.lat]` tip. Reuses pre-allocated `[lng, lat]` tuples so
    * 30fps route-tail updates are fast, never vanish, and stay 100% locked to the puck.
+   * When `options.speedGraded` is enabled (2D Swiss Cartographic mode), colors
+   * segments smoothly by real-time velocity band.
    */
-  public buildTraveledGeoJson(frame: TelemetryFrame): GeoJSON.FeatureCollection {
+  public buildTraveledGeoJson(
+    frame: TelemetryFrame,
+    options?: { speedGraded?: boolean }
+  ): GeoJSON.FeatureCollection {
     const b = this.baked;
     if (!b || b.count === 0 || b.route.tripId !== frame.tripId) {
       return { type: 'FeatureCollection', features: [] };
     }
 
+    const speedGraded = Boolean(options?.speedGraded);
     const endIdx = clamp(frame.bakedIndex, 0, b.count - 1);
     const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
 
-    let runModeIdx = b.modeIndices[0];
+    const colorAt = (idx: number): { color: string; mode: TransportMode } => {
+      const mode = MODE_LIST[b.modeIndices[idx]];
+      return {
+        color: speedGraded
+          ? getSpeedGradeColor(b.speeds[idx], mode)
+          : MODE_COLORS[mode],
+        mode,
+      };
+    };
+
+    let runStyle = colorAt(0);
     let runCoords: [number, number][] = [b.coordPairs[0]];
 
     for (let i = 1; i <= endIdx; i++) {
-      const mIdx = b.modeIndices[i];
+      const nextStyle = colorAt(i);
       const pt = b.coordPairs[i];
 
-      if (mIdx !== runModeIdx) {
-        // Connect cleanly to transition vertex before starting new mode run
+      if (nextStyle.color !== runStyle.color) {
+        // Connect cleanly to transition vertex before starting new color run
         const prevPt = runCoords[runCoords.length - 1];
         if (prevPt[0] !== pt[0] || prevPt[1] !== pt[1]) {
           runCoords.push(pt);
         }
         if (runCoords.length >= 2) {
-          const mode = MODE_LIST[runModeIdx];
           features.push({
             type: 'Feature',
-            properties: { color: MODE_COLORS[mode], mode },
+            properties: { color: runStyle.color, mode: runStyle.mode },
             geometry: { type: 'LineString', coordinates: runCoords },
           });
         }
-        runModeIdx = mIdx;
+        runStyle = nextStyle;
         runCoords = [pt];
       } else {
         const prevPt = runCoords[runCoords.length - 1];
@@ -429,10 +459,9 @@ export class AnimationController {
     }
 
     if (runCoords.length >= 2) {
-      const mode = MODE_LIST[runModeIdx];
       features.push({
         type: 'Feature',
-        properties: { color: MODE_COLORS[mode], mode },
+        properties: { color: runStyle.color, mode: runStyle.mode },
         geometry: { type: 'LineString', coordinates: runCoords },
       });
     }

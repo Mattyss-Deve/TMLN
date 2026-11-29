@@ -12,6 +12,12 @@ export interface StoredTimelineRecord {
   fileSizeBytes: number;
 }
 
+export interface StoredTimelinePresence {
+  fileName: string;
+  savedAtMs: number;
+  fileSizeBytes: number;
+}
+
 interface RawStoredRecord {
   id: string;
   blob: Blob;
@@ -108,6 +114,43 @@ export async function loadTimelineFromIndexedDB(): Promise<StoredTimelineRecord 
         });
         resolve({
           file: restoredFile,
+          fileName: raw.fileName || 'Timeline.json',
+          savedAtMs: raw.savedAtMs || Date.now(),
+          fileSizeBytes: raw.fileSizeBytes ?? raw.blob.size,
+        });
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Checks whether a cached Timeline.json exists in IndexedDB and returns its
+ * lightweight metadata (filename, size, timestamp) for the Launch Hub card.
+ */
+export async function getSavedTimelinePresenceFromIndexedDB(): Promise<StoredTimelinePresence | null> {
+  const db = await openCacheDb();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(LATEST_KEY);
+      req.onsuccess = () => {
+        const raw = req.result as RawStoredRecord | undefined;
+        db.close();
+        if (!raw || !raw.blob) {
+          resolve(null);
+          return;
+        }
+        resolve({
           fileName: raw.fileName || 'Timeline.json',
           savedAtMs: raw.savedAtMs || Date.now(),
           fileSizeBytes: raw.fileSizeBytes ?? raw.blob.size,

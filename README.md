@@ -1,38 +1,30 @@
-# ChronoMap — Private Google Timeline Replay (`v1.7.0`)
+# ChronoMap — Private Google Timeline Replay (`v1.8.0`)
 
 A privacy-first, 100% client-side web application, installable PWA, and Capacitor Android app for importing Google Timeline `.json` exports and replaying journeys with a 60fps MapLibre GL animation engine. Zero location data ever leaves the device.
 
 ## Features
 
-- **Multi-Schema Web Worker Parser & Lazy Indexing (`src/workers/timelineParser.ts`, `src/workers/timeline.worker.ts`)**
-  - **New On-Device `Timeline.json`** (`semanticSegments`, `timelinePath`, `visit`, `activity`, degree-formatted coordinates, `hierarchyLevel` deduplication, stationary jitter filtering, `~3m` Ramer-Douglas-Peucker polyline simplification, and `distanceMeters` fidelity)
-  - **Classic Semantic Location History** (`timelineObjects`, `activitySegment`, `placeVisit`, E7 coordinates)
-  - **Raw `Records.json`** (`locations` array with dwell clustering and activity inference)
-  - Keeps 40MB+ parsed trips cached inside the Web Worker, transferring only lightweight day/journey summaries to the UI and loading full waypoints lazily on selection.
-- **Instant IndexedDB Persistence (`src/utils/storage.ts`)**
-  - Automatically persists the imported Google Timeline `.json` file locally in IndexedDB (`chronomap-cache-v1`) so reopening ChronoMap restores multi-year history immediately without re-importing, paired with a quick **Load New JSON** action in the sidebar.
-- **Architectural Scale-Model 3D Map, Kinetic Comet-Tail & Spring Camera (`src/engine/springCamera.ts`, `src/engine/animationController.ts`, `src/components/MapCanvas.tsx`)**
-  - **Scale-Model 3D & Tilt-Shift Diorama:** Ground-contact building ambient occlusion shadows (`chronomap-3d-building-shadows`, offset `[4, 5]`, visible only in 3D), `fill-extrusion-vertical-gradient: true` architectural shading, river/water specular sheen in Dynamic mode, and peripheral optical tilt-shift vignette framing.
-  - **Kinetic Comet-Tail, 3D Chevron & Vertical Beacons:** Three-layered route ribbon (`chronomap-route-bloom` + `chronomap-route-mid` + white-hot `chronomap-route-core`) plus a velocity-scaled trailing comet head (~120 points behind the puck), a 3D perspective chevron marker banking `±14°` into turns with stationary sonar rings, and vertical 2px light-pillar stop beacons that illuminate within `120m`.
-  - **Spring-Damper Camera Physics:** Critically damped spring-damper inertia (`dt <= 0.05s`) with `15m`–`65m` velocity-scaled look-ahead lead and speed-coupled pitch/zoom breathing (`~46°` highway/transit → `~58°` walking/stops in 3D, flat `0°` in 2D).
-  - **Dissolved-Glass Vernier-Dial Auto-Breathing UI (`src/components/TelemetryHUD.tsx`, `src/components/PlaybackDock.tsx`):** Diffused glass (`rgba(10, 13, 20, 0.68)`, `backdrop-blur-2xl`), rolling `tabular-nums` digits, tactile horizontal Vernier watch-bezel scrub ruler gliding beneath a fixed center hairline needle with mechanical tick haptics, and auto-breathing dock collapse during playback.
-  - **Corridor Pre-Staging Loader & Zero White Flashes:** Frames each new trip's bounding box (`maxZoom: 15`) with a non-blocking style switcher, `Promise.race` `1500ms` timeout failsafe, dark `#080B12` map canvas backing, expanded `maxTileCacheSize: 450`, capped `pixelRatio <= 1.75`, and `fadeDuration: 0`.
-  - **4 Distinct Map Modes + True Flat 2D / Extruded 3D Toggle:** **Night** (Carto Dark Matter), **Day** (OpenFreeMap Liberty), **Satellite** (Esri World Imagery with `#0B1320` slate-ocean fallback & `maxzoom: 17` smooth overzooming), and **Dynamic** (full-scene solar Day/Night mode). Toggling 3D OFF hides *every* `fill-extrusion` layer (custom and style-native) and flattens pitch to `0°`; toggling 3D ON extrudes zoom-faded 3D buildings (`minzoom: 13.5`) at `54°` (`58°` Drone Chase).
-  - **Dynamic Full-Scene Day/Night Cycle & Live Sun/Moon Arc (`src/utils/solar.ts`, `src/components/TelemetryHUD.tsx`):** `computeSolarState()` computes real-time elevation, azimuth, `isNight` (`< -2°`), and continuous `arcProgress` (`0..1`) driving a live Sun / Crescent Moon horizon arc in the HUD, a GPU `chronomap-solar-veil` background layer inserted directly beneath roads/buildings/labels (`0` daylight → `0.34` golden hour → `0.78` dusk → `0.86` midnight), lit golden-amber city streets (`#F59E0B`/`#FBBF24` arterials, `#78350F` minor streets) below `4°`, sunlit warm stone (`#E5DEC9`) → dark slate (`#0F172A`) 3D buildings, and a daytime sun shadow crossfading into a forward headlamp beam + ground light pool.
-  - **Velocity & Dwell Sparkline Scrubber (`src/components/PlaybackDock.tsx`):** SVG velocity waveform and stationary dwell blocks integrated into the timeline scrubber, swipe-left/right day navigation, and a compact `•••` popover for Loop, Postcard, and 9:16 Reel export.
-  - **Director's Cinema Mode (`src/components/CinemaOverlay.tsx`):** Gesture-safe single-tap on empty map space (or top HUD button) fades out standard panels, slides in `2.39:1` anamorphic letterbox bars with a minimal auto-dimming title card, engages autonomous director camera drift (`±18°` bearing sweep, `58°` close walk pitch / `46°` fast transit pitch), and supports double-tap Play/Pause, lower-screen horizontal swipe scrubbing, and single-tap or Android Back exit.
-  - **Mechanical Watch-Crown Haptics (`src/utils/haptics.ts`):** Powered by `@capacitor/haptics` with `22ms` / `1.5%` scrubber detents, medium segment/visit arrival pulses, and success notifications (toggleable via **Tactile Haptics**).
-  - Four camera modes: **Chase** (`52°` in 3D), **Drone Chase** (`56°` spline pitch), **Overview**, and **Free** with one-click **Re-center**.
-- **Route Postcard & Automated 9:16 Video Reel Export (`src/utils/postcard.ts`, `src/utils/reelExporter.ts`)**
-  - **Postcard (1080×1350):** Captures the live WebGL canvas (`preserveDrawingBuffer: true`) into a framed editorial route postcard with date, title, distance, duration, mode pills, and `ChronoMap v1.3.0` footer via `navigator.share` or PNG download.
-  - **Video Reel (9:16, 720×1280 @ 30fps):** Automates a 12-second (360-frame) 3D Drone Chase sweep composited with live telemetry, solar phase, and progress bar into a `video/webm` reel via `MediaRecorder` + cancelable progress modal.
-- **Smart Discovery, Reverse Geocoding & All-Time Heatmap (`src/components/TripSidebar.tsx`, `src/utils/geocoder.ts`, `src/components/StatsModal.tsx`)**
-  - Star/bookmark toggles on trip and day rows (persisted in `localStorage`) plus quick filter tabs: **All**, **Starred**, **On This Day**, and **Longest**.
-  - Rate-limited Nominatim reverse-geocoding (1 req/sec) and tap-to-rename visit nicknames persisted in `localStorage`.
-  - All-Time Stats & Heatmap modal with lifetime mode breakdowns, Top 10 visited places, and toggleable map heatmap overlay.
-- **Tactile Instrument HUD & Custom Adaptive App Icon (`scripts/generate_app_icons.py`)**
-  - Matte obsidian instrument surfaces (`rgba(11, 14, 20, 0.86)` with `backdrop-blur-xl`), crisp `1px` hairlines, unified top control strip, compact horizontal telemetry readout, and strict `tabular-nums` typography.
-  - Bespoke Pillow-generated Android adaptive/legacy launcher icons (`android/app/src/main/res/mipmap-*`) and PWA icons (`public/icons/icon-{192,512}.png`).
+- **Flagship Editorial Launch Hub (`src/components/LaunchScreen.tsx`, `src/data/pragueDemo.ts`)**
+  - Animated dark cartographic coordinate grid and glowing amber/cyan trajectory arcs behind the custom ChronoMap emblem and crisp `v1.8.0` badge.
+  - Three tactile entry cards: **Resume Saved Timeline** (auto-detected from IndexedDB with total days, total distance, and date range), **Import Google `Timeline.json`** (`100% On-Device • Offline Private`), and **Interactive Prague Preview** (3-day multi-modal Golden Hour to City Lights showcase).
+  - Subtle **Home** launcher icon in the top HUD strip lets you return to the Launch Hub anytime.
+- **Split-Screen iPhone-Style 3D Wheel Date Selector & Live Day Inspector (`src/components/TripSidebar.tsx`, `src/workers/timeline.worker.ts`)**
+  - **Top Filter Strip:** Quick filter chips (`All`, `Favorites ★`, `On This Day`, `Longest`), horizontal Year/Month jump pills, inline search, and compact `+ Import`.
+  - **Left Pane (~38%) — 3D Drum Wheel:** Vertical inertial scroll-snap wheel (`scroll-snap-type: y mandatory`) with cylindrical `rotateX`/scale/opacity falloff around the center selection reticle, crisp up/down single-day step buttons, windowed virtualization for multi-year timelines, and `triggerCrownTick()` mechanical haptics on every day notch crossed.
+  - **Right Pane (~62%) — Live Day Inspector Card:** Requests lightweight downsampled route geometry & subtype breakdowns lazily from the worker (`GET_TRIP_PREVIEW`) and displays a crisp SVG **Area Mini-Map Preview** (with aspect-corrected route paths, start/end markers, visit pins, and neighborhood context), inline editable **Rename Day** title, **Favorite Star** toggle, 2-tap **Delete Day** confirm, day stats, custom vector transport icons/pills (`Subway`, `Tram`, `Bus`, `Train`, `Walk`, `Car`, `Cycling`, `Flight`), and a primary **Play Day** CTA.
+- **Update-Safe Persistent Day Metadata (`src/utils/userDataStore.ts`)**
+  - Persists `favoriteDayIds`, `customDayTitles`, `deletedDayIds`, and `placeNicknames` under version-stable key `chronomap_user_days_v1` in `localStorage` mirrored to IndexedDB (`chronomap_user_metadata_v1`) so APK updates and re-importing a `Timeline.json` never wipe user customizations. Automatically migrates prior `v1.2–v1.7` starred entries and nicknames.
+- **3D & 2D Scenery Details + Choreographed Intro Fly-In (`src/components/MapCanvas.tsx`, `src/engine/animationController.ts`)**
+  - **3D Scenery Enhancements:** Low-height 3D park & forest canopy relief extrusions (`chronomap-3d-parks`, `chronomap-3d-canopy`), rooftop rim-light outlines (`chronomap-3d-roof-rim`), ground-contact ambient occlusion building shadows (`chronomap-3d-building-shadows`), and warm architectural window-light shimmer (`chronomap-3d-window-lights`) on tall buildings during dusk/night.
+  - **2D Swiss Cartographic Mode:** When 3D Mode is OFF, renders crisp architectural building footprints (`chronomap-2d-building-footprints`, `chronomap-2d-building-outlines`) with soft offset ground shadows (`chronomap-2d-building-shadows`), enhanced road/bridge casings (`chronomap-2d-road-casings`) & dashed rail tracks (`chronomap-2d-rail-lines`), and speed-graded route coloring (`getSpeedGradeColor`).
+  - **Choreographed `1.1s` Route Intro Fly-In:** After Corridor Pre-Staging finishes, executes a smooth `1.1s` cubic ease-out camera glide from an elevated overview down to the starting puck while pulsing the route ahead before launching playback.
+- **Dedicated General & Graphics Tabs in Settings (`src/components/SettingsModal.tsx`, `src/utils/settings.ts`)**
+  - **General:** Accent Theme, Units (`km`/`mi`), Route Stroke Width, Watch-Crown Haptics, Solar Sync, and **Restore Deleted Days**.
+  - **Graphics:** 1-tap quality presets (*Battery Saver*, *Balanced (60fps)*, *Ultra Showcase*) plus live custom toggles for *3D Scenery & Night Window Lights*, *Building Ground Shadows*, *2D Cartographic Footprints & Speed Tint*, *Tilt-Shift Diorama Vignette*, *Route Bloom & Glow Intensity* (`0%`–`150%`), and *Render Resolution Cap* (`1.0x`, `1.5x`, `2.0x` DPR via `map.setPixelRatio`).
+- **Multi-Schema Web Worker Parser & Instant IndexedDB Persistence (`src/workers/timelineParser.ts`, `src/utils/storage.ts`)**
+  - Supports **On-Device `Timeline.json`**, **Classic Semantic Location History**, and **Raw `Records.json`** with spike filtering, `hierarchyLevel` deduplication, `~3m` simplification, and local IndexedDB caching (`chronomap-cache-v1`).
+- **Dynamic Full-Scene Day/Night Cycle, Kinetic Comet-Tail, Spring Camera, Cinema Mode & Export (`src/utils/solar.ts`, `src/engine/springCamera.ts`, `src/components/CinemaOverlay.tsx`, `src/utils/postcard.ts`, `src/utils/reelExporter.ts`)**
+  - 4 map modes (**Night**, **Day**, **Satellite**, **Dynamic**), live Sun/Moon horizon arc, 3-layer comet-tail ribbon + 3D banking chevron puck + vertical stop beacons, critically damped spring-damper camera with look-ahead & speed breathing, Director's Cinema Mode (`2.39:1`), `1080×1350` Route Postcard export, and automated `9:16` `720×1280` Video Reel export.
 
 ## Local Development
 
@@ -54,10 +46,10 @@ python scripts/generate_app_icons.py
 ChronoMap follows **Semantic Versioning (`MAJOR.MINOR.PATCH`)**. When cutting a new release, bump all three version locations together before syncing Android:
 
 1. **`package.json`**: update `"version": "X.Y.Z"`.
-2. **`android/app/build.gradle`**: increment `versionCode` by `1` (monotonic integer required by Android for in-place APK upgrades) and update `versionName "X.Y.Z"`.
-3. **`src/utils/settings.ts`**: update `export const APP_VERSION = 'vX.Y.Z';` (displayed subtly in the `SettingsModal` and `TripSidebar` footers and on exported Route Postcards).
+2. **`android/app/build.gradle`**: increment `versionCode` by `1` (monotonic integer required by Android for in-place APK upgrades; keep `signingConfigs.debug` / `chronomap-debug.keystore` untouched) and update `versionName "X.Y.Z"`.
+3. **`src/utils/settings.ts`**: update `export const APP_VERSION = 'vX.Y.Z';` (displayed in `LaunchScreen`, `SettingsModal`, `TripSidebar`, and exported Route Postcards).
 
 ## GitHub Actions & Android APK Builds
 
-- **GitHub Pages Web/PWA Deploy (`.github/workflows/deploy.yml`):** Automatically builds `dist/` and deploys to GitHub Pages on pushes to `main`/`master` (enable **Settings → Pages → Source: GitHub Actions**).
-- **Automated Android APK Build (`.github/workflows/build-apk.yml`):** Triggers on pushes to `main` or manual `workflow_dispatch`, runs `npm ci && npm run build && npx cap sync android`, signs debug APKs consistently using `android/app/chronomap-debug.keystore` for seamless in-place updates, compiles `android/app/build/outputs/apk/debug/app-debug.apk` with Java 21 (Temurin) + Gradle, and uploads it as the **`ChronoMap-APK`** workflow artifact.
+- **GitHub Pages Web/PWA Deploy (`.github/workflows/deploy.yml`):** Automatically builds `dist/` and deploys to GitHub Pages on pushes to `main`/`master`.
+- **Automated Android APK Build (`.github/workflows/build-apk.yml`):** Runs `npm ci && npm run build && npx cap sync android`, signs debug APKs consistently using `android/app/chronomap-debug.keystore` for seamless in-place updates without wiping app data, compiles `android/app/build/outputs/apk/debug/app-debug.apk` with Java 21 (Temurin) + Gradle, and uploads it as the **`ChronoMap-APK`** workflow artifact.

@@ -33,6 +33,20 @@ export type AccentThemeId = 'CYAN' | 'CRIMSON' | 'EMERALD' | 'AMBER';
 
 export type UnitSystem = 'METRIC' | 'IMPERIAL';
 
+export type GraphicsPresetId = 'BATTERY' | 'BALANCED' | 'ULTRA' | 'CUSTOM';
+
+export type PixelRatioCap = 1 | 1.5 | 2;
+
+export interface GraphicsSettings {
+  preset: GraphicsPresetId;
+  scenery3D: boolean; // 3D park/forest canopy, rooftop rim-lights & night window shimmer
+  buildingShadows: boolean; // Ground-contact shadows in 3D and 2D
+  cartographic2D: boolean; // 2D architectural footprints, road/rail casings & speed tint
+  tiltShiftVignette: boolean; // Optical top/bottom diorama lens vignette
+  routeGlowIntensity: number; // 0..150 (%)
+  pixelRatioCap: PixelRatioCap; // 1.0, 1.5, 2.0 DPR
+}
+
 export interface AppSettings {
   accentTheme: AccentThemeId;
   routeWidth: number;
@@ -42,6 +56,50 @@ export interface AppSettings {
   enable3D: boolean;
   solarSync: boolean;
   hapticsEnabled: boolean;
+  graphics: GraphicsSettings;
+}
+
+export interface UserDaysMetadata {
+  favoriteDayIds: string[];
+  customDayTitles: Record<string, string>;
+  deletedDayIds: string[];
+  placeNicknames: Record<string, string>;
+  updatedAtMs: number;
+}
+
+export interface CachedTimelineSummary {
+  fileName: string;
+  totalDays: number;
+  totalJourneys: number;
+  totalDistanceM: number;
+  earliestDateKey: string | null;
+  latestDateKey: string | null;
+  savedAtMs: number;
+}
+
+export interface TripPreviewPolyline {
+  mode: TransportMode;
+  coords: [number, number][]; // [lng, lat]
+}
+
+export interface TripPreviewVisit {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  dwellDurationMs: number;
+}
+
+export interface TripPreviewData {
+  tripId: string;
+  viewMode: TimelineViewMode;
+  bounds: [[number, number], [number, number]];
+  polylines: TripPreviewPolyline[];
+  startCoord: [number, number] | null;
+  endCoord: [number, number] | null;
+  visits: TripPreviewVisit[];
+  modeBreakdown: ModeBreakdownItem[];
+  activeDurationMs: number;
 }
 
 export type SolarPhase =
@@ -251,6 +309,12 @@ export type WorkerRequest =
   | { id: number; type: 'PARSE_FILE'; file: File }
   | { id: number; type: 'PARSE_TEXT'; text: string }
   | { id: number; type: 'GET_TRIP'; tripId: string; viewMode: TimelineViewMode }
+  | {
+      id: number;
+      type: 'GET_TRIP_PREVIEW';
+      tripId: string;
+      viewMode: TimelineViewMode;
+    }
   | { id: number; type: 'GET_HEATMAP' };
 
 export type WorkerResponse =
@@ -263,6 +327,7 @@ export type WorkerResponse =
       initialViewMode: TimelineViewMode;
     }
   | { id: number; type: 'TRIP_DATA'; trip: Trip | null }
+  | { id: number; type: 'TRIP_PREVIEW_DATA'; preview: TripPreviewData | null }
   | { id: number; type: 'HEATMAP_DATA'; geojson: GeoJSON.FeatureCollection }
   | { id: number; type: 'ERROR'; message: string };
 

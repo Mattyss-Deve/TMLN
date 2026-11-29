@@ -11,19 +11,19 @@ import {
   Film,
   Flame,
   Hand,
+  Home,
   Loader2,
   Moon,
   Navigation2,
   Satellite,
   Settings,
-  Sparkles,
   Sun,
   SunMoon,
-  UploadCloud,
   Video,
   X,
 } from 'lucide-react';
 import { CinemaOverlay } from './components/CinemaOverlay';
+import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
 import { PlaybackDock } from './components/PlaybackDock';
 import { SettingsModal } from './components/SettingsModal';
@@ -31,10 +31,11 @@ import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
 import { ToastNotification } from './components/ToastNotification';
 import { TripSidebar } from './components/TripSidebar';
-import { createSampleTimelineJson } from './data/sampleJourney';
+import { createPragueDemoTimelineJson } from './data/pragueDemo';
 import { AnimationController } from './engine/animationController';
 import type {
   AppSettings,
+  CachedTimelineSummary,
   CameraMode,
   CorridorStagingState,
   MapStyleId,
@@ -45,30 +46,36 @@ import type {
   TimelineViewMode,
   ToastMessage,
   Trip,
+  TripSummary,
+  UserDaysMetadata,
 } from './types/timeline';
 import { formatDistance, formatSchemaName } from './utils/format';
-import {
-  loadGeocodeCache,
-  loadNicknames,
-  ReverseGeocoderQueue,
-  saveNickname,
-} from './utils/geocoder';
+import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
 import { setHapticsEnabled, triggerSuccessPulse } from './utils/haptics';
 import { exportRoutePostcard } from './utils/postcard';
 import { exportVideoReel } from './utils/reelExporter';
+import { ACCENT_THEMES, loadSettings, saveSettings } from './utils/settings';
 import {
-  ACCENT_THEMES,
-  APP_VERSION,
-  loadSettings,
-  saveSettings,
-} from './utils/settings';
-import {
-  loadStarredTripIds,
+  getSavedTimelinePresenceFromIndexedDB,
   loadTimelineFromIndexedDB,
-  saveStarredTripIds,
   saveTimelineToIndexedDB,
-  toggleStarredTripId,
 } from './utils/storage';
+import {
+  buildCachedTimelineSummary,
+  deleteDayMetadata,
+  getDayMetaKey,
+  hydrateUserDaysMetadata,
+  isDayDeleted,
+  loadCachedTimelineSummary,
+  loadUserDaysMetadata,
+  resolveDayTitle,
+  restoreAllDeletedDaysMetadata,
+  saveCachedTimelineSummary,
+  saveUserDaysMetadata,
+  setCustomDayTitleMetadata,
+  setPlaceNicknameMetadata,
+  toggleFavoriteDayMetadata,
+} from './utils/userDataStore';
 import { useTimelineWorker, type WorkerParseResult } from './workers/TimelineWorker';
 
 export default function App() {
@@ -85,11 +92,26 @@ export default function App() {
     parseFile,
     parseText,
     getTrip,
+    getTripPreview,
     getHeatmap,
     cancel: cancelParse,
   } = useTimelineWorker();
 
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [userDaysMeta, setUserDaysMeta] = useState<UserDaysMetadata>(() =>
+    loadUserDaysMetadata()
+  );
+  const userDaysMetaRef = useRef<UserDaysMetadata>(userDaysMeta);
+  userDaysMetaRef.current = userDaysMeta;
+
+  // Launch Hub state (shown on initial entry & reachable via top HUD Home button)
+  const [showLaunchHub, setShowLaunchHub] = useState(true);
+  const [hasSavedTimeline, setHasSavedTimeline] = useState(false);
+  const [savedSummary, setSavedSummary] = useState<CachedTimelineSummary | null>(() =>
+    loadCachedTimelineSummary()
+  );
+  const [savedFileSizeBytes, setSavedFileSizeBytes] = useState<number | null>(null);
+
   const [summaryIndex, setSummaryIndex] = useState<TimelineSummaryIndex | null>(null);
   const [viewMode, setViewMode] = useState<TimelineViewMode>('DAY');
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
@@ -98,7 +120,6 @@ export default function App() {
 
   const [cachedFileName, setCachedFileName] = useState<string | null>(null);
   const [isRestoringCache, setIsRestoringCache] = useState(false);
-  const [starredIds, setStarredIds] = useState<string[]>(() => loadStarredTripIds());
   const [isExportingPostcard, setIsExportingPostcard] = useState(false);
 
   const [reelProgress, setReelProgress] = useState<ReelExportProgress>({
@@ -123,9 +144,6 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
 
-  const [nicknames, setNicknames] = useState<Record<string, string>>(() =>
-    loadNicknames()
-  );
   const [geocodeCache, setGeocodeCache] = useState<Record<string, string>>(() =>
     loadGeocodeCache()
   );
@@ -139,23 +157,51 @@ export default function App() {
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>('CHASE');
   const [recenterNonce, setRecenterNonce] = useState(0);
-  const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
-  );
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const fileDropInputRef = useRef<HTMLInputElement>(null);
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
   const tripFetchSeqRef = useRef(0);
   const geocoderRef = useRef<ReverseGeocoderQueue | null>(null);
-  const hasAttemptedRestoreRef = useRef(false);
+  const hasCheckedStartupRef = useRef(false);
 
   const accent = ACCENT_THEMES[settings.accentTheme];
+  const nicknames = userDaysMeta.placeNicknames;
 
   // Sync runtime haptics switch with settings
   useEffect(() => {
     setHapticsEnabled(settings.hapticsEnabled);
   }, [settings.hapticsEnabled]);
+
+  // Startup hydration: check IndexedDB saved timeline presence & update-safe user edits
+  useEffect(() => {
+    if (hasCheckedStartupRef.current) return;
+    hasCheckedStartupRef.current = true;
+
+    let cancelled = false;
+    const bootstrap = async () => {
+      try {
+        const [hydratedMeta, savedPresence] = await Promise.all([
+          hydrateUserDaysMetadata(),
+          getSavedTimelinePresenceFromIndexedDB(),
+        ]);
+        if (cancelled) return;
+        setUserDaysMeta(hydratedMeta);
+        if (savedPresence) {
+          setHasSavedTimeline(true);
+          setSavedFileSizeBytes(savedPresence.fileSizeBytes);
+          setCachedFileName((prev) => prev ?? savedPresence.fileName);
+        }
+      } catch {
+        // Gracefully fall back to localStorage state
+      }
+    };
+
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -164,22 +210,6 @@ export default function App() {
       return next;
     });
   }, []);
-
-  const handleToggleStar = useCallback((id: string) => {
-    setStarredIds((prev) => {
-      const next = toggleStarredTripId(prev, id);
-      saveStarredTripIds(next);
-      return next;
-    });
-  }, []);
-
-  const handleSaveNickname = useCallback(
-    (lat: number, lng: number, nickname: string) => {
-      const updated = saveNickname(lat, lng, nickname);
-      setNicknames(updated);
-    },
-    []
-  );
 
   const pushToast = useCallback(
     (kind: ToastMessage['kind'], title: string, description?: string) => {
@@ -196,9 +226,115 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const handleSaveNickname = useCallback(
+    (lat: number, lng: number, nickname: string) => {
+      setUserDaysMeta((prev) => {
+        const next = setPlaceNicknameMetadata(prev, lat, lng, nickname);
+        saveUserDaysMetadata(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleToggleFavorite = useCallback((item: TripSummary) => {
+    const key = getDayMetaKey(item);
+    setUserDaysMeta((prev) => {
+      const next = toggleFavoriteDayMetadata(prev, key, item.id);
+      saveUserDaysMetadata(next);
+      return next;
+    });
+  }, []);
+
+  const handleRenameDay = useCallback((item: TripSummary, nextTitle: string) => {
+    const key = getDayMetaKey(item);
+    setUserDaysMeta((prev) => {
+      const next = setCustomDayTitleMetadata(prev, key, nextTitle, item.id);
+      saveUserDaysMetadata(next);
+      return next;
+    });
+    const trimmed = nextTitle.trim();
+    setActiveTrip((prev) => {
+      if (!prev || prev.id !== item.id) return prev;
+      return { ...prev, title: trimmed || item.title };
+    });
+  }, []);
+
+  const loadTripFromWorker = useCallback(
+    async (tripId: string, targetMode: TimelineViewMode, autoPlay: boolean) => {
+      const reqSeq = ++tripFetchSeqRef.current;
+      setIsLoadingTrip(true);
+      try {
+        const trip = await getTrip(tripId, targetMode);
+        if (reqSeq !== tripFetchSeqRef.current || !trip) return;
+        const resolvedTitle = resolveDayTitle(userDaysMetaRef.current, {
+          ...trip,
+          viewMode: targetMode,
+        });
+        const hydratedTrip: Trip =
+          resolvedTitle === trip.title ? trip : { ...trip, title: resolvedTitle };
+        setActiveTrip(hydratedTrip);
+        setSelectedTripId(hydratedTrip.id);
+        setAutoPlayOnReady(autoPlay);
+        controller.loadTrip(hydratedTrip, false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to load trip.';
+        pushToast('error', 'Trip load failed', msg);
+      } finally {
+        if (reqSeq === tripFetchSeqRef.current) {
+          setIsLoadingTrip(false);
+        }
+      }
+    },
+    [getTrip, controller, pushToast]
+  );
+
+  const handleDeleteDay = useCallback(
+    (item: TripSummary) => {
+      const key = getDayMetaKey(item);
+      let nextMeta = userDaysMetaRef.current;
+      setUserDaysMeta((prev) => {
+        nextMeta = deleteDayMetadata(prev, key);
+        saveUserDaysMetadata(nextMeta);
+        return nextMeta;
+      });
+      pushToast(
+        'info',
+        'Day hidden from timeline',
+        'You can restore deleted days anytime in Settings → General.'
+      );
+
+      // If user hid the currently playing trip, advance cleanly to the next visible entry
+      if (selectedTripId === item.id && summaryIndex) {
+        const pool = item.viewMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys;
+        const remaining = pool.filter(
+          (entry) => entry.id !== item.id && !isDayDeleted(nextMeta, entry)
+        );
+        if (remaining.length > 0) {
+          void loadTripFromWorker(remaining[0].id, item.viewMode, false);
+        } else {
+          setActiveTrip(null);
+          setSelectedTripId(null);
+          controller.loadTrip(null, false);
+        }
+      }
+    },
+    [selectedTripId, summaryIndex, loadTripFromWorker, controller, pushToast]
+  );
+
+  const handleRestoreDeletedDays = useCallback(() => {
+    setUserDaysMeta((prev) => {
+      const next = restoreAllDeletedDaysMetadata(prev);
+      saveUserDaysMetadata(next);
+      return next;
+    });
+    triggerSuccessPulse();
+    pushToast('success', 'Restored deleted days', 'All hidden days are visible again.');
+  }, [pushToast]);
+
   // Cinema Mode enter/exit with Android Back (`popstate`) support
   const enterCinemaMode = useCallback(() => {
-    if (!activeTrip || reelProgress.active) return;
+    if (!activeTrip || reelProgress.active || showLaunchHub) return;
     setIsSettingsOpen(false);
     setIsStatsOpen(false);
     setCinemaMode(true);
@@ -210,7 +346,7 @@ export default function App() {
         // Ignore history restrictions
       }
     }
-  }, [activeTrip, reelProgress.active]);
+  }, [activeTrip, reelProgress.active, showLaunchHub]);
 
   const exitCinemaMode = useCallback((fromPopState = false) => {
     setCinemaMode(false);
@@ -253,7 +389,7 @@ export default function App() {
   }, [controller]);
 
   const handleMapSingleTap = useCallback(() => {
-    if (reelProgress.active || isSettingsOpen || isStatsOpen) return;
+    if (reelProgress.active || isSettingsOpen || isStatsOpen || showLaunchHub) return;
     if (cinemaMode) {
       exitCinemaMode(false);
     } else if (activeTrip) {
@@ -263,6 +399,7 @@ export default function App() {
     reelProgress.active,
     isSettingsOpen,
     isStatsOpen,
+    showLaunchHub,
     cinemaMode,
     activeTrip,
     enterCinemaMode,
@@ -303,30 +440,63 @@ export default function App() {
   }, [controller]);
 
   const applyWorkerParseResult = useCallback(
-    (
+    async (
       result: WorkerParseResult,
       autoPlay: boolean,
-      options?: { restoredName?: string }
+      options?: { restoredName?: string; persistSummaryFileName?: string }
     ) => {
+      const meta = userDaysMetaRef.current;
+      const initialMode = result.initialViewMode;
+      const list = initialMode === 'DAY' ? result.index.days : result.index.journeys;
+
+      let chosenTrip = result.initialTrip;
+      if (
+        chosenTrip &&
+        isDayDeleted(meta, { ...chosenTrip, viewMode: initialMode })
+      ) {
+        const firstVisible = list.find((it) => !isDayDeleted(meta, it));
+        chosenTrip = firstVisible
+          ? await getTrip(firstVisible.id, initialMode)
+          : null;
+      }
+
+      if (chosenTrip) {
+        const resolvedTitle = resolveDayTitle(meta, {
+          ...chosenTrip,
+          viewMode: initialMode,
+        });
+        if (resolvedTitle !== chosenTrip.title) {
+          chosenTrip = { ...chosenTrip, title: resolvedTitle };
+        }
+      }
+
+      if (options?.persistSummaryFileName) {
+        const summary = buildCachedTimelineSummary(
+          options.persistSummaryFileName,
+          result.index
+        );
+        saveCachedTimelineSummary(summary);
+        setSavedSummary(summary);
+        setHasSavedTimeline(true);
+      }
+
       setSummaryIndex(result.index);
-      setViewMode(result.initialViewMode);
-      setActiveTrip(result.initialTrip);
-      setSelectedTripId(result.initialTrip?.id ?? null);
+      setViewMode(initialMode);
+      setActiveTrip(chosenTrip);
+      setSelectedTripId(chosenTrip?.id ?? null);
       setShowHeatmap(false);
       setHeatmapGeoJson(null);
       setCameraMode('CHASE');
       setAutoPlayOnReady(autoPlay);
-      controller.loadTrip(result.initialTrip, false);
-
-      if (typeof window !== 'undefined' && window.innerWidth < 768) {
-        setSidebarOpen(false);
-      }
+      setShowLaunchHub(false);
+      setSidebarOpen(false);
+      controller.loadTrip(chosenTrip, false);
 
       const { stats } = result.index;
       pushToast(
         'success',
         options?.restoredName
-          ? `Restored ${options.restoredName}`
+          ? `Resumed ${options.restoredName}`
           : `Loaded ${stats.totalDays} ${stats.totalDays === 1 ? 'day' : 'days'} · ${
               stats.totalTrips
             } journeys`,
@@ -336,38 +506,52 @@ export default function App() {
         )} · ${stats.parseDurationMs}ms`
       );
     },
-    [controller, pushToast, settings.units]
+    [controller, getTrip, pushToast, settings.units]
   );
 
-  // Restore last imported timeline automatically from IndexedDB on launch
-  useEffect(() => {
-    if (hasAttemptedRestoreRef.current) return;
-    hasAttemptedRestoreRef.current = true;
+  const handleResumeSavedTimeline = useCallback(async () => {
+    if (isParsing || isRestoringCache) return;
 
-    let cancelled = false;
-    const restore = async () => {
-      setIsRestoringCache(true);
-      try {
-        const record = await loadTimelineFromIndexedDB();
-        if (cancelled || !record) return;
-        const result = await parseFile(record.file);
-        if (cancelled) return;
-        setCachedFileName(record.fileName);
-        applyWorkerParseResult(result, false, { restoredName: record.fileName });
-      } catch {
-        // Ignore stale or unreadable cache gracefully
-      } finally {
-        if (!cancelled) {
-          setIsRestoringCache(false);
-        }
+    // Fast path: already loaded in memory from saved timeline
+    if (summaryIndex && activeTrip && cachedFileName) {
+      setShowLaunchHub(false);
+      return;
+    }
+
+    setIsRestoringCache(true);
+    try {
+      const record = await loadTimelineFromIndexedDB();
+      if (!record) {
+        setHasSavedTimeline(false);
+        pushToast('info', 'No saved timeline found', 'Import a Google Timeline .json file to begin.');
+        return;
       }
-    };
-
-    void restore();
-    return () => {
-      cancelled = true;
-    };
-  }, [parseFile, applyWorkerParseResult]);
+      const result = await parseFile(record.file);
+      setCachedFileName(record.fileName);
+      setSavedFileSizeBytes(record.fileSizeBytes);
+      await applyWorkerParseResult(result, false, {
+        restoredName: record.fileName,
+        persistSummaryFileName: record.fileName,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to restore cached timeline.';
+      if (msg !== 'Parsing cancelled.') {
+        pushToast('error', 'Failed to resume saved timeline', msg);
+      }
+    } finally {
+      setIsRestoringCache(false);
+    }
+  }, [
+    isParsing,
+    isRestoringCache,
+    summaryIndex,
+    activeTrip,
+    cachedFileName,
+    parseFile,
+    applyWorkerParseResult,
+    pushToast,
+  ]);
 
   const handleFileSelected = useCallback(
     async (file: File) => {
@@ -386,7 +570,10 @@ export default function App() {
       try {
         const result = await parseFile(file);
         setCachedFileName(file.name);
-        applyWorkerParseResult(result, false);
+        setSavedFileSizeBytes(file.size);
+        await applyWorkerParseResult(result, false, {
+          persistSummaryFileName: file.name,
+        });
         void saveTimelineToIndexedDB(file, file.name);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to parse file.';
@@ -398,49 +585,24 @@ export default function App() {
     [parseFile, applyWorkerParseResult, pushToast]
   );
 
-  const handleLoadSample = useCallback(async () => {
+  const handleLaunchPragueDemo = useCallback(async () => {
     try {
-      const sampleJson = createSampleTimelineJson();
-      const result = await parseText(sampleJson);
+      const demoJson = createPragueDemoTimelineJson();
+      const result = await parseText(demoJson);
       setCachedFileName(null);
-      applyWorkerParseResult(result, true);
+      await applyWorkerParseResult(result, true);
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Unable to load sample journey.';
-      pushToast('error', 'Sample dataset error', msg);
+        err instanceof Error ? err.message : 'Unable to load Prague demo journey.';
+      pushToast('error', 'Demo preview error', msg);
     }
   }, [parseText, applyWorkerParseResult, pushToast]);
-
-  const loadTripFromWorker = useCallback(
-    async (tripId: string, targetMode: TimelineViewMode, autoPlay: boolean) => {
-      const reqSeq = ++tripFetchSeqRef.current;
-      setIsLoadingTrip(true);
-      try {
-        const trip = await getTrip(tripId, targetMode);
-        if (reqSeq !== tripFetchSeqRef.current || !trip) return;
-        setActiveTrip(trip);
-        setSelectedTripId(trip.id);
-        setAutoPlayOnReady(autoPlay);
-        controller.loadTrip(trip, false);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to load trip.';
-        pushToast('error', 'Trip load failed', msg);
-      } finally {
-        if (reqSeq === tripFetchSeqRef.current) {
-          setIsLoadingTrip(false);
-        }
-      }
-    },
-    [getTrip, controller, pushToast]
-  );
 
   const handleSelectTrip = useCallback(
     (tripId: string, targetMode: TimelineViewMode) => {
       setViewMode(targetMode);
       void loadTripFromWorker(tripId, targetMode, true);
-      if (typeof window !== 'undefined' && window.innerWidth < 768) {
-        setSidebarOpen(false);
-      }
+      setSidebarOpen(false);
     },
     [loadTripFromWorker]
   );
@@ -449,7 +611,10 @@ export default function App() {
     (nextMode: TimelineViewMode) => {
       setViewMode(nextMode);
       if (!summaryIndex) return;
-      const list = nextMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys;
+      const meta = userDaysMetaRef.current;
+      const list = (nextMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys).filter(
+        (it) => !isDayDeleted(meta, it)
+      );
       if (list.length === 0) return;
       const matchSameDate = activeTrip
         ? list.find((item) => item.dateKey === activeTrip.dateKey)
@@ -559,7 +724,6 @@ export default function App() {
       stage: 'Preparing 3D Drone Chase view...',
     });
 
-    // Engage 3D buildings + Drone Chase cleanly for the automated 9:16 sweep
     if (!prevEnable3D) {
       handleUpdateSettings({ enable3D: true });
     }
@@ -569,7 +733,6 @@ export default function App() {
     }
 
     try {
-      // Allow map style / 3D buildings & camera to settle into Drone Chase
       await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
 
       const outcome = await exportVideoReel({
@@ -660,15 +823,16 @@ export default function App() {
     [controller]
   );
 
-  // Swipe left/right on PlaybackDock jumps to next (+1 newer) or previous (-1 older) day/journey
   const handleStepTrip = useCallback(
     (delta: -1 | 1) => {
       if (!summaryIndex || !selectedTripId) return;
-      const list = viewMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys;
+      const meta = userDaysMetaRef.current;
+      const list = (viewMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys).filter(
+        (it) => !isDayDeleted(meta, it)
+      );
       if (list.length <= 1) return;
       const curIdx = list.findIndex((item) => item.id === selectedTripId);
       if (curIdx === -1) return;
-      // List is newest-first: delta +1 (next chronological) moves toward index 0
       const nextIdx = curIdx - delta;
       if (nextIdx < 0 || nextIdx >= list.length) {
         pushToast(
@@ -702,9 +866,16 @@ export default function App() {
     [pushToast]
   );
 
-  // Keyboard shortcuts: Space (play/pause), Left/Right (step), C (camera), Esc (exit cinema)
+  const handleOpenLaunchHub = useCallback(() => {
+    controller.pause();
+    setSidebarOpen(false);
+    setShowLaunchHub(true);
+  }, [controller]);
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showLaunchHub) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -752,12 +923,19 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controller, activeTrip, cinemaMode, exitCinemaMode, handleCinemaPlayPause]);
+  }, [
+    showLaunchHub,
+    controller,
+    activeTrip,
+    cinemaMode,
+    exitCinemaMode,
+    handleCinemaPlayPause,
+  ]);
 
   const totalBadgeCount = summaryIndex
-    ? viewMode === 'DAY'
-      ? summaryIndex.days.length
-      : summaryIndex.journeys.length
+    ? (viewMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys).filter(
+        (it) => !isDayDeleted(userDaysMeta, it)
+      ).length
     : 0;
 
   const mapStyles: {
@@ -839,7 +1017,7 @@ export default function App() {
     );
   }, []);
 
-  const hudHidden = cinemaMode || reelProgress.active;
+  const hudHidden = cinemaMode || reelProgress.active || showLaunchHub;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0A0D14] text-slate-100">
@@ -865,8 +1043,8 @@ export default function App() {
         onMapError={handleMapError}
       />
 
-      {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (pointer-events-none) */}
-      {!cinemaMode && (
+      {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (controlled via Graphics settings) */}
+      {!cinemaMode && !showLaunchHub && settings.graphics.tiltShiftVignette && (
         <>
           <div
             className="fixed top-0 left-0 right-0 h-14 sm:h-16 z-10 pointer-events-none tilt-shift-top"
@@ -879,9 +1057,32 @@ export default function App() {
         </>
       )}
 
+      {/* Flagship Editorial Launch Hub */}
+      {showLaunchHub && (
+        <LaunchScreen
+          accentTheme={settings.accentTheme}
+          units={settings.units}
+          hasSavedTimeline={hasSavedTimeline}
+          savedSummary={savedSummary}
+          savedFileSizeBytes={savedFileSizeBytes}
+          hasActiveSession={Boolean(activeTrip)}
+          isParsing={isParsing}
+          isRestoringCache={isRestoringCache}
+          parseProgress={parseProgress}
+          parseStage={parseStage}
+          onResumeSaved={() => void handleResumeSavedTimeline()}
+          onImportFile={(file) => void handleFileSelected(file)}
+          onLaunchPragueDemo={() => void handleLaunchPragueDemo()}
+          onCancelParse={cancelParse}
+          onReturnToMap={
+            activeTrip ? () => setShowLaunchHub(false) : undefined
+          }
+        />
+      )}
+
       {/* Director's Cinema Mode Overlay (2.39:1 Letterbox + Scrub + Floating Title Card) */}
       <CinemaOverlay
-        active={cinemaMode}
+        active={cinemaMode && !showLaunchHub}
         trip={activeTrip}
         frame={frame}
         accentTheme={settings.accentTheme}
@@ -893,10 +1094,10 @@ export default function App() {
       />
 
       {/* Corridor Pre-Staging Progress Overlay */}
-      {staging.active && !reelProgress.active && (
+      {staging.active && !reelProgress.active && !showLaunchHub && (
         <div
           className={`fixed inset-x-0 top-20 z-30 flex justify-center px-4 pointer-events-none transition-all duration-200 ${
-            sidebarOpen && !hudHidden ? 'md:pl-[352px]' : ''
+            sidebarOpen && !hudHidden ? 'lg:pl-[590px]' : ''
           }`}
         >
           <div className="w-full max-w-xs rounded-xl instrument-surface-strong px-3.5 py-2.5 space-y-2">
@@ -991,31 +1192,42 @@ export default function App() {
       >
         <div
           className={`pt-2 flex flex-wrap items-start justify-between gap-1.5 sm:gap-2 transition-all ${
-            sidebarOpen ? 'md:pl-[344px]' : ''
+            sidebarOpen ? 'lg:pl-[594px]' : ''
           }`}
         >
-          {/* Left: Compact Unified Instrument Control Bar (w-7 h-7 buttons fit 360px cleanly) */}
+          {/* Left: Compact Unified Instrument Control Bar */}
           <div
             className={`${
               hudHidden ? 'pointer-events-none' : 'pointer-events-auto'
             } flex flex-wrap items-center gap-1 max-w-full min-w-0`}
           >
-            <div className="instrument-surface rounded-xl p-1 flex items-center gap-1 max-w-full">
-              {/* Trips Drawer Trigger (when collapsed) */}
+            <div className="instrument-surface rounded-xl p-1 flex items-center gap-0.5 sm:gap-1 max-w-full">
+              {/* Subtle Home / Launch Hub Button */}
+              <button
+                type="button"
+                onClick={handleOpenLaunchHub}
+                className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                title="Return to Launch Hub"
+                aria-label="Return to Launch Hub"
+              >
+                <Home className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Trips Wheel Drawer Trigger (when collapsed) */}
               {!sidebarOpen && (
                 <>
                   <button
                     type="button"
                     onClick={() => setSidebarOpen(true)}
-                    className="w-7 h-7 sm:w-auto sm:h-7 sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                    title="Open Trip Explorer"
-                    aria-label="Open Trip Explorer"
+                    className="w-[26px] h-7 sm:w-auto sm:h-7 sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    title="Open Wheel Date Selector"
+                    aria-label="Open Wheel Date Selector"
                   >
                     <Compass
                       className="w-3.5 h-3.5 shrink-0"
                       style={{ color: accent.primary }}
                     />
-                    <span className="hidden sm:inline">Trips</span>
+                    <span className="hidden sm:inline">Days</span>
                     {totalBadgeCount > 0 && (
                       <span
                         className="hidden sm:inline px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums"
@@ -1041,7 +1253,7 @@ export default function App() {
                     key={s.id}
                     type="button"
                     onClick={() => handleUpdateSettings({ mapStyle: s.id })}
-                    className="w-7 h-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                    className="w-[26px] h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
                     style={{
                       backgroundColor: active ? accent.softBg : 'transparent',
                       borderColor: active ? accent.border : 'transparent',
@@ -1064,13 +1276,13 @@ export default function App() {
                 onClick={() =>
                   handleUpdateSettings({ enable3D: !settings.enable3D })
                 }
-                className="w-7 h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
+                className="w-[26px] h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
                 style={{
                   backgroundColor: settings.enable3D ? accent.softBg : 'transparent',
                   borderColor: settings.enable3D ? accent.border : 'transparent',
                   color: settings.enable3D ? accent.text : '#94a3b8',
                 }}
-                title="Toggle Flat 2D vs Extruded 3D Buildings"
+                title="Toggle Swiss 2D vs Extruded 3D Scenery"
               >
                 <Box className="hidden sm:inline w-3.5 h-3.5" />
                 <span>3D</span>
@@ -1085,7 +1297,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCycleCameraMode}
-                    className="sm:hidden w-7 h-7 flex items-center justify-center rounded-lg border active:scale-[0.98] transition-all shrink-0"
+                    className="sm:hidden w-[26px] h-7 flex items-center justify-center rounded-lg border active:scale-[0.98] transition-all shrink-0"
                     style={{
                       backgroundColor: accent.softBg,
                       borderColor: accent.border,
@@ -1126,7 +1338,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={enterCinemaMode}
-                    className="w-7 h-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    className="w-[26px] h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
                     title="Enter Director's Cinema Mode (or tap empty map)"
                     aria-label="Enter Cinema Mode"
                   >
@@ -1139,7 +1351,7 @@ export default function App() {
                     type="button"
                     onClick={() => void handleExportPostcard()}
                     disabled={isExportingPostcard || reelProgress.active}
-                    className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
+                    className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
                     title="Export 1080×1350 Route Postcard"
                     aria-label="Export Route Postcard"
                   >
@@ -1157,12 +1369,12 @@ export default function App() {
 
               <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-              {/* Settings Trigger (always comfortably inside 360px viewport) */}
+              {/* Settings Trigger */}
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                title="Settings"
+                className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                title="Settings & Graphics"
                 aria-label="Open Settings"
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -1214,78 +1426,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Empty State Welcome Card */}
-      {!activeTrip && !isRestoringCache && (
-        <div className="fixed inset-0 z-10 flex items-center justify-center pointer-events-none px-4 md:pl-[360px]">
-          <div className="pointer-events-auto max-w-md w-full rounded-xl instrument-surface-strong p-6 text-center space-y-4">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg instrument-inset text-[11px] font-medium text-slate-300">
-              <span
-                className="w-1.5 h-1.5 rounded-full"
-                style={{ backgroundColor: accent.primary }}
-              />
-              <span>ChronoMap {APP_VERSION} · Local-only engine</span>
-            </div>
-
-            <div className="space-y-1.5">
-              <h2 className="text-lg font-semibold tracking-tight text-white">
-                Replay your Google Timeline in 60fps
-              </h2>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Import{' '}
-                <code className="text-slate-200">Timeline.json</code>,{' '}
-                <code className="text-slate-200">Semantic Location History</code>, or{' '}
-                <code className="text-slate-200">Records.json</code>. Parsed inside a
-                local Web Worker and cached in IndexedDB for instant reopen.
-              </p>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleLoadSample}
-                disabled={isParsing}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg font-medium text-xs active:scale-[0.98] transition-all hover:brightness-110 disabled:opacity-50"
-                style={{
-                  backgroundColor: accent.buttonBg,
-                  color: accent.buttonText,
-                }}
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Load Sample Journey</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fileDropInputRef.current?.click()}
-                disabled={isParsing}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg instrument-inset hover:bg-white/[0.07] text-slate-100 font-medium text-xs active:scale-[0.98] transition-all disabled:opacity-50"
-              >
-                <UploadCloud
-                  className="w-3.5 h-3.5"
-                  style={{ color: accent.primary }}
-                />
-                <span>Import .json File</span>
-              </button>
-
-              <input
-                ref={fileDropInputRef}
-                type="file"
-                accept=".json,application/json"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    handleFileSelected(file);
-                    e.target.value = '';
-                  }
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Left Collapsible Trip Explorer */}
+      {/* Split-Screen Wheel Date Selector & Live Day Inspector Drawer */}
       {!hudHidden && (
         <TripSidebar
           isOpen={sidebarOpen}
@@ -1295,9 +1436,10 @@ export default function App() {
           onViewModeChange={handleViewModeChange}
           selectedTripId={selectedTripId}
           onSelectTrip={handleSelectTrip}
+          onGetTripPreview={getTripPreview}
           isLoadingTrip={isLoadingTrip}
-          onFileSelected={handleFileSelected}
-          onLoadSample={handleLoadSample}
+          onFileSelected={(file) => void handleFileSelected(file)}
+          onLoadSample={() => void handleLaunchPragueDemo()}
           isParsing={isParsing}
           parseProgress={parseProgress}
           parseStage={parseStage}
@@ -1306,8 +1448,11 @@ export default function App() {
           accentTheme={settings.accentTheme}
           showHeatmap={showHeatmap}
           onOpenStatsModal={() => setIsStatsOpen(true)}
-          starredIds={starredIds}
-          onToggleStar={handleToggleStar}
+          userDaysMeta={userDaysMeta}
+          onToggleFavorite={handleToggleFavorite}
+          onRenameDay={handleRenameDay}
+          onDeleteDay={handleDeleteDay}
+          geocodeCache={geocodeCache}
           cachedFileName={cachedFileName}
           isRestoringCache={isRestoringCache}
         />
@@ -1334,12 +1479,14 @@ export default function App() {
         />
       )}
 
-      {/* Settings Modal */}
+      {/* Settings Modal (General + Graphics Tabs) */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
+        deletedDayCount={userDaysMeta.deletedDayIds.length}
+        onRestoreDeletedDays={handleRestoreDeletedDays}
       />
 
       {/* Lifetime Stats & All-Time Heatmap Modal */}

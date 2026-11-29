@@ -3,6 +3,7 @@ import type {
   TimelineSummaryIndex,
   TimelineViewMode,
   Trip,
+  TripPreviewData,
   WorkerRequest,
   WorkerResponse,
 } from '../types/timeline';
@@ -20,7 +21,7 @@ export interface WorkerParseResult {
 }
 
 interface PendingEntry {
-  kind: 'PARSE' | 'GET_TRIP' | 'GET_HEATMAP';
+  kind: 'PARSE' | 'GET_TRIP' | 'GET_TRIP_PREVIEW' | 'GET_HEATMAP';
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   onProgress?: (percent: number, stage: string) => void;
@@ -64,6 +65,8 @@ export class TimelineWorkerClient {
           } satisfies WorkerParseResult);
         } else if (msg.type === 'TRIP_DATA') {
           entry.resolve(msg.trip);
+        } else if (msg.type === 'TRIP_PREVIEW_DATA') {
+          entry.resolve(msg.preview);
         } else if (msg.type === 'HEATMAP_DATA') {
           entry.resolve(msg.geojson);
         } else if (msg.type === 'ERROR') {
@@ -123,6 +126,17 @@ export class TimelineWorkerClient {
     return this.dispatch<Trip | null>(
       { id, type: 'GET_TRIP', tripId, viewMode },
       'GET_TRIP'
+    );
+  }
+
+  public getTripPreview(
+    tripId: string,
+    viewMode: TimelineViewMode
+  ): Promise<TripPreviewData | null> {
+    const id = this.nextRequestId++;
+    return this.dispatch<TripPreviewData | null>(
+      { id, type: 'GET_TRIP_PREVIEW', tripId, viewMode },
+      'GET_TRIP_PREVIEW'
     );
   }
 
@@ -229,6 +243,17 @@ export function useTimelineWorker() {
     []
   );
 
+  const getTripPreview = useCallback(
+    async (
+      tripId: string,
+      viewMode: TimelineViewMode
+    ): Promise<TripPreviewData | null> => {
+      if (!clientRef.current) return null;
+      return clientRef.current.getTripPreview(tripId, viewMode);
+    },
+    []
+  );
+
   const getHeatmap = useCallback(async (): Promise<GeoJSON.FeatureCollection> => {
     if (!clientRef.current) {
       return { type: 'FeatureCollection', features: [] };
@@ -246,6 +271,7 @@ export function useTimelineWorker() {
     parseFile,
     parseText,
     getTrip,
+    getTripPreview,
     getHeatmap,
     cancel,
   };
