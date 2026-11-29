@@ -4,9 +4,10 @@ import type {
   GraphicsPresetId,
   GraphicsSettings,
   PixelRatioCap,
+  SeasonOverride,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v1.9.0';
+export const APP_VERSION = 'v2.0.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -132,6 +133,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enable3D: false,
   solarSync: true,
   hapticsEnabled: true,
+  seasonOverride: 'auto',
+  seasonalDecorations: true,
   graphics: DEFAULT_GRAPHICS,
 };
 
@@ -264,6 +267,18 @@ export function loadSettings(): AppSettings {
       typeof parsed.hapticsEnabled === 'boolean'
         ? parsed.hapticsEnabled
         : DEFAULT_SETTINGS.hapticsEnabled;
+    const seasonOverride: SeasonOverride =
+      parsed.seasonOverride === 'auto' ||
+      parsed.seasonOverride === 'spring' ||
+      parsed.seasonOverride === 'summer' ||
+      parsed.seasonOverride === 'autumn' ||
+      parsed.seasonOverride === 'winter'
+        ? parsed.seasonOverride
+        : DEFAULT_SETTINGS.seasonOverride;
+    const seasonalDecorations =
+      typeof parsed.seasonalDecorations === 'boolean'
+        ? parsed.seasonalDecorations
+        : DEFAULT_SETTINGS.seasonalDecorations;
 
     return {
       accentTheme,
@@ -274,6 +289,8 @@ export function loadSettings(): AppSettings {
       enable3D,
       solarSync,
       hapticsEnabled,
+      seasonOverride,
+      seasonalDecorations,
       graphics,
     };
   } catch {

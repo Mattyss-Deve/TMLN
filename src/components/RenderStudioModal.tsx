@@ -35,9 +35,12 @@ import type {
   RenderResolutionTier,
   RenderStudioConfig,
   RenderTrimRange,
+  SeasonOverride,
   Trip,
 } from '../types/timeline';
+import { SEASON_PALETTES } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
+import { SeasonIcon } from './SeasonBadge';
 
 export type RenderStudioStage = 'CONFIG' | 'RENDERING' | 'EXPORT';
 
@@ -85,6 +88,14 @@ const STYLE_OPTIONS: { id: RenderMapStyleChoice; label: string }[] = [
   { id: 'SATELLITE', label: 'Satellite' },
   { id: 'DARK', label: 'Night' },
   { id: 'DAYLIGHT', label: 'Day' },
+];
+
+const SEASON_OPTIONS: { id: SeasonOverride; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'spring', label: 'Spring' },
+  { id: 'summer', label: 'Summer' },
+  { id: 'autumn', label: 'Autumn' },
+  { id: 'winter', label: 'Winter' },
 ];
 
 const CAMERA_RIG_OPTIONS: { id: RenderCameraRig; label: string; sub: string }[] = [
@@ -828,7 +839,54 @@ export function RenderStudioModal({
                 </div>
               </div>
 
-              {/* 3D Buildings & Route Bloom */}
+              {/* Season Override & 3D Seasonal Scenery + Particles */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
+                  <span>Season</span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {config.seasonOverride === 'auto'
+                      ? 'Date Auto'
+                      : SEASON_PALETTES[config.seasonOverride].label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
+                  {SEASON_OPTIONS.map((opt) => {
+                    const active = config.seasonOverride === opt.id;
+                    const seasonColor =
+                      opt.id === 'auto'
+                        ? accent.primary
+                        : SEASON_PALETTES[opt.id].accentColor;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({ seasonOverride: opt.id })
+                        }
+                        className="py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border active:scale-[0.97] transition-all"
+                        style={{
+                          backgroundColor: active
+                            ? `${seasonColor}22`
+                            : 'transparent',
+                          borderColor: active
+                            ? `${seasonColor}66`
+                            : 'transparent',
+                          color: active ? seasonColor : '#94a3b8',
+                        }}
+                      >
+                        {opt.id !== 'auto' ? (
+                          <SeasonIcon season={opt.id} className="w-3 h-3" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        <span className="truncate">{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3D Buildings, Seasonal Scenery & Route Bloom */}
               <div className="p-3 rounded-xl instrument-inset space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -847,6 +905,28 @@ export function RenderStudioModal({
                     primary={accent.primary}
                     border={accent.border}
                     ariaLabel="Toggle 3D Buildings and Scenery in render"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                  <div>
+                    <div className="text-xs font-medium text-slate-200">
+                      3D Seasonal Scenery &amp; Particles
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Snow roofs, seasonal foliage, micro-props &amp; weather particles
+                    </div>
+                  </div>
+                  <StudioSwitch
+                    checked={config.seasonalDecorations}
+                    onToggle={() =>
+                      onUpdateConfig({
+                        seasonalDecorations: !config.seasonalDecorations,
+                      })
+                    }
+                    primary={accent.primary}
+                    border={accent.border}
+                    ariaLabel="Toggle 3D Seasonal Scenery and Particles in render"
                   />
                 </div>
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Edit3, MapPin, X } from 'lucide-react';
 import type {
   AccentThemeId,
+  SeasonOverride,
   SolarState,
   TelemetryFrame,
   UnitSystem,
@@ -15,14 +16,17 @@ import {
 } from '../utils/format';
 import { getCoordKey, resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
+import { computeSeasonState } from '../utils/seasons';
 import { computeSolarState, getSolarPhaseAccent } from '../utils/solar';
 import { ModeIcon } from './ModeIcon';
+import { SeasonBadge } from './SeasonBadge';
 
 interface TelemetryHUDProps {
   frame: TelemetryFrame | null;
   units: UnitSystem;
   accentTheme: AccentThemeId;
   solarSync: boolean;
+  seasonOverride: SeasonOverride;
   nicknames: Record<string, string>;
   geocodeCache: Record<string, string>;
   onSaveNickname: (lat: number, lng: number, nickname: string) => void;
@@ -134,6 +138,7 @@ export function TelemetryHUD({
   frame,
   units,
   solarSync,
+  seasonOverride,
   nicknames,
   geocodeCache,
   onSaveNickname,
@@ -163,13 +168,19 @@ export function TelemetryHUD({
   const solar = solarSync
     ? computeSolarState(frame.lat, frame.lng, frame.currentTimeMs)
     : null;
+  const seasonState = computeSeasonState(
+    frame.currentTimeMs,
+    frame.lat,
+    seasonOverride
+  );
 
   return (
     <div className="flex flex-col items-end gap-1.5 pointer-events-none select-none max-w-full">
       {/* Dissolved-Glass Telemetry Instrument Strip with Rolling Tabular Digits */}
       <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 sm:px-3 py-1.5 flex items-center gap-2 sm:gap-2.5">
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {solar && <SolarHorizonArc solar={solar} />}
+          <SeasonBadge season={seasonState.season} compact />
           <RollingText
             value={formatClock(frame.currentTimeMs)}
             className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight"

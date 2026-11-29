@@ -33,6 +33,10 @@ export type AccentThemeId = 'CYAN' | 'CRIMSON' | 'EMERALD' | 'AMBER';
 
 export type UnitSystem = 'METRIC' | 'IMPERIAL';
 
+export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
+export type SeasonOverride = 'auto' | SeasonId;
+export type SeasonalParticleType = 'petals' | 'fireflies' | 'leaves' | 'snow';
+
 export type GraphicsPresetId = 'BATTERY' | 'BALANCED' | 'ULTRA' | 'CUSTOM';
 
 export type PixelRatioCap = 1 | 1.5 | 2;
@@ -56,6 +60,8 @@ export interface AppSettings {
   enable3D: boolean;
   solarSync: boolean;
   hapticsEnabled: boolean;
+  seasonOverride: SeasonOverride;
+  seasonalDecorations: boolean;
   graphics: GraphicsSettings;
 }
 
@@ -161,6 +167,8 @@ export interface RenderStudioConfig {
   mapStyle: RenderMapStyleChoice;
   enable3D: boolean;
   bloomMultiplier: number; // 0.5..2.0
+  seasonOverride: SeasonOverride;
+  seasonalDecorations: boolean;
   cameraRig: RenderCameraRig;
   animationScale: number; // 0.7 (Corridor) .. 1.4 (Street)
   cameraPitch: RenderCameraPitch;
@@ -174,6 +182,8 @@ export interface DeterministicCameraConfig {
   animationScale: number;
   pitch: RenderCameraPitch;
   enable3D: boolean;
+  seasonOverride?: SeasonOverride;
+  seasonalDecorations?: boolean;
   frameIndex: number;
   totalFrames: number;
   bounds: [[number, number], [number, number]];
@@ -216,6 +226,8 @@ export interface MapCanvasRenderHandle {
       styleOverride?: MapStyleId;
       enable3D: boolean;
       bloomMultiplier: number;
+      seasonOverride?: SeasonOverride;
+      seasonalDecorations?: boolean;
       timeoutMs?: number;
     },
     signal?: AbortSignal

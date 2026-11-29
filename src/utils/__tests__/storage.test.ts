@@ -29,8 +29,8 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v1.9.0', () => {
-    expect(APP_VERSION).toBe('v1.9.0');
+  it('exports semantic APP_VERSION matching v2.0.0', () => {
+    expect(APP_VERSION).toBe('v2.0.0');
   });
 
   it('toggles starred trip IDs idempotently and prepends newly starred items', () => {

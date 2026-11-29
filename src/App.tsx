@@ -29,6 +29,7 @@ import {
   RenderStudioModal,
   type RenderStudioStage,
 } from './components/RenderStudioModal';
+import { SeasonalParticles } from './components/SeasonalParticles';
 import { SettingsModal } from './components/SettingsModal';
 import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
@@ -65,7 +66,9 @@ import { formatDistance, formatSchemaName } from './utils/format';
 import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
 import { setHapticsEnabled, triggerSuccessPulse } from './utils/haptics';
 import { exportRoutePostcard } from './utils/postcard';
+import { computeSeasonState } from './utils/seasons';
 import { ACCENT_THEMES, loadSettings, saveSettings } from './utils/settings';
+import { computeSolarState } from './utils/solar';
 import {
   getSavedTimelinePresenceFromIndexedDB,
   loadTimelineFromIndexedDB,
@@ -138,7 +141,11 @@ export default function App() {
   const [renderStudioStage, setRenderStudioStage] =
     useState<RenderStudioStage>('CONFIG');
   const [renderConfig, setRenderConfig] = useState<RenderStudioConfig>(() =>
-    createDefaultRenderConfig(settings.enable3D)
+    createDefaultRenderConfig(
+      settings.enable3D,
+      settings.seasonOverride,
+      settings.seasonalDecorations
+    )
   );
   const [renderDiagnostics, setRenderDiagnostics] =
     useState<RenderDiagnostics | null>(null);
@@ -736,10 +743,22 @@ export default function App() {
     setSidebarOpen(false);
     setIsSettingsOpen(false);
     setIsStatsOpen(false);
-    setRenderConfig((prev) => ({ ...prev, enable3D: settings.enable3D }));
+    setRenderConfig((prev) => ({
+      ...prev,
+      enable3D: settings.enable3D,
+      seasonOverride: settings.seasonOverride,
+      seasonalDecorations: settings.seasonalDecorations,
+    }));
     setRenderStudioStage('CONFIG');
     setRenderStudioOpen(true);
-  }, [activeTrip, isRenderActive, controller, settings.enable3D]);
+  }, [
+    activeTrip,
+    isRenderActive,
+    controller,
+    settings.enable3D,
+    settings.seasonOverride,
+    settings.seasonalDecorations,
+  ]);
 
   const handleCloseRenderStudio = useCallback(() => {
     if (renderStudioStage === 'RENDERING') {
@@ -1107,6 +1126,24 @@ export default function App() {
 
   const hudHidden = cinemaMode || isRenderActive || showLaunchHub;
 
+  const isRenderConfigOpen = renderStudioOpen && renderStudioStage === 'CONFIG';
+  const activeSeasonOverride = isRenderConfigOpen
+    ? renderConfig.seasonOverride
+    : settings.seasonOverride;
+  const activeSeasonalEnabled = isRenderConfigOpen
+    ? renderConfig.seasonalDecorations
+    : settings.seasonalDecorations;
+  const liveTimestampMs =
+    frame?.currentTimeMs ?? activeTrip?.startTimeMs ?? Date.now();
+  const liveLat = frame?.lat ?? activeTrip?.waypoints[0]?.lat ?? 50;
+  const liveLng = frame?.lng ?? activeTrip?.waypoints[0]?.lng ?? 14.4;
+  const liveSeason = computeSeasonState(
+    liveTimestampMs,
+    liveLat,
+    activeSeasonOverride
+  );
+  const liveSolar = computeSolarState(liveLat, liveLng, liveTimestampMs);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0A0D14] text-slate-100">
       {/* Full-Viewport WebGL Map */}
@@ -1127,7 +1164,7 @@ export default function App() {
         mapInstanceRef={mapInstanceRef}
         renderHandleRef={renderHandleRef}
         cropGuide={
-          renderStudioOpen && renderStudioStage === 'CONFIG'
+          isRenderConfigOpen
             ? {
                 aspectRatio: renderConfig.aspectRatio,
                 resolution: renderConfig.resolution,
@@ -1138,6 +1175,18 @@ export default function App() {
         onMapDoubleTap={handleCinemaPlayPause}
         onStagingChange={setStaging}
         onMapError={handleMapError}
+      />
+
+      {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay */}
+      <SeasonalParticles
+        season={liveSeason.season}
+        solarElevationDeg={liveSolar.elevationDeg}
+        enabled={
+          Boolean(activeTrip) &&
+          !showLaunchHub &&
+          !isRenderActive &&
+          activeSeasonalEnabled
+        }
       />
 
       {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (controlled via Graphics settings) */}
@@ -1483,6 +1532,7 @@ export default function App() {
               units={settings.units}
               accentTheme={settings.accentTheme}
               solarSync={settings.solarSync}
+              seasonOverride={settings.seasonOverride}
               nicknames={nicknames}
               geocodeCache={geocodeCache}
               onSaveNickname={handleSaveNickname}
@@ -1511,6 +1561,7 @@ export default function App() {
           onCancelParse={cancelParse}
           units={settings.units}
           accentTheme={settings.accentTheme}
+          seasonOverride={settings.seasonOverride}
           showHeatmap={showHeatmap}
           onOpenStatsModal={() => setIsStatsOpen(true)}
           userDaysMeta={userDaysMeta}

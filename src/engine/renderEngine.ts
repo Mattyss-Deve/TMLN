@@ -1,3 +1,8 @@
+import {
+  createSeasonalParticlePool,
+  renderSeasonalParticlesFrame,
+  type SeasonalParticle,
+} from '../components/SeasonalParticles';
 import type {
   AccentThemeId,
   DeterministicCameraConfig,
@@ -10,6 +15,7 @@ import type {
   RenderResolutionTier,
   RenderStudioConfig,
   RenderTrimRange,
+  SeasonOverride,
   TelemetryFrame,
   Trip,
   UnitSystem,
@@ -22,6 +28,7 @@ import {
   getSpeedUnitLabel,
 } from '../utils/format';
 import { clamp, computeBounds, lerp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
+import { computeSeasonState } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
 import { computeSolarState, getSolarPhaseAccent } from '../utils/solar';
 
@@ -49,7 +56,9 @@ export interface TrimWindowResult {
 }
 
 export function createDefaultRenderConfig(
-  currentEnable3D: boolean
+  currentEnable3D: boolean,
+  seasonOverride: SeasonOverride = 'auto',
+  seasonalDecorations = true
 ): RenderStudioConfig {
   return {
     durationSeconds: 15,
@@ -61,6 +70,8 @@ export function createDefaultRenderConfig(
     mapStyle: 'CURRENT',
     enable3D: currentEnable3D,
     bloomMultiplier: 1.0,
+    seasonOverride,
+    seasonalDecorations,
     cameraRig: 'DRONE_CHASE',
     animationScale: 1.0,
     cameraPitch: 'AUTO',
@@ -469,6 +480,8 @@ function compositeStudioFrame(
   trip: Trip,
   frame: TelemetryFrame,
   outputProgress: number,
+  outputTimeSec: number,
+  particlePool: SeasonalParticle[],
   config: RenderStudioConfig,
   units: UnitSystem,
   accentTheme: AccentThemeId,
@@ -498,6 +511,25 @@ function compositeStudioFrame(
     sy = (srcH - sh) / 2;
   }
   ctx.drawImage(mapCanvas, sx, sy, sw, sh, 0, 0, width, height);
+
+  // 1b. Deterministic Seasonal Atmospheric Particles (composited cleanly beneath HUD)
+  if (config.seasonalDecorations) {
+    const seasonState = computeSeasonState(
+      frame.currentTimeMs,
+      frame.lat,
+      config.seasonOverride
+    );
+    const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
+    renderSeasonalParticlesFrame(
+      ctx,
+      width,
+      height,
+      seasonState.season,
+      outputTimeSec,
+      solar.elevationDeg,
+      particlePool
+    );
+  }
 
   const { overlays } = config;
   const hasTelemetry =
@@ -770,6 +802,7 @@ export async function runDeterministicRender({
   });
 
   const startedAtMs = performance.now();
+  const particlePool = createSeasonalParticlePool(56);
   let lastThumbDataUrl: string | null = null;
 
   const emitDiag = (
@@ -825,6 +858,8 @@ export async function runDeterministicRender({
         styleOverride: resolvedStyle,
         enable3D: config.enable3D,
         bloomMultiplier: config.bloomMultiplier,
+        seasonOverride: config.seasonOverride,
+        seasonalDecorations: config.seasonalDecorations,
         timeoutMs: 2500,
       },
       signal
@@ -888,6 +923,8 @@ export async function runDeterministicRender({
         animationScale: config.animationScale,
         pitch: config.cameraPitch,
         enable3D: config.enable3D,
+        seasonOverride: config.seasonOverride,
+        seasonalDecorations: config.seasonalDecorations,
         frameIndex: frameIdx,
         totalFrames,
         bounds: trim.bounds,
@@ -914,6 +951,8 @@ export async function runDeterministicRender({
           trip,
           telemetry,
           rawU,
+          frameIdx / Math.max(1, config.fps),
+          particlePool,
           config,
           units,
           accentTheme,

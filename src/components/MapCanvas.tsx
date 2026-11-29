@@ -20,6 +20,8 @@ import type {
   PlaceVisit,
   RenderAspectRatio,
   RenderResolutionTier,
+  SeasonId,
+  SeasonOverride,
   TelemetryFrame,
   TransportMode,
   Trip,
@@ -28,6 +30,13 @@ import { formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
 import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
+import {
+  blendHexColor,
+  buildSeasonalMicroPropsGeoJson,
+  computeSeasonState,
+  SEASON_PALETTES,
+  type SeasonState,
+} from '../utils/seasons';
 import { ACCENT_THEMES } from '../utils/settings';
 import {
   computeSolarAtmosphere,
@@ -132,19 +141,22 @@ function getMapStyleSource(
 
 const SPECIAL_3D_SCENERY_IDS = new Set([
   'chronomap-3d-parks',
-  'chronomap-3d-canopy',
+  'chronomap-3d-foliage',
+  'chronomap-3d-snow-roofs',
+  'chronomap-3d-seasonal-props',
   'chronomap-3d-window-lights',
 ]);
 
 /**
- * Toggles visibility on EVERY 3D fill-extrusion & scenery layer AND every 2D
- * Swiss cartographic layer in the current map style so 2D is crisp and flat
- * while 3D showcases architectural buildings, canopy relief, rim-lights & windows.
+ * Toggles visibility on EVERY 3D fill-extrusion, seasonal decoration, & scenery
+ * layer AND every 2D Swiss cartographic layer in the current map style.
  */
 function applySceneryAndBuildingVisibility(
   map: maplibregl.Map,
   enable3D: boolean,
-  graphics: GraphicsSettings
+  graphics: GraphicsSettings,
+  seasonalDecorations = true,
+  activeSeason: SeasonId = 'summer'
 ): void {
   const layers = map.getStyle()?.layers;
   if (!layers) return;
@@ -161,9 +173,15 @@ function applySceneryAndBuildingVisibility(
     const id = layer.id;
     if (id === 'chronomap-3d-building-shadows') {
       setVis(id, enable3D && graphics.buildingShadows);
+    } else if (id === 'chronomap-3d-snow-roofs') {
+      setVis(id, enable3D && seasonalDecorations && activeSeason === 'winter');
     } else if (
+      id === 'chronomap-3d-foliage' ||
       id === 'chronomap-3d-parks' ||
-      id === 'chronomap-3d-canopy' ||
+      id === 'chronomap-3d-seasonal-props'
+    ) {
+      setVis(id, enable3D && graphics.scenery3D && seasonalDecorations);
+    } else if (
       id === 'chronomap-3d-roof-rim' ||
       id === 'chronomap-3d-window-lights'
     ) {
@@ -179,6 +197,257 @@ function applySceneryAndBuildingVisibility(
       setVis(id, !enable3D && graphics.cartographic2D);
     } else if (layer.type === 'fill-extrusion') {
       setVis(id, enable3D);
+    }
+  }
+}
+
+/**
+ * Applies cohesive hemisphere-aware seasonal palette grading across 3D foliage
+ * canopies, snow-capped winter roofs, buildings, ground veil, water, and window
+ * glow blended cleanly with solar day/night darkness.
+ */
+function applySeasonalMapGrading(
+  map: maplibregl.Map,
+  seasonState: SeasonState,
+  mapStyle: MapStyleId,
+  enable3D: boolean,
+  seasonalDecorations: boolean,
+  graphics: GraphicsSettings,
+  solarDarkness: number,
+  water: CachedWaterLayer[],
+  atmo?: SolarAtmosphere
+): void {
+  const { season, palette } = seasonState;
+  const isSat = mapStyle === 'SATELLITE';
+  const isDark = mapStyle === 'DARK';
+  const isDynamic = mapStyle === 'DYNAMIC';
+  const darkness = isDynamic ? solarDarkness : isDark ? 0.85 : 0.08;
+
+  applySceneryAndBuildingVisibility(
+    map,
+    enable3D,
+    graphics,
+    seasonalDecorations,
+    season
+  );
+
+  if (!seasonalDecorations) {
+    return;
+  }
+
+  // 1. Seasonal 3D Foliage Canopies (Spring sakura/chartreuse 3-6m, Summer emerald 5-9m,
+  //    Autumn amber/crimson/gold 4-8m, Winter frosted evergreen/silver 2-4m)
+  const nightShadeTarget = '#0a1622';
+  const shadeAmt = clamp(darkness * 0.62, 0, 0.65);
+  const c0 = blendHexColor(palette.foliageColors[0], nightShadeTarget, shadeAmt);
+  const c1 = blendHexColor(palette.foliageColors[1], nightShadeTarget, shadeAmt);
+  const c2 = blendHexColor(palette.foliageColors[2], nightShadeTarget, shadeAmt);
+
+  const heightProfile =
+    season === 'spring'
+      ? { wood: 5.8, forest: 6.2, grass: 3.1, park: 3.8 }
+      : season === 'summer'
+        ? { wood: 8.6, forest: 9.2, grass: 5.0, park: 5.6 }
+        : season === 'autumn'
+          ? { wood: 7.4, forest: 8.0, grass: 4.1, park: 4.8 }
+          : { wood: 3.6, forest: 4.0, grass: 2.0, park: 2.4 };
+
+  if (map.getLayer('chronomap-3d-foliage')) {
+    try {
+      map.setPaintProperty('chronomap-3d-foliage', 'fill-extrusion-color', [
+        'match',
+        ['get', 'class'],
+        'wood',
+        c0,
+        'forest',
+        c1,
+        c2,
+      ]);
+      map.setPaintProperty('chronomap-3d-foliage', 'fill-extrusion-height', [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        13.5,
+        0,
+        14.6,
+        [
+          'match',
+          ['get', 'class'],
+          'wood',
+          heightProfile.wood,
+          'forest',
+          heightProfile.forest,
+          heightProfile.grass,
+        ],
+      ]);
+      map.setPaintProperty(
+        'chronomap-3d-foliage',
+        'fill-extrusion-opacity',
+        isSat ? 0.34 : 0.64
+      );
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  if (map.getLayer('chronomap-3d-parks')) {
+    try {
+      map.setPaintProperty('chronomap-3d-parks', 'fill-extrusion-color', c1);
+      map.setPaintProperty('chronomap-3d-parks', 'fill-extrusion-height', [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        13.5,
+        0,
+        14.6,
+        heightProfile.park,
+      ]);
+      map.setPaintProperty(
+        'chronomap-3d-parks',
+        'fill-extrusion-opacity',
+        isSat ? 0.28 : 0.52
+      );
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  // 2. Seasonal Window Glow color on tall 3D buildings
+  if (map.getLayer('chronomap-3d-window-lights')) {
+    try {
+      map.setPaintProperty('chronomap-3d-window-lights', 'fill-extrusion-color', [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'render_height'], ['get', 'height'], 20],
+        18,
+        palette.windowGlowColor,
+        55,
+        blendHexColor(palette.windowGlowColor, '#fffbeb', 0.45),
+      ]);
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  // 3. Winter 3D Snow-Capped Roofs subtle tinting (crisp #F1F5F9 by day, moonlit frost at night)
+  if (map.getLayer('chronomap-3d-snow-roofs') && season === 'winter') {
+    const snowColor = blendHexColor('#F1F5F9', '#cbd5e1', darkness * 0.55);
+    try {
+      map.setPaintProperty(
+        'chronomap-3d-snow-roofs',
+        'fill-extrusion-color',
+        snowColor
+      );
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  // Satellite keeps clean photorealistic imagery with subtle 3D snow/foliage accents only
+  if (isSat) return;
+
+  // 4. Seasonal Ground Veil, Water & Building Wall/Roof Grading (Dynamic, Day, Night)
+  const wallColor = blendHexColor(
+    palette.buildingWallColor,
+    palette.buildingWallColorNight,
+    darkness
+  );
+  const roofColor = blendHexColor(
+    palette.buildingRoofColor,
+    palette.buildingRoofColorNight,
+    darkness
+  );
+  const midColor = blendHexColor(wallColor, roofColor, 0.5);
+
+  const buildingColorExpr = [
+    'interpolate',
+    ['linear'],
+    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
+    0,
+    atmo ? blendHexColor(atmo.city.buildingBaseColor, wallColor, 0.48) : wallColor,
+    24,
+    atmo ? blendHexColor(atmo.city.buildingMidColor, midColor, 0.45) : midColor,
+    60,
+    atmo ? blendHexColor(atmo.city.buildingRoofColor, roofColor, 0.48) : roofColor,
+  ] as maplibregl.ExpressionSpecification;
+
+  const styleLayers = map.getStyle()?.layers ?? [];
+  for (const layer of styleLayers) {
+    if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(layer.id)) {
+      try {
+        map.setPaintProperty(layer.id, 'fill-extrusion-color', buildingColorExpr);
+      } catch {
+        // Ignore transient style errors
+      }
+    }
+  }
+
+  if (map.getLayer('chronomap-2d-building-footprints')) {
+    try {
+      map.setPaintProperty(
+        'chronomap-2d-building-footprints',
+        'fill-color',
+        atmo ? blendHexColor(atmo.city.buildingBaseColor, wallColor, 0.5) : wallColor
+      );
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  // Seasonal Water Grading blended with solar reflection
+  const seasonalWater = blendHexColor(
+    palette.waterColor,
+    palette.waterColorNight,
+    darkness
+  );
+  const targetWater = atmo
+    ? blendHexColor(atmo.city.waterColor, seasonalWater, 0.42)
+    : seasonalWater;
+  for (const w of water) {
+    if (!map.getLayer(w.id)) continue;
+    try {
+      map.setPaintProperty(w.id, 'fill-color', targetWater);
+    } catch {
+      // Ignore incompatible water layers
+    }
+  }
+
+  // Seasonal Ground Veil Tint (subtle in Day/Night; blended cleanly into Dynamic solar veil)
+  if (map.getLayer('chronomap-solar-veil')) {
+    try {
+      if (isDynamic && atmo) {
+        const blendedVeilColor =
+          atmo.veil.opacity > 0.08
+            ? blendHexColor(atmo.veil.color, palette.groundTint, 0.16)
+            : palette.groundTint;
+        const blendedVeilOpacity = Math.max(
+          atmo.veil.opacity,
+          palette.groundTintOpacityDay * (1 - darkness)
+        );
+        map.setPaintProperty(
+          'chronomap-solar-veil',
+          'background-color',
+          blendedVeilColor
+        );
+        map.setPaintProperty(
+          'chronomap-solar-veil',
+          'background-opacity',
+          Number(clamp(blendedVeilOpacity, 0, 0.88).toFixed(3))
+        );
+      } else {
+        map.setPaintProperty(
+          'chronomap-solar-veil',
+          'background-color',
+          palette.groundTint
+        );
+        map.setPaintProperty(
+          'chronomap-solar-veil',
+          'background-opacity',
+          isDark ? palette.groundTintOpacityNight * 0.65 : palette.groundTintOpacityDay
+        );
+      }
+    } catch {
+      // Ignore transient style errors
     }
   }
 }
@@ -416,34 +685,7 @@ function applyDynamicCityLighting(
     }
   }
 
-  // 6. 3D Park / Forest Canopy & Rooftop Rim-Lights & 2D Architectural Footprints solar grading
-  const canopyColor =
-    atmo.darkness > 0.6
-      ? '#0d261d'
-      : atmo.darkness > 0.25
-        ? '#264d3b'
-        : '#3b7a55';
-  const parkColor =
-    atmo.darkness > 0.6
-      ? '#102b22'
-      : atmo.darkness > 0.25
-        ? '#2d5742'
-        : '#488862';
-
-  if (map.getLayer('chronomap-3d-canopy')) {
-    try {
-      map.setPaintProperty('chronomap-3d-canopy', 'fill-extrusion-color', canopyColor);
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-  if (map.getLayer('chronomap-3d-parks')) {
-    try {
-      map.setPaintProperty('chronomap-3d-parks', 'fill-extrusion-color', parkColor);
-    } catch {
-      // Ignore transient style errors
-    }
-  }
+  // 6. Rooftop Rim-Lights & 2D Architectural Footprints solar grading
   if (map.getLayer('chronomap-3d-roof-rim')) {
     const rimColor =
       atmo.darkness > 0.65
@@ -699,6 +941,10 @@ export function MapCanvas({
   const renderStyleOverrideRef = useRef<MapStyleId | null>(null);
   const render3DOverrideRef = useRef<boolean | null>(null);
   const renderBloomOverrideRef = useRef<number | null>(null);
+  const renderSeasonOverrideRef = useRef<SeasonOverride | null>(null);
+  const renderSeasonalDecorationsRef = useRef<boolean | null>(null);
+  const lastAppliedSeasonPropsKeyRef = useRef<string>('');
+  const lastAppliedSeasonPaintKeyRef = useRef<string>('');
   const cinemaModeRef = useRef<boolean>(cinemaMode);
   cinemaModeRef.current = cinemaMode;
   const onMapSingleTapRef = useRef(onMapSingleTap);
@@ -1024,10 +1270,36 @@ export function MapCanvas({
         visitId: curVisitId,
       };
 
-      // 3c. Dedicated Dynamic Day/Night Full-Scene Lighting & Puck Headlamp/Shadow
+      // 3c. Dedicated Dynamic Day/Night Full-Scene Lighting, 4-Season Grading & Puck Lighting
       const prevSolar = lastSolarUpdateRef.current;
       const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
       const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
+      const effectiveSeasonOverride =
+        renderSeasonOverrideRef.current ?? curSettings.seasonOverride;
+      const effectiveSeasonalDecorations =
+        renderSeasonalDecorationsRef.current ?? curSettings.seasonalDecorations;
+      const seasonState = computeSeasonState(
+        frame.currentTimeMs,
+        frame.lat,
+        effectiveSeasonOverride
+      );
+
+      // Update corridor-scoped 3D seasonal micro-props GeoJSON whenever trip or season changes
+      const propsKey = `${frame.tripId}:${seasonState.season}:${effectiveSeasonalDecorations}`;
+      if (propsKey !== lastAppliedSeasonPropsKeyRef.current) {
+        lastAppliedSeasonPropsKeyRef.current = propsKey;
+        const propsSource = map.getSource('chronomap-seasonal-props') as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (propsSource) {
+          propsSource.setData(
+            effectiveSeasonalDecorations
+              ? buildSeasonalMicroPropsGeoJson(currentTrip, seasonState.season)
+              : EMPTY_FC
+          );
+        }
+      }
+
       const effectiveGlowScale = clamp(
         renderBloomOverrideRef.current !== null
           ? renderBloomOverrideRef.current
@@ -1056,8 +1328,12 @@ export function MapCanvas({
           puckRef.current.groundPool.style.opacity = String(atmo.puck.groundPoolOpacity);
         }
 
+        const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}`;
+        const seasonChanged = seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current;
+
         const needsSolarUpdate =
           isDeterministic ||
+          seasonChanged ||
           !prevSolar ||
           !prevSolar.enabled ||
           prevSolar.style !== effectiveStyle ||
@@ -1066,6 +1342,7 @@ export function MapCanvas({
               Math.abs(solar.azimuthDeg - prevSolar.az) >= 1.1));
 
         if (needsSolarUpdate) {
+          lastAppliedSeasonPaintKeyRef.current = seasonPaintKey;
           lastSolarUpdateRef.current = {
             tsMs: nowPerf,
             elev: solar.elevationDeg,
@@ -1076,7 +1353,17 @@ export function MapCanvas({
           try {
             map.setLight(atmo.light);
             if (typeof map.setSky === 'function') {
-              map.setSky(atmo.sky);
+              const horizonColor = effectiveSeasonalDecorations
+                ? blendHexColor(
+                    atmo.sky['horizon-color'],
+                    seasonState.palette.fogHorizonColor,
+                    0.22 * (1 - atmo.darkness)
+                  )
+                : atmo.sky['horizon-color'];
+              map.setSky({
+                ...atmo.sky,
+                'horizon-color': horizonColor,
+              });
             }
             const mapWithFog = map as unknown as {
               setFog?: (fog: unknown) => void;
@@ -1091,6 +1378,18 @@ export function MapCanvas({
               cachedRoadLayersRef.current,
               cachedWaterLayersRef.current,
               cachedLabelLayersRef.current
+            );
+
+            applySeasonalMapGrading(
+              map,
+              seasonState,
+              effectiveStyle,
+              effectiveEnable3D,
+              effectiveSeasonalDecorations,
+              curSettings.graphics,
+              atmo.darkness,
+              cachedWaterLayersRef.current,
+              atmo
             );
 
             if (map.getLayer('chronomap-route-bloom')) {
@@ -1146,6 +1445,24 @@ export function MapCanvas({
           puckRef.current.groundPool.style.opacity =
             effectiveStyle === 'DARK' ? '0.5' : '0';
         }
+        const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}`;
+        if (
+          isDeterministic ||
+          seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current ||
+          prevSolar?.enabled
+        ) {
+          lastAppliedSeasonPaintKeyRef.current = seasonPaintKey;
+          applySeasonalMapGrading(
+            map,
+            seasonState,
+            effectiveStyle,
+            effectiveEnable3D,
+            effectiveSeasonalDecorations,
+            curSettings.graphics,
+            effectiveStyle === 'DARK' ? 0.85 : 0.08,
+            cachedWaterLayersRef.current
+          );
+        }
         // Subtle architectural window shimmer in static DARK mode when 3D Scenery is enabled
         if (
           effectiveEnable3D &&
@@ -1189,7 +1506,7 @@ export function MapCanvas({
               intensity: 0.5,
               position: [1.15, 210, 30],
             });
-            if (map.getLayer('chronomap-solar-veil')) {
+            if (map.getLayer('chronomap-solar-veil') && !effectiveSeasonalDecorations) {
               map.setPaintProperty('chronomap-solar-veil', 'background-opacity', 0);
             }
             if (map.getLayer('chronomap-route-bloom')) {
@@ -1488,39 +1805,52 @@ export function MapCanvas({
         });
       }
 
-      // 1c. 3D Scenery: Low-Height Park & Forest Canopy Relief Extrusions
+      const effectiveSeasonOverride =
+        renderSeasonOverrideRef.current ?? curSettings.seasonOverride;
+      const effectiveSeasonalDecorations =
+        renderSeasonalDecorationsRef.current ?? curSettings.seasonalDecorations;
+      const initialSeasonState = computeSeasonState(
+        snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now(),
+        snap?.lat ?? tripRef.current?.waypoints[0]?.lat ?? 50,
+        effectiveSeasonOverride
+      );
+      const initialSeasonPalette = SEASON_PALETTES[initialSeasonState.season];
+
+      // 1c. 3D Seasonal Foliage Canopies (Park & Landcover Relief Extrusions)
       if (!map.getLayer('chronomap-3d-parks')) {
         map.addLayer({
           id: 'chronomap-3d-parks',
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'park',
-          minzoom: 12.5,
+          minzoom: 13.5,
           layout: {
             visibility:
-              curSettings.enable3D && gfx.scenery3D ? 'visible' : 'none',
+              effectiveEnable3D && gfx.scenery3D && effectiveSeasonalDecorations
+                ? 'visible'
+                : 'none',
           },
           paint: {
-            'fill-extrusion-color': isLightMap ? '#488862' : '#143628',
+            'fill-extrusion-color': initialSeasonPalette.foliageColors[1],
             'fill-extrusion-vertical-gradient': true,
             'fill-extrusion-height': [
               'interpolate',
               ['linear'],
               ['zoom'],
-              12.5,
+              13.5,
               0,
-              14,
-              3.2,
+              14.6,
+              4.2,
             ],
             'fill-extrusion-base': 0,
-            'fill-extrusion-opacity': isSatMap ? 0.28 : 0.44,
+            'fill-extrusion-opacity': isSatMap ? 0.28 : 0.52,
           },
         });
       }
 
-      if (!map.getLayer('chronomap-3d-canopy')) {
+      if (!map.getLayer('chronomap-3d-foliage')) {
         map.addLayer({
-          id: 'chronomap-3d-canopy',
+          id: 'chronomap-3d-foliage',
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'landcover',
@@ -1529,38 +1859,80 @@ export function MapCanvas({
             ['get', 'class'],
             ['literal', ['wood', 'forest', 'grass']],
           ],
-          minzoom: 12.5,
+          minzoom: 13.5,
           layout: {
             visibility:
-              curSettings.enable3D && gfx.scenery3D ? 'visible' : 'none',
+              effectiveEnable3D && gfx.scenery3D && effectiveSeasonalDecorations
+                ? 'visible'
+                : 'none',
           },
           paint: {
-            'fill-extrusion-color': isLightMap ? '#3b7a55' : '#113023',
+            'fill-extrusion-color': [
+              'match',
+              ['get', 'class'],
+              'wood',
+              initialSeasonPalette.foliageColors[0],
+              'forest',
+              initialSeasonPalette.foliageColors[1],
+              initialSeasonPalette.foliageColors[2],
+            ],
             'fill-extrusion-vertical-gradient': true,
             'fill-extrusion-height': [
               'interpolate',
               ['linear'],
               ['zoom'],
-              12.5,
+              13.5,
               0,
-              14,
+              14.6,
               [
                 'match',
                 ['get', 'class'],
                 'wood',
-                8.5,
+                7.2,
                 'forest',
-                9.5,
-                3.0,
+                8.2,
+                3.6,
               ],
             ],
             'fill-extrusion-base': 0,
-            'fill-extrusion-opacity': isSatMap ? 0.34 : 0.54,
+            'fill-extrusion-opacity': isSatMap ? 0.34 : 0.64,
           },
         });
       }
 
-      // 1d. 3D Building Ground-Contact AO Shadows + Architectural 3D Extrusions
+      // 1c-2. Corridor-Scoped 3D Seasonal Micro-Props (Blossoms, Crowns, Maples, Ice Spires & Lanterns)
+      if (!map.getSource('chronomap-seasonal-props')) {
+        map.addSource('chronomap-seasonal-props', {
+          type: 'geojson',
+          data: effectiveSeasonalDecorations
+            ? buildSeasonalMicroPropsGeoJson(tripRef.current, initialSeasonState.season)
+            : EMPTY_FC,
+        });
+      }
+
+      if (!map.getLayer('chronomap-3d-seasonal-props')) {
+        map.addLayer({
+          id: 'chronomap-3d-seasonal-props',
+          type: 'fill-extrusion',
+          source: 'chronomap-seasonal-props',
+          minzoom: 14,
+          layout: {
+            visibility:
+              effectiveEnable3D && gfx.scenery3D && effectiveSeasonalDecorations
+                ? 'visible'
+                : 'none',
+          },
+          paint: {
+            'fill-extrusion-color': ['coalesce', ['get', 'color'], '#34d399'],
+            'fill-extrusion-base': ['coalesce', ['get', 'base'], 0],
+            'fill-extrusion-height': ['coalesce', ['get', 'height'], 5],
+            'fill-extrusion-vertical-gradient': true,
+            'fill-extrusion-opacity': isSatMap ? 0.72 : 0.92,
+          },
+        });
+      }
+
+      // 1d. 3D Building Ground-Contact AO Shadows + Architectural 3D Extrusions + Winter Snow Roofs
       if (!map.getLayer('chronomap-3d-building-shadows')) {
         map.addLayer({
           id: 'chronomap-3d-building-shadows',
@@ -1570,7 +1942,7 @@ export function MapCanvas({
           minzoom: 13.5,
           layout: {
             visibility:
-              curSettings.enable3D && gfx.buildingShadows ? 'visible' : 'none',
+              effectiveEnable3D && gfx.buildingShadows ? 'visible' : 'none',
           },
           paint: {
             'fill-color': '#020409',
@@ -1593,7 +1965,7 @@ export function MapCanvas({
           'source-layer': 'building',
           minzoom: 13.5,
           layout: {
-            visibility: curSettings.enable3D ? 'visible' : 'none',
+            visibility: effectiveEnable3D ? 'visible' : 'none',
           },
           paint: {
             'fill-extrusion-color': buildingColor,
@@ -1617,6 +1989,48 @@ export function MapCanvas({
               ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
             ],
             'fill-extrusion-opacity': isSatMap ? 0.58 : 0.78,
+          },
+        });
+      }
+
+      // 1d-2. 3D Snow-Capped Roofs (Winter + 3D Mode)
+      if (!map.getLayer('chronomap-3d-snow-roofs')) {
+        map.addLayer({
+          id: 'chronomap-3d-snow-roofs',
+          type: 'fill-extrusion',
+          source: 'openfreemap-3d',
+          'source-layer': 'building',
+          minzoom: 13.5,
+          layout: {
+            visibility:
+              effectiveEnable3D &&
+              effectiveSeasonalDecorations &&
+              initialSeasonState.season === 'winter'
+                ? 'visible'
+                : 'none',
+          },
+          paint: {
+            'fill-extrusion-color': '#F1F5F9',
+            'fill-extrusion-base': [
+              'coalesce',
+              ['get', 'render_height'],
+              ['get', 'height'],
+              12,
+            ],
+            'fill-extrusion-height': [
+              '+',
+              ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
+              0.65,
+            ],
+            'fill-extrusion-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              13.5,
+              0,
+              14.5,
+              isSatMap ? 0.74 : 0.94,
+            ],
           },
         });
       }
@@ -1894,8 +2308,17 @@ export function MapCanvas({
         });
       }
 
-      // Enforce true 2D vs 3D + custom graphics visibility across ALL scenery & building layers
-      applySceneryAndBuildingVisibility(map, effectiveEnable3D, curSettings.graphics);
+      // Enforce true 2D vs 3D + custom graphics + seasonal visibility across ALL layers
+      applySceneryAndBuildingVisibility(
+        map,
+        effectiveEnable3D,
+        curSettings.graphics,
+        effectiveSeasonalDecorations,
+        initialSeasonState.season
+      );
+
+      lastAppliedSeasonPropsKeyRef.current = '';
+      lastAppliedSeasonPaintKeyRef.current = '';
 
       if (!puckRef.current) {
         const puckEl = createPuckElement();
@@ -2447,18 +2870,35 @@ export function MapCanvas({
     }
   }, [settings.graphics.pixelRatioCap]);
 
-  // Toggle True Flat 2D (0° + Swiss Cartographic layers) vs Extruded 3D Scenery & Buildings
+  // Toggle True Flat 2D (0° + Swiss Cartographic) vs Extruded 3D Scenery, Seasons & Buildings
   const prevEnable3DRef = useRef<boolean>(settings.enable3D);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoadedRef.current) return;
 
-    applySceneryAndBuildingVisibility(map, settings.enable3D, settings.graphics);
-
-    // Refresh trail colors immediately when toggling between 2D speed tint and 3D mode colors
     const snap = controller.getSnapshot();
+    const curSeason = computeSeasonState(
+      snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now(),
+      snap?.lat ?? tripRef.current?.waypoints[0]?.lat ?? 50,
+      settings.seasonOverride
+    );
+
+    applySceneryAndBuildingVisibility(
+      map,
+      settings.enable3D,
+      settings.graphics,
+      settings.seasonalDecorations,
+      curSeason.season
+    );
+
+    lastAppliedSeasonPropsKeyRef.current = '';
+    lastAppliedSeasonPaintKeyRef.current = '';
+    lastSolarUpdateRef.current = null;
+
+    // Refresh trail colors & seasonal grading immediately
     if (snap) {
       updateActiveRouteTrail(map, snap, true);
+      applyFrameToMap(snap);
     }
 
     if (prevEnable3DRef.current !== settings.enable3D) {
@@ -2473,12 +2913,15 @@ export function MapCanvas({
     }
   }, [
     settings.enable3D,
+    settings.seasonOverride,
+    settings.seasonalDecorations,
     settings.graphics.scenery3D,
     settings.graphics.buildingShadows,
     settings.graphics.cartographic2D,
     styleRevision,
     controller,
     updateActiveRouteTrail,
+    applyFrameToMap,
   ]);
 
   // Update Route Thickness, Glow Intensity (0..150%), and Accent Theme live on GPU
@@ -2924,15 +3367,30 @@ export function MapCanvas({
         renderStyleOverrideRef.current = options.styleOverride ?? null;
         render3DOverrideRef.current = options.enable3D;
         renderBloomOverrideRef.current = options.bloomMultiplier;
+        renderSeasonOverrideRef.current = options.seasonOverride ?? null;
+        renderSeasonalDecorationsRef.current =
+          typeof options.seasonalDecorations === 'boolean'
+            ? options.seasonalDecorations
+            : null;
+        lastAppliedSeasonPropsKeyRef.current = '';
+        lastAppliedSeasonPaintKeyRef.current = '';
 
         const targetStyle = options.styleOverride ?? settingsRef.current.mapStyle;
         await switchStyleIfNeeded(map, targetStyle);
         if (signal?.aborted) return;
 
+        const prestageSeason = computeSeasonState(
+          tripRef.current?.startTimeMs ?? Date.now(),
+          tripRef.current?.waypoints[0]?.lat ?? 50,
+          options.seasonOverride ?? settingsRef.current.seasonOverride
+        );
+
         applySceneryAndBuildingVisibility(
           map,
           options.enable3D,
-          settingsRef.current.graphics
+          settingsRef.current.graphics,
+          options.seasonalDecorations ?? settingsRef.current.seasonalDecorations,
+          prestageSeason.season
         );
 
         map.fitBounds(bounds, {
@@ -2974,20 +3432,33 @@ export function MapCanvas({
         render3DOverrideRef.current = cameraConfig.enable3D;
         renderBloomOverrideRef.current =
           typeof bloomMultiplier === 'number' ? bloomMultiplier : null;
+        renderSeasonOverrideRef.current = cameraConfig.seasonOverride ?? null;
+        renderSeasonalDecorationsRef.current =
+          typeof cameraConfig.seasonalDecorations === 'boolean'
+            ? cameraConfig.seasonalDecorations
+            : null;
 
         const targetStyle = styleOverride ?? settingsRef.current.mapStyle;
         if (appliedStyleIdRef.current !== targetStyle) {
           await switchStyleIfNeeded(map, targetStyle);
         }
 
+        const frame = controller.seekDeterministicProgress(progress);
+        if (!frame) return null;
+
+        const frameSeason = computeSeasonState(
+          frame.currentTimeMs,
+          frame.lat,
+          cameraConfig.seasonOverride ?? settingsRef.current.seasonOverride
+        );
+
         applySceneryAndBuildingVisibility(
           map,
           cameraConfig.enable3D,
-          settingsRef.current.graphics
+          settingsRef.current.graphics,
+          cameraConfig.seasonalDecorations ?? settingsRef.current.seasonalDecorations,
+          frameSeason.season
         );
-
-        const frame = controller.seekDeterministicProgress(progress);
-        if (!frame) return null;
 
         // Synchronously update route tail, comet head, puck, beacons & solar lighting
         applyFrameToMap(frame);
@@ -3090,6 +3561,10 @@ export function MapCanvas({
         renderStyleOverrideRef.current = null;
         render3DOverrideRef.current = null;
         renderBloomOverrideRef.current = null;
+        renderSeasonOverrideRef.current = null;
+        renderSeasonalDecorationsRef.current = null;
+        lastAppliedSeasonPropsKeyRef.current = '';
+        lastAppliedSeasonPaintKeyRef.current = '';
 
         const map = mapRef.current;
         if (!map) return;
@@ -3099,10 +3574,18 @@ export function MapCanvas({
           await switchStyleIfNeeded(map, curSettings.mapStyle);
         }
 
+        const restoredSeason = computeSeasonState(
+          tripRef.current?.startTimeMs ?? Date.now(),
+          tripRef.current?.waypoints[0]?.lat ?? 50,
+          curSettings.seasonOverride
+        );
+
         applySceneryAndBuildingVisibility(
           map,
           curSettings.enable3D,
-          curSettings.graphics
+          curSettings.graphics,
+          curSettings.seasonalDecorations,
+          restoredSeason.season
         );
 
         lastSolarUpdateRef.current = null;

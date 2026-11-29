@@ -12,8 +12,10 @@ import type {
   AppSettings,
   GraphicsSettings,
   PixelRatioCap,
+  SeasonOverride,
   UnitSystem,
 } from '../types/timeline';
+import { SEASON_PALETTES } from '../utils/seasons';
 import {
   ACCENT_THEMES,
   APP_VERSION,
@@ -22,6 +24,7 @@ import {
   GRAPHICS_PRESETS,
   type NamedGraphicsPresetId,
 } from '../utils/settings';
+import { SeasonIcon } from './SeasonBadge';
 
 type SettingsTab = 'GENERAL' | 'GRAPHICS';
 
@@ -40,6 +43,14 @@ const DPR_OPTIONS: { value: PixelRatioCap; label: string; hint: string }[] = [
   { value: 1, label: '1.0x', hint: 'Power' },
   { value: 1.5, label: '1.5x', hint: 'Balanced' },
   { value: 2, label: '2.0x', hint: 'Retina' },
+];
+
+const SEASON_OPTIONS: { id: SeasonOverride; label: string }[] = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'spring', label: 'Spring' },
+  { id: 'summer', label: 'Summer' },
+  { id: 'autumn', label: 'Autumn' },
+  { id: 'winter', label: 'Winter' },
 ];
 
 function InstrumentToggle({
@@ -444,6 +455,78 @@ export function SettingsModal({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* 4-Season Engine Controls */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-slate-300">
+                    Season Atmosphere
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {settings.seasonOverride === 'auto'
+                      ? 'Hemisphere Auto'
+                      : `Locked · ${SEASON_PALETTES[settings.seasonOverride].label}`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
+                  {SEASON_OPTIONS.map((opt) => {
+                    const active = settings.seasonOverride === opt.id;
+                    const seasonColor =
+                      opt.id === 'auto'
+                        ? activeAccent.primary
+                        : SEASON_PALETTES[opt.id].accentColor;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ seasonOverride: opt.id })
+                        }
+                        className="py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border active:scale-[0.97] transition-all"
+                        style={{
+                          backgroundColor: active
+                            ? `${seasonColor}22`
+                            : 'transparent',
+                          borderColor: active
+                            ? `${seasonColor}66`
+                            : 'transparent',
+                          color: active ? seasonColor : '#94a3b8',
+                        }}
+                      >
+                        {opt.id !== 'auto' ? (
+                          <SeasonIcon season={opt.id} className="w-3.5 h-3.5" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span className="truncate">{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="p-3 rounded-xl instrument-inset flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-medium text-slate-200">
+                      3D Seasonal Scenery &amp; Particles
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Winter snow roofs, seasonal foliage, 3D props &amp; 60fps weather
+                    </div>
+                  </div>
+                  <InstrumentToggle
+                    checked={settings.seasonalDecorations}
+                    onChange={() =>
+                      onUpdateSettings({
+                        seasonalDecorations: !settings.seasonalDecorations,
+                      })
+                    }
+                    accentPrimary={activeAccent.primary}
+                    accentBorder={activeAccent.border}
+                    ariaLabel="Toggle 3D Seasonal Scenery and Particles"
+                  />
                 </div>
               </div>
 

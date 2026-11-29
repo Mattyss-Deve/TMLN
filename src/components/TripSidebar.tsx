@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   AccentThemeId,
+  SeasonOverride,
   TimelineSummaryIndex,
   TimelineViewMode,
   TripPreviewData,
@@ -38,6 +39,7 @@ import {
 import { MODE_COLORS, MODE_LABELS } from '../utils/geo';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { triggerCrownTick } from '../utils/haptics';
+import { computeSeasonState } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
 import {
   getDayMetaKey,
@@ -51,6 +53,7 @@ import {
   SUBTYPE_LABELS,
   SubtypeIcon,
 } from './ModeIcon';
+import { SeasonBadge } from './SeasonBadge';
 
 const SLOT_HEIGHT = 56;
 const WHEEL_WINDOW_RADIUS = 55;
@@ -78,6 +81,7 @@ interface TripSidebarProps {
   onCancelParse: () => void;
   units: UnitSystem;
   accentTheme: AccentThemeId;
+  seasonOverride: SeasonOverride;
   showHeatmap: boolean;
   onOpenStatsModal: () => void;
   userDaysMeta: UserDaysMetadata;
@@ -398,6 +402,7 @@ export function TripSidebar({
   onCancelParse,
   units,
   accentTheme,
+  seasonOverride,
   showHeatmap,
   onOpenStatsModal,
   userDaysMeta,
@@ -724,6 +729,14 @@ export function TripSidebar({
   const inspectedIsPlaying = inspectedItem?.id === selectedTripId;
   const isConfirmingDelete =
     inspectedMetaKey !== null && pendingDeleteKey === inspectedMetaKey;
+  const inspectedLat =
+    activePreview?.tripId === inspectedItem?.id
+      ? activePreview.startCoord?.[1] ??
+        (activePreview.bounds[0][1] + activePreview.bounds[1][1]) / 2
+      : 50;
+  const inspectedSeason = inspectedItem
+    ? computeSeasonState(inspectedItem.startTimeMs, inspectedLat, seasonOverride)
+    : null;
 
   return (
     <aside
@@ -1220,18 +1233,23 @@ export function TripSidebar({
                   geocodeCache={geocodeCache}
                 />
 
-                {/* 2. Editable Title, Favorite Star & 2-Tap Delete Controls */}
+                {/* 2. Editable Title, Season Badge, Favorite Star & 2-Tap Delete Controls */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-1.5">
-                    <span
-                      className="text-[10px] font-mono uppercase tracking-wider truncate"
-                      style={{ color: accent.text }}
-                    >
-                      {inspectedItem.dateLabel}
-                      {viewMode === 'JOURNEY'
-                        ? ` · ${formatShortTime(inspectedItem.startTimeMs)}`
-                        : ''}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="text-[10px] font-mono uppercase tracking-wider truncate"
+                        style={{ color: accent.text }}
+                      >
+                        {inspectedItem.dateLabel}
+                        {viewMode === 'JOURNEY'
+                          ? ` · ${formatShortTime(inspectedItem.startTimeMs)}`
+                          : ''}
+                      </span>
+                      {inspectedSeason && (
+                        <SeasonBadge season={inspectedSeason.season} />
+                      )}
+                    </div>
 
                     <div className="flex items-center gap-1 shrink-0">
                       {/* Favorite Star Toggle */}
