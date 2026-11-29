@@ -357,18 +357,37 @@ const SOLAR_STOPS: PaletteStop[] = [
 ];
 
 /**
+ * Engine-level map style entitlement resolver:
+ * Satellite Hybrid and Dynamic Solar Day/Night automatically fall back to static
+ * Day (`DAYLIGHT`) when `isPro === false`.
+ */
+export function resolveEffectiveMapStyle(
+  mapStyle: MapStyleId,
+  isPro: boolean
+): MapStyleId {
+  if (!isPro && (mapStyle === 'SATELLITE' || mapStyle === 'DYNAMIC')) {
+    return 'DAYLIGHT';
+  }
+  return mapStyle;
+}
+
+/**
  * Computes full-scene Dynamic Day/Night atmosphere:
  * - Full-world `chronomap-solar-veil` background layer beneath roads/buildings/labels
  * - Sunset/dusk/midnight sky dome (`setSky` + `setFog` star-intensity up to 0.9)
  * - Lit city streetlamp colors (`#F59E0B`/`#FBBF24` arterials, `#78350F` minor streets)
  * - Sunlit warm stone (#E5DEC9) -> dark slate (#0F172A) + architectural accents on 3D buildings
  * - Daytime directional sun shadow crossfading into bright night headlamp + ground pool
+ *
+ * When `isPro === false`, Dynamic/Satellite styles fall back to static crisp Daylight.
  */
 export function computeSolarAtmosphere(
   solar: SolarState,
-  mapStyle: MapStyleId
+  mapStyle: MapStyleId,
+  isPro = true
 ): SolarAtmosphere {
-  const elev = solar.elevationDeg;
+  const effectiveStyle = resolveEffectiveMapStyle(mapStyle, isPro);
+  const elev = !isPro && mapStyle === 'DYNAMIC' ? 45 : solar.elevationDeg;
   let s0 = SOLAR_STOPS[0];
   let s1 = SOLAR_STOPS[SOLAR_STOPS.length - 1];
   let localT = 0;
@@ -399,7 +418,7 @@ export function computeSolarAtmosphere(
   // Smooth transition for full-world veil (0 above 12°, 0.34 at -1°, 0.78 around -10°, 0.86 at midnight)
   const veilColor = lerpColor(s0.veilColor, s1.veilColor, localT);
   const veilOpacity =
-    mapStyle === 'DYNAMIC'
+    effectiveStyle === 'DYNAMIC'
       ? Number(lerpNum(s0.veilOpacity, s1.veilOpacity, localT).toFixed(3))
       : 0;
 

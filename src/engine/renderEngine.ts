@@ -907,6 +907,7 @@ export interface DeterministicRenderRequest {
   units: UnitSystem;
   accentTheme: AccentThemeId;
   solarSync: boolean;
+  isPro?: boolean;
   photoStacks?: PhotoBurstStack[];
   signal: AbortSignal;
   onDiagnostics: (diag: RenderDiagnostics) => void;
@@ -928,10 +929,17 @@ export async function runDeterministicRender({
   units,
   accentTheme,
   solarSync,
+  isPro = true,
   photoStacks,
   signal,
   onDiagnostics,
 }: DeterministicRenderRequest): Promise<RenderExportResult | null> {
+  if (!isPro) {
+    throw new Error(
+      'Render Studio video export requires ChronoMap Pro or an active 7-day trial.'
+    );
+  }
+
   const codec = selectHardwareMimeType();
   if (!codec) {
     throw new Error(

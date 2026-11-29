@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   Check,
+  Crown,
+  Loader2,
   Monitor,
   RotateCcw,
   Sliders,
@@ -15,6 +17,13 @@ import type {
   SeasonOverride,
   UnitSystem,
 } from '../types/timeline';
+import {
+  isProAccentTheme,
+  isProGraphicsPreset,
+  sanitizeSettingsForEntitlement,
+  type EntitlementState,
+  type ProFeatureId,
+} from '../utils/entitlements';
 import { SEASON_PALETTES } from '../utils/seasons';
 import {
   ACCENT_THEMES,
@@ -35,6 +44,18 @@ interface SettingsModalProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   deletedDayCount: number;
   onRestoreDeletedDays: () => void;
+  entitlement: EntitlementState;
+  isBillingBusy: boolean;
+  onOpenPaywall: (feature?: ProFeatureId | null) => void;
+  onRestorePurchases: () => void;
+}
+
+function ProBadge({ label = 'PRO' }: { label?: string }) {
+  return (
+    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gradient-to-r from-amber-400/20 to-cyan-400/20 border border-amber-400/45 text-[9px] font-mono font-bold text-amber-200 uppercase leading-none shrink-0">
+      {label}
+    </span>
+  );
 }
 
 const ACCENT_LIST: AccentThemeId[] = ['CYAN', 'CRIMSON', 'EMERALD', 'AMBER'];
@@ -95,22 +116,30 @@ export function SettingsModal({
   onUpdateSettings,
   deletedDayCount,
   onRestoreDeletedDays,
+  entitlement,
+  isBillingBusy,
+  onOpenPaywall,
+  onRestorePurchases,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('GENERAL');
 
   if (!isOpen) return null;
 
-  const activeAccent = ACCENT_THEMES[settings.accentTheme];
-  const gfx = settings.graphics;
+  const isPro = entitlement.isPro;
+  const displaySettings = sanitizeSettingsForEntitlement(settings, isPro);
+  const activeAccent = ACCENT_THEMES[displaySettings.accentTheme];
+  const gfx = displaySettings.graphics;
 
   const updateGraphics = (patch: Partial<Omit<GraphicsSettings, 'preset'>>) => {
     const merged: Omit<GraphicsSettings, 'preset'> = {
-      scenery3D: patch.scenery3D ?? gfx.scenery3D,
-      buildingShadows: patch.buildingShadows ?? gfx.buildingShadows,
-      cartographic2D: patch.cartographic2D ?? gfx.cartographic2D,
-      tiltShiftVignette: patch.tiltShiftVignette ?? gfx.tiltShiftVignette,
-      routeGlowIntensity: patch.routeGlowIntensity ?? gfx.routeGlowIntensity,
-      pixelRatioCap: patch.pixelRatioCap ?? gfx.pixelRatioCap,
+      scenery3D: patch.scenery3D ?? settings.graphics.scenery3D,
+      buildingShadows: patch.buildingShadows ?? settings.graphics.buildingShadows,
+      cartographic2D: patch.cartographic2D ?? settings.graphics.cartographic2D,
+      tiltShiftVignette:
+        patch.tiltShiftVignette ?? settings.graphics.tiltShiftVignette,
+      routeGlowIntensity:
+        patch.routeGlowIntensity ?? settings.graphics.routeGlowIntensity,
+      pixelRatioCap: patch.pixelRatioCap ?? settings.graphics.pixelRatioCap,
     };
     const nextGraphics: GraphicsSettings = {
       ...merged,
@@ -123,6 +152,10 @@ export function SettingsModal({
   };
 
   const applyPreset = (presetId: NamedGraphicsPresetId) => {
+    if (!isPro && isProGraphicsPreset(presetId)) {
+      onOpenPaywall('ultra_graphics');
+      return;
+    }
     const nextGraphics = buildGraphicsPreset(presetId);
     onUpdateSettings({
       graphics: nextGraphics,
@@ -201,6 +234,96 @@ export function SettingsModal({
         <div className="p-4 space-y-4 max-h-[68vh] overflow-y-auto obsidian-scroll">
           {activeTab === 'GENERAL' ? (
             <>
+              {/* ChronoMap Pro Membership / 7-Day Trial Status Section */}
+              <div
+                className="p-3 rounded-xl border space-y-2"
+                style={{
+                  backgroundColor:
+                    entitlement.status === 'subscribed'
+                      ? 'rgba(16, 185, 129, 0.08)'
+                      : entitlement.status === 'trial'
+                        ? 'rgba(245, 158, 11, 0.08)'
+                        : 'rgba(255, 255, 255, 0.03)',
+                  borderColor:
+                    entitlement.status === 'subscribed'
+                      ? 'rgba(52, 211, 153, 0.32)'
+                      : entitlement.status === 'trial'
+                        ? 'rgba(251, 191, 36, 0.34)'
+                        : 'rgba(255, 255, 255, 0.1)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Crown
+                      className={`w-4 h-4 shrink-0 ${
+                        entitlement.status === 'subscribed'
+                          ? 'text-emerald-300'
+                          : 'text-amber-300'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-semibold text-white">
+                          ChronoMap Pro
+                        </span>
+                        {entitlement.status === 'trial' && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-medium text-amber-200 tabular-nums">
+                            Pro Trial: {entitlement.trialDaysRemaining}{' '}
+                            {entitlement.trialDaysRemaining === 1 ? 'day' : 'days'} left
+                          </span>
+                        )}
+                        {entitlement.status === 'subscribed' && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-mono font-medium text-emerald-200">
+                            Active
+                          </span>
+                        )}
+                        {!isPro && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.12] text-[10px] font-mono text-slate-300">
+                            Free Tier
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10.5px] text-slate-400 leading-snug mt-0.5">
+                        {entitlement.status === 'subscribed'
+                          ? 'Satellite, Dynamic Solar, 4-Season 3D, Render Studio & Stats unlocked.'
+                          : entitlement.status === 'trial'
+                            ? 'All Pro engines unlocked. Subscribe anytime to keep uninterrupted access.'
+                            : 'Unlock Satellite, Dynamic Solar, 4-Season 3D, Cinema, Drone & Render Studio.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPaywall(null)}
+                    className="flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold active:scale-[0.98] transition-all"
+                    style={{
+                      backgroundColor: activeAccent.buttonBg,
+                      color: activeAccent.buttonText,
+                    }}
+                  >
+                    {entitlement.status === 'subscribed'
+                      ? 'Manage Pro'
+                      : 'Upgrade to Pro'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBillingBusy}
+                    onClick={onRestorePurchases}
+                    className="inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-xs font-medium text-slate-200 active:scale-[0.98] transition-all disabled:opacity-50"
+                  >
+                    {isBillingBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    )}
+                    <span>Restore</span>
+                  </button>
+                </div>
+              </div>
+
               {/* Accent Theme */}
               <div className="space-y-2">
                 <div className="text-xs font-medium text-slate-300">
@@ -209,12 +332,19 @@ export function SettingsModal({
                 <div className="grid grid-cols-2 gap-2">
                   {ACCENT_LIST.map((themeId) => {
                     const theme = ACCENT_THEMES[themeId];
-                    const isSelected = settings.accentTheme === themeId;
+                    const locked = !isPro && isProAccentTheme(themeId);
+                    const isSelected = displaySettings.accentTheme === themeId;
                     return (
                       <button
                         key={themeId}
                         type="button"
-                        onClick={() => onUpdateSettings({ accentTheme: themeId })}
+                        onClick={() => {
+                          if (locked) {
+                            onOpenPaywall('premium_theme');
+                            return;
+                          }
+                          onUpdateSettings({ accentTheme: themeId });
+                        }}
                         className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-left active:scale-[0.98] transition-all"
                         style={{
                           backgroundColor: isSelected
@@ -234,11 +364,15 @@ export function SettingsModal({
                             {theme.name}
                           </span>
                         </div>
-                        {isSelected && (
-                          <Check
-                            className="w-3.5 h-3.5 shrink-0"
-                            style={{ color: theme.primary }}
-                          />
+                        {locked ? (
+                          <ProBadge />
+                        ) : (
+                          isSelected && (
+                            <Check
+                              className="w-3.5 h-3.5 shrink-0"
+                              style={{ color: theme.primary }}
+                            />
+                          )
                         )}
                       </button>
                     );
@@ -340,18 +474,25 @@ export function SettingsModal({
 
                   <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
                     <div>
-                      <div className="text-xs font-medium text-slate-200">
-                        Solar Sync
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-medium text-slate-200">
+                          Solar Sync
+                        </span>
+                        {!isPro && <ProBadge />}
                       </div>
                       <div className="text-[11px] text-slate-400">
                         Live Sun/Moon horizon arc &amp; solar lighting in Dynamic mode
                       </div>
                     </div>
                     <InstrumentToggle
-                      checked={settings.solarSync}
-                      onChange={() =>
-                        onUpdateSettings({ solarSync: !settings.solarSync })
-                      }
+                      checked={displaySettings.solarSync}
+                      onChange={() => {
+                        if (!isPro) {
+                          onOpenPaywall('dynamic_solar');
+                          return;
+                        }
+                        onUpdateSettings({ solarSync: !settings.solarSync });
+                      }}
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
                       ariaLabel="Toggle Solar Sync"
@@ -419,7 +560,8 @@ export function SettingsModal({
                 <div className="grid grid-cols-3 gap-1.5">
                   {PRESET_LIST.map((presetId) => {
                     const meta = GRAPHICS_PRESETS[presetId];
-                    const active = gfx.preset === presetId;
+                    const locked = !isPro && isProGraphicsPreset(presetId);
+                    const active = !locked && gfx.preset === presetId;
                     return (
                       <button
                         key={presetId}
@@ -442,11 +584,15 @@ export function SettingsModal({
                           >
                             {meta.label}
                           </span>
-                          {active && (
-                            <Check
-                              className="w-3 h-3 shrink-0"
-                              style={{ color: activeAccent.primary }}
-                            />
+                          {locked ? (
+                            <ProBadge />
+                          ) : (
+                            active && (
+                              <Check
+                                className="w-3 h-3 shrink-0"
+                                style={{ color: activeAccent.primary }}
+                              />
+                            )
                           )}
                         </div>
                         <span className="text-[10px] text-slate-400 leading-tight">
@@ -460,20 +606,25 @@ export function SettingsModal({
 
               {/* 4-Season Engine Controls */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-300">
-                    Season Atmosphere
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-300">
+                      Season Atmosphere
+                    </span>
+                    {!isPro && <ProBadge />}
+                  </div>
                   <span className="text-[10px] font-mono text-slate-500">
-                    {settings.seasonOverride === 'auto'
-                      ? 'Hemisphere Auto'
-                      : `Locked · ${SEASON_PALETTES[settings.seasonOverride].label}`}
+                    {!isPro
+                      ? 'Pro Engine'
+                      : settings.seasonOverride === 'auto'
+                        ? 'Hemisphere Auto'
+                        : `Locked · ${SEASON_PALETTES[settings.seasonOverride].label}`}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
                   {SEASON_OPTIONS.map((opt) => {
-                    const active = settings.seasonOverride === opt.id;
+                    const active = isPro && settings.seasonOverride === opt.id;
                     const seasonColor =
                       opt.id === 'auto'
                         ? activeAccent.primary
@@ -482,9 +633,13 @@ export function SettingsModal({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() =>
-                          onUpdateSettings({ seasonOverride: opt.id })
-                        }
+                        onClick={() => {
+                          if (!isPro) {
+                            onOpenPaywall('seasons_engine');
+                            return;
+                          }
+                          onUpdateSettings({ seasonOverride: opt.id });
+                        }}
                         className="py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border active:scale-[0.97] transition-all"
                         style={{
                           backgroundColor: active
@@ -509,20 +664,27 @@ export function SettingsModal({
 
                 <div className="p-3 rounded-xl instrument-inset flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-xs font-medium text-slate-200">
-                      3D Seasonal Scenery &amp; Particles
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-200">
+                        3D Seasonal Scenery &amp; Particles
+                      </span>
+                      {!isPro && <ProBadge />}
                     </div>
                     <div className="text-[11px] text-slate-400">
                       Winter snow roofs, seasonal foliage, 3D props &amp; 60fps weather
                     </div>
                   </div>
                   <InstrumentToggle
-                    checked={settings.seasonalDecorations}
-                    onChange={() =>
+                    checked={displaySettings.seasonalDecorations}
+                    onChange={() => {
+                      if (!isPro) {
+                        onOpenPaywall('seasons_engine');
+                        return;
+                      }
                       onUpdateSettings({
                         seasonalDecorations: !settings.seasonalDecorations,
-                      })
-                    }
+                      });
+                    }}
                     accentPrimary={activeAccent.primary}
                     accentBorder={activeAccent.border}
                     ariaLabel="Toggle 3D Seasonal Scenery and Particles"
@@ -565,8 +727,11 @@ export function SettingsModal({
                   {/* Building Ground Shadows */}
                   <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
                     <div>
-                      <div className="text-xs font-medium text-slate-200">
-                        Building Ground Shadows
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-medium text-slate-200">
+                          Building Ground Shadows
+                        </span>
+                        {!isPro && <ProBadge />}
                       </div>
                       <div className="text-[11px] text-slate-400">
                         Ambient occlusion contact shadows beneath structures
@@ -574,11 +739,15 @@ export function SettingsModal({
                     </div>
                     <InstrumentToggle
                       checked={gfx.buildingShadows}
-                      onChange={() =>
+                      onChange={() => {
+                        if (!isPro) {
+                          onOpenPaywall('ultra_graphics');
+                          return;
+                        }
                         updateGraphics({
-                          buildingShadows: !gfx.buildingShadows,
-                        })
-                      }
+                          buildingShadows: !settings.graphics.buildingShadows,
+                        });
+                      }}
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
                       ariaLabel="Toggle Building Ground Shadows"
@@ -598,7 +767,9 @@ export function SettingsModal({
                     <InstrumentToggle
                       checked={gfx.cartographic2D}
                       onChange={() =>
-                        updateGraphics({ cartographic2D: !gfx.cartographic2D })
+                        updateGraphics({
+                          cartographic2D: !settings.graphics.cartographic2D,
+                        })
                       }
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
@@ -609,8 +780,11 @@ export function SettingsModal({
                   {/* Tilt-Shift Diorama Vignette */}
                   <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
                     <div>
-                      <div className="text-xs font-medium text-slate-200">
-                        Tilt-Shift Diorama Vignette
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-medium text-slate-200">
+                          Tilt-Shift Diorama Vignette
+                        </span>
+                        {!isPro && <ProBadge />}
                       </div>
                       <div className="text-[11px] text-slate-400">
                         Soft top &amp; bottom optical lens falloff
@@ -618,11 +792,15 @@ export function SettingsModal({
                     </div>
                     <InstrumentToggle
                       checked={gfx.tiltShiftVignette}
-                      onChange={() =>
+                      onChange={() => {
+                        if (!isPro) {
+                          onOpenPaywall('ultra_graphics');
+                          return;
+                        }
                         updateGraphics({
-                          tiltShiftVignette: !gfx.tiltShiftVignette,
-                        })
-                      }
+                          tiltShiftVignette: !settings.graphics.tiltShiftVignette,
+                        });
+                      }}
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
                       ariaLabel="Toggle Tilt-Shift Diorama Vignette"
@@ -633,10 +811,13 @@ export function SettingsModal({
 
               {/* Route Bloom & Glow Intensity Slider (0% - 150%) */}
               <div className="p-3 rounded-xl instrument-inset space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">
-                    Route Bloom &amp; Glow Intensity
-                  </span>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-medium text-slate-200">
+                      Route Bloom &amp; Glow Intensity
+                    </span>
+                    {!isPro && <ProBadge label="PRO >100%" />}
+                  </div>
                   <span
                     className="font-mono font-semibold tabular-nums"
                     style={{ color: activeAccent.text }}
@@ -650,11 +831,17 @@ export function SettingsModal({
                   max={150}
                   step={5}
                   value={gfx.routeGlowIntensity}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    if (!isPro && nextVal > 100) {
+                      updateGraphics({ routeGlowIntensity: 100 });
+                      onOpenPaywall('ultra_graphics');
+                      return;
+                    }
                     updateGraphics({
-                      routeGlowIntensity: Number(e.target.value),
-                    })
-                  }
+                      routeGlowIntensity: nextVal,
+                    });
+                  }}
                   className="w-full cursor-pointer"
                   style={{ accentColor: activeAccent.primary }}
                 />
@@ -682,14 +869,19 @@ export function SettingsModal({
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl instrument-inset">
                   {DPR_OPTIONS.map((opt) => {
-                    const active = gfx.pixelRatioCap === opt.value;
+                    const locked = !isPro && opt.value === 2;
+                    const active = !locked && gfx.pixelRatioCap === opt.value;
                     return (
                       <button
                         key={opt.value}
                         type="button"
-                        onClick={() =>
-                          updateGraphics({ pixelRatioCap: opt.value })
-                        }
+                        onClick={() => {
+                          if (locked) {
+                            onOpenPaywall('ultra_graphics');
+                            return;
+                          }
+                          updateGraphics({ pixelRatioCap: opt.value });
+                        }}
                         className="py-2 px-2 rounded-lg text-center border active:scale-[0.97] transition-all"
                         style={{
                           backgroundColor: active
@@ -701,8 +893,9 @@ export function SettingsModal({
                           color: active ? activeAccent.text : '#94a3b8',
                         }}
                       >
-                        <div className="text-xs font-mono font-semibold tabular-nums">
-                          {opt.label}
+                        <div className="flex items-center justify-center gap-1 text-xs font-mono font-semibold tabular-nums">
+                          <span>{opt.label}</span>
+                          {locked && <ProBadge />}
                         </div>
                         <div className="text-[10px] opacity-75">{opt.hint}</div>
                       </button>

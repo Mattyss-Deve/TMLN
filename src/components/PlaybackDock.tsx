@@ -44,6 +44,7 @@ interface PlaybackDockProps {
   sidebarOpen: boolean;
   units: UnitSystem;
   accentTheme: AccentThemeId;
+  isPro?: boolean;
   onTogglePlay: () => void;
   onSeekProgress: (progress: number) => void;
   onStepSegment: (delta: -1 | 1) => void;
@@ -139,6 +140,7 @@ export function PlaybackDock({
   sidebarOpen,
   units,
   accentTheme,
+  isPro = true,
   onTogglePlay,
   onSeekProgress,
   onStepSegment,
@@ -505,6 +507,11 @@ export function PlaybackDock({
           >
             <Film className="w-3.5 h-3.5 shrink-0" style={{ color: accent.primary }} />
             <span>Render</span>
+            {!isPro && (
+              <span className="px-1 py-0.5 rounded bg-gradient-to-r from-amber-400/25 to-cyan-400/25 border border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 uppercase leading-none">
+                PRO
+              </span>
+            )}
           </button>
 
           {/* Expand / Collapse Drawer Chevron when auto-breathing compact */}
@@ -646,7 +653,7 @@ export function PlaybackDock({
                         <span>Render Studio</span>
                       </span>
                       <span className="text-[10px] font-mono text-slate-400">
-                        MP4 / WebM
+                        {isPro ? 'MP4 / WebM' : 'PRO'}
                       </span>
                     </button>
                   </div>

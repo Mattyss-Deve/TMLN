@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   ArrowRight,
+  Crown,
   Database,
   Loader2,
   MapPin,
@@ -14,12 +15,14 @@ import type {
   CachedTimelineSummary,
   UnitSystem,
 } from '../types/timeline';
+import type { EntitlementState, ProFeatureId } from '../utils/entitlements';
 import { formatDistance } from '../utils/format';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
 
 interface LaunchScreenProps {
   accentTheme: AccentThemeId;
   units: UnitSystem;
+  entitlement?: EntitlementState;
   hasSavedTimeline: boolean;
   savedSummary: CachedTimelineSummary | null;
   savedFileSizeBytes: number | null;
@@ -33,6 +36,7 @@ interface LaunchScreenProps {
   onLaunchPragueDemo: () => void;
   onCancelParse: () => void;
   onReturnToMap?: () => void;
+  onOpenPaywall?: (feature?: ProFeatureId | null) => void;
 }
 
 function formatDateRangeShort(
@@ -156,6 +160,7 @@ function ChronoMapEmblem() {
 export function LaunchScreen({
   accentTheme,
   units,
+  entitlement,
   hasSavedTimeline,
   savedSummary,
   savedFileSizeBytes,
@@ -169,6 +174,7 @@ export function LaunchScreen({
   onLaunchPragueDemo,
   onCancelParse,
   onReturnToMap,
+  onOpenPaywall,
 }: LaunchScreenProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -371,6 +377,40 @@ export function LaunchScreen({
                   {APP_VERSION}
                 </span>
               </div>
+
+              {/* Subtle Trial / Pro Status Pill */}
+              {entitlement && (
+                <div className="flex justify-center pt-0.5">
+                  {entitlement.status === 'trial' ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPaywall?.(null)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/12 border border-amber-400/35 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 active:scale-[0.98] transition-all tabular-nums"
+                    >
+                      <Crown className="w-3 h-3 text-amber-300 shrink-0" />
+                      <span>
+                        Pro Trial: {entitlement.trialDaysRemaining}{' '}
+                        {entitlement.trialDaysRemaining === 1 ? 'day' : 'days'} left
+                      </span>
+                    </button>
+                  ) : entitlement.status === 'subscribed' ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 border border-emerald-400/30 text-[11px] font-medium text-emerald-200">
+                      <Crown className="w-3 h-3 text-emerald-300 shrink-0" />
+                      <span>ChronoMap Pro</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPaywall?.(null)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.12] text-[11px] font-medium text-slate-300 hover:text-white hover:border-amber-400/40 active:scale-[0.98] transition-all"
+                    >
+                      <Crown className="w-3 h-3 text-amber-300 shrink-0" />
+                      <span>Free Tier · Upgrade to Pro</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <p className="text-xs sm:text-[13px] text-slate-400 max-w-sm mx-auto leading-relaxed">
                 Hardware-grade spatial timeline replay. Explore years of Google Location
                 History in 60fps 3D &amp; Swiss 2D cartography.

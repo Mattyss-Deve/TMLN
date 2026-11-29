@@ -91,6 +91,7 @@ interface TripSidebarProps {
   units: UnitSystem;
   accentTheme: AccentThemeId;
   seasonOverride: SeasonOverride;
+  isPro?: boolean;
   showHeatmap: boolean;
   onOpenStatsModal: () => void;
   userDaysMeta: UserDaysMetadata;
@@ -443,6 +444,7 @@ export function TripSidebar({
   units,
   accentTheme,
   seasonOverride,
+  isPro = true,
   showHeatmap,
   onOpenStatsModal,
   userDaysMeta,
@@ -908,14 +910,23 @@ export function TripSidebar({
               <button
                 type="button"
                 onClick={onOpenStatsModal}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
-                title="Lifetime Stats & Heatmap"
+                className="relative p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+                title={
+                  isPro
+                    ? 'Lifetime Stats & Heatmap'
+                    : 'Lifetime Stats & Heatmap (Pro)'
+                }
                 aria-label="Lifetime Stats & Heatmap"
               >
-                {showHeatmap ? (
+                {showHeatmap && isPro ? (
                   <Flame className="w-3.5 h-3.5 text-rose-400" />
                 ) : (
                   <BarChart3 className="w-3.5 h-3.5" />
+                )}
+                {!isPro && (
+                  <span className="absolute -top-0.5 -right-0.5 px-1 rounded bg-amber-400/25 border border-amber-400/50 text-[7px] font-mono font-bold text-amber-200 leading-tight">
+                    PRO
+                  </span>
                 )}
               </button>
             </>
@@ -1451,7 +1462,7 @@ export function TripSidebar({
                           ? ` · ${formatShortTime(inspectedItem.startTimeMs)}`
                           : ''}
                       </span>
-                      {inspectedSeason && (
+                      {isPro && inspectedSeason && (
                         <SeasonBadge season={inspectedSeason.season} />
                       )}
                     </div>

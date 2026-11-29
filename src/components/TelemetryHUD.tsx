@@ -27,6 +27,7 @@ interface TelemetryHUDProps {
   accentTheme: AccentThemeId;
   solarSync: boolean;
   seasonOverride: SeasonOverride;
+  isPro?: boolean;
   nicknames: Record<string, string>;
   geocodeCache: Record<string, string>;
   onSaveNickname: (lat: number, lng: number, nickname: string) => void;
@@ -139,6 +140,7 @@ export function TelemetryHUD({
   units,
   solarSync,
   seasonOverride,
+  isPro = true,
   nicknames,
   geocodeCache,
   onSaveNickname,
@@ -165,14 +167,13 @@ export function TelemetryHUD({
     : '';
   const isEditingVisit = Boolean(activeVisitKey && editingKey === activeVisitKey);
 
-  const solar = solarSync
-    ? computeSolarState(frame.lat, frame.lng, frame.currentTimeMs)
+  const solar =
+    isPro && solarSync
+      ? computeSolarState(frame.lat, frame.lng, frame.currentTimeMs)
+      : null;
+  const seasonState = isPro
+    ? computeSeasonState(frame.currentTimeMs, frame.lat, seasonOverride)
     : null;
-  const seasonState = computeSeasonState(
-    frame.currentTimeMs,
-    frame.lat,
-    seasonOverride
-  );
 
   return (
     <div className="flex flex-col items-end gap-1.5 pointer-events-none select-none max-w-full">
@@ -180,7 +181,7 @@ export function TelemetryHUD({
       <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 sm:px-3 py-1.5 flex items-center gap-2 sm:gap-2.5">
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {solar && <SolarHorizonArc solar={solar} />}
-          <SeasonBadge season={seasonState.season} compact />
+          {seasonState && <SeasonBadge season={seasonState.season} compact />}
           <RollingText
             value={formatClock(frame.currentTimeMs)}
             className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight"

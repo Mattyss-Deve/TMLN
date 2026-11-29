@@ -1,14 +1,40 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+def computeDebugKeystoreSha256 = {
+    try {
+        def ksFile = file('chronomap-debug.keystore')
+        if (!ksFile.exists()) return ""
+        def ks = java.security.KeyStore.getInstance(ksFile, 'chronomap'.toCharArray())
+        def cert = ks.getCertificate('chronomap')
+        if (cert == null) return ""
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(cert.encoded)
+        return digest.collect { String.format('%02X', it) }.join('')
+    } catch (Exception ignored) {
+        return ""
+    }
+}
+
+def expectedDebugCertSha256 = computeDebugKeystoreSha256()
+def expectedReleaseCertSha256 = (project.findProperty('CHRONOMAP_RELEASE_CERT_SHA256') ?: "").toString().replaceAll('[^0-9A-Fa-f]', '').toUpperCase()
 
 android {
     namespace "com.chronomap.app"
     compileSdk rootProject.ext.compileSdkVersion
+    buildFeatures {
+        buildConfig true
+    }
+    kotlinOptions {
+        jvmTarget = '21'
+    }
     defaultConfig {
         applicationId "com.chronomap.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 11
         versionName "2.1.0"
+        buildConfigField "String", "EXPECTED_DEBUG_CERT_SHA256", "\"${expectedDebugCertSha256}\""
+        buildConfigField "String", "EXPECTED_RELEASE_CERT_SHA256", "\"${expectedReleaseCertSha256}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -47,6 +73,8 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    implementation "com.android.billingclient:billing-ktx:8.3.0"
+    implementation "androidx.security:security-crypto:1.1.0-alpha06"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

@@ -10,6 +10,7 @@ export interface PostcardOptions {
   trip: Trip;
   units: UnitSystem;
   accentTheme: AccentThemeId;
+  isPro?: boolean;
 }
 
 const CARD_W = 1080;
@@ -92,6 +93,7 @@ export function renderRoutePostcardCanvas({
   trip,
   units,
   accentTheme,
+  isPro = false,
 }: PostcardOptions): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = CARD_W;
@@ -180,6 +182,33 @@ export function renderRoutePostcardCanvas({
   ctx.fillStyle = '#CBD5E1';
   ctx.textBaseline = 'middle';
   ctx.fillText(coordText, MAP_FRAME_X + 40, MAP_FRAME_Y + 46);
+
+  // Free tier: render clean "ChronoMap" corner badge inside map frame (Pro exports are 100% watermark-free)
+  if (!isPro) {
+    const wmLabel = 'ChronoMap';
+    ctx.font = '600 20px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const wmTextW = ctx.measureText(wmLabel).width;
+    const wmBadgeW = wmTextW + 50;
+    const wmBadgeH = 42;
+    const wmX = MAP_FRAME_X + MAP_FRAME_W - wmBadgeW - 24;
+    const wmY = MAP_FRAME_Y + MAP_FRAME_H - wmBadgeH - 24;
+
+    drawRoundedRectPath(ctx, wmX, wmY, wmBadgeW, wmBadgeH, 10);
+    ctx.fillStyle = 'rgba(10, 13, 20, 0.82)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = accent.primary;
+    ctx.beginPath();
+    ctx.arc(wmX + 18, wmY + wmBadgeH / 2, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(wmLabel, wmX + 32, wmY + wmBadgeH / 2 + 1);
+  }
 
   ctx.restore();
 
@@ -284,17 +313,19 @@ export function renderRoutePostcardCanvas({
   ctx.fillStyle = '#64748B';
   ctx.fillText('100% Private · Rendered On-Device', metaX, footerY + 34);
 
-  const brandLabel = `ChronoMap ${APP_VERSION}`;
-  ctx.font = '600 21px ui-monospace, SFMono-Regular, Menlo, monospace';
-  const brandW = ctx.measureText(brandLabel).width;
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillText(brandLabel, metaRight - brandW, footerY + 34);
+  if (!isPro) {
+    const brandLabel = `ChronoMap ${APP_VERSION}`;
+    ctx.font = '600 21px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const brandW = ctx.measureText(brandLabel).width;
+    ctx.fillStyle = '#CBD5E1';
+    ctx.fillText(brandLabel, metaRight - brandW, footerY + 34);
 
-  // Small accent diamond left of brand label
-  ctx.fillStyle = accent.primary;
-  ctx.beginPath();
-  ctx.arc(metaRight - brandW - 18, footerY + 34, 4.5, 0, Math.PI * 2);
-  ctx.fill();
+    // Small accent diamond left of brand label
+    ctx.fillStyle = accent.primary;
+    ctx.beginPath();
+    ctx.arc(metaRight - brandW - 18, footerY + 34, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   return canvas;
 }

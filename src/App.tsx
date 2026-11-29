@@ -25,6 +25,7 @@ import {
 import { CinemaOverlay } from './components/CinemaOverlay';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
+import { PaywallModal } from './components/PaywallModal';
 import { PhotoImportModal } from './components/PhotoImportModal';
 import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
 import { PlaybackDock } from './components/PlaybackDock';
@@ -69,6 +70,14 @@ import type {
   TripSummary,
   UserDaysMetadata,
 } from './types/timeline';
+import {
+  isProCameraMode,
+  isProMapStyle,
+  sanitizeSettingsForEntitlement,
+  useEntitlements,
+  type ProFeatureId,
+  type ProPlanId,
+} from './utils/entitlements';
 import { formatDistance, formatSchemaName } from './utils/format';
 import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
 import { setHapticsEnabled, triggerSuccessPulse } from './utils/haptics';
@@ -192,6 +201,19 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
 
+  // Free vs Pro Entitlements & Paywall state (v2.1.0)
+  const {
+    entitlement,
+    isPro,
+    isBusy: isBillingBusy,
+    billingError,
+    purchasePlan,
+    restorePurchases,
+    clearError: clearBillingError,
+  } = useEntitlements();
+  const [paywallOpen, setPaywallOpen] = useState(false);
+  const [paywallFeature, setPaywallFeature] = useState<ProFeatureId | null>(null);
+
   // On-Device Photo Co-Import, Triage & 3D Memory Focus state (v2.1.0)
   const [allPhotoPins, setAllPhotoPins] = useState<PhotoPin[]>([]);
   const [dayCoverPhotoIds, setDayCoverPhotoIds] = useState<Record<string, string>>(
@@ -225,7 +247,14 @@ export default function App() {
   const geocoderRef = useRef<ReverseGeocoderQueue | null>(null);
   const hasCheckedStartupRef = useRef(false);
 
-  const accent = ACCENT_THEMES[settings.accentTheme];
+  const effectiveSettings = useMemo(
+    () => sanitizeSettingsForEntitlement(settings, isPro),
+    [settings, isPro]
+  );
+  const effectiveCameraMode: CameraMode =
+    !isPro && cameraMode === 'DRONE' ? 'CHASE' : cameraMode;
+
+  const accent = ACCENT_THEMES[effectiveSettings.accentTheme];
   const nicknames = userDaysMeta.placeNicknames;
 
   // Sync runtime haptics switch with settings
@@ -396,6 +425,65 @@ export default function App() {
     triggerSuccessPulse();
     pushToast('success', 'Restored deleted days', 'All hidden days are visible again.');
   }, [pushToast]);
+
+  const handleOpenPaywall = useCallback(
+    (feature: ProFeatureId | null = null) => {
+      clearBillingError();
+      controller.pause();
+      setPaywallFeature(feature);
+      setPaywallOpen(true);
+    },
+    [clearBillingError, controller]
+  );
+
+  const handlePurchasePlan = useCallback(
+    async (planId: ProPlanId) => {
+      const res = await purchasePlan(planId);
+      if (res.ok) {
+        triggerSuccessPulse();
+        setPaywallOpen(false);
+        setPaywallFeature(null);
+        pushToast(
+          'success',
+          'Welcome to ChronoMap Pro',
+          'All cinema, 4-Season 3D, satellite, and Render Studio engines are unlocked.'
+        );
+      } else if (res.error) {
+        pushToast('info', 'Google Play Billing', res.error);
+      }
+    },
+    [purchasePlan, pushToast]
+  );
+
+  const handleRestorePurchases = useCallback(async () => {
+    const res = await restorePurchases();
+    if (res.restored) {
+      triggerSuccessPulse();
+      setPaywallOpen(false);
+      setPaywallFeature(null);
+      pushToast(
+        'success',
+        'ChronoMap Pro restored',
+        'Your active Google Play subscription has been verified.'
+      );
+    } else if (res.error) {
+      pushToast('info', 'Restore Purchases', res.error);
+    } else {
+      pushToast(
+        'info',
+        'No active subscription found',
+        'No previous ChronoMap Pro purchase was found on this Google Play account.'
+      );
+    }
+  }, [restorePurchases, pushToast]);
+
+  const handleOpenStatsModal = useCallback(() => {
+    if (!isPro) {
+      handleOpenPaywall('lifetime_stats');
+      return;
+    }
+    setIsStatsOpen(true);
+  }, [isPro, handleOpenPaywall]);
 
   const pendingPhotoCount = useMemo(
     () => allPhotoPins.filter((p) => p.status === 'pending').length,
@@ -600,8 +688,13 @@ export default function App() {
       renderStudioOpen ||
       showLaunchHub ||
       isPhotoModalOpen ||
-      lightboxStack !== null
+      lightboxStack !== null ||
+      paywallOpen
     ) {
+      return;
+    }
+    if (!isPro) {
+      handleOpenPaywall('cinema_mode');
       return;
     }
     setIsSettingsOpen(false);
@@ -615,7 +708,16 @@ export default function App() {
         // Ignore history restrictions
       }
     }
-  }, [activeTrip, renderStudioOpen, showLaunchHub, isPhotoModalOpen, lightboxStack]);
+  }, [
+    activeTrip,
+    renderStudioOpen,
+    showLaunchHub,
+    isPhotoModalOpen,
+    lightboxStack,
+    paywallOpen,
+    isPro,
+    handleOpenPaywall,
+  ]);
 
   const exitCinemaMode = useCallback((fromPopState = false) => {
     setCinemaMode(false);
@@ -664,13 +766,14 @@ export default function App() {
       isStatsOpen ||
       isPhotoModalOpen ||
       lightboxStack !== null ||
+      paywallOpen ||
       showLaunchHub
     ) {
       return;
     }
     if (cinemaMode) {
       exitCinemaMode(false);
-    } else if (activeTrip) {
+    } else if (activeTrip && isPro) {
       enterCinemaMode();
     }
   }, [
@@ -679,9 +782,11 @@ export default function App() {
     isStatsOpen,
     isPhotoModalOpen,
     lightboxStack,
+    paywallOpen,
     showLaunchHub,
     cinemaMode,
     activeTrip,
+    isPro,
     enterCinemaMode,
     exitCinemaMode,
   ]);
@@ -906,6 +1011,10 @@ export default function App() {
   );
 
   const handleToggleHeatmap = useCallback(async () => {
+    if (!isPro) {
+      handleOpenPaywall('lifetime_stats');
+      return;
+    }
     if (showHeatmap) {
       setShowHeatmap(false);
       return;
@@ -925,7 +1034,7 @@ export default function App() {
     } else {
       setShowHeatmap(true);
     }
-  }, [showHeatmap, heatmapGeoJson, getHeatmap, pushToast]);
+  }, [isPro, handleOpenPaywall, showHeatmap, heatmapGeoJson, getHeatmap, pushToast]);
 
   const handleExportPostcard = useCallback(async () => {
     if (!activeTrip || isExportingPostcard || isRenderActive) return;
@@ -945,8 +1054,9 @@ export default function App() {
       const outcome = await exportRoutePostcard({
         mapCanvas: map.getCanvas(),
         trip: activeTrip,
-        units: settings.units,
-        accentTheme: settings.accentTheme,
+        units: effectiveSettings.units,
+        accentTheme: effectiveSettings.accentTheme,
+        isPro,
       });
 
       if (outcome === 'shared') {
@@ -971,8 +1081,9 @@ export default function App() {
     activeTrip,
     isExportingPostcard,
     isRenderActive,
-    settings.units,
-    settings.accentTheme,
+    effectiveSettings.units,
+    effectiveSettings.accentTheme,
+    isPro,
     pushToast,
   ]);
 
@@ -995,6 +1106,10 @@ export default function App() {
 
   const handleOpenRenderStudio = useCallback(() => {
     if (!activeTrip || isRenderActive) return;
+    if (!isPro) {
+      handleOpenPaywall('render_studio');
+      return;
+    }
     controller.pause();
     setSidebarOpen(false);
     setIsSettingsOpen(false);
@@ -1010,6 +1125,8 @@ export default function App() {
   }, [
     activeTrip,
     isRenderActive,
+    isPro,
+    handleOpenPaywall,
     controller,
     settings.enable3D,
     settings.seasonOverride,
@@ -1066,11 +1183,12 @@ export default function App() {
         trip: activeTrip,
         config: renderConfig,
         renderHandle: handle,
-        currentMapStyle: settings.mapStyle,
+        currentMapStyle: effectiveSettings.mapStyle,
         initialProgress,
-        units: settings.units,
-        accentTheme: settings.accentTheme,
-        solarSync: settings.solarSync,
+        units: effectiveSettings.units,
+        accentTheme: effectiveSettings.accentTheme,
+        solarSync: effectiveSettings.solarSync,
+        isPro,
         photoStacks: activeDayConfirmedStacks,
         signal: abortController.signal,
         onDiagnostics: setRenderDiagnostics,
@@ -1105,10 +1223,11 @@ export default function App() {
     isRenderActive,
     controller,
     renderConfig,
-    settings.mapStyle,
-    settings.units,
-    settings.accentTheme,
-    settings.solarSync,
+    effectiveSettings.mapStyle,
+    effectiveSettings.units,
+    effectiveSettings.accentTheme,
+    effectiveSettings.solarSync,
+    isPro,
     activeDayConfirmedStacks,
     revokeRenderResultUrl,
     pushToast,
@@ -1151,14 +1270,21 @@ export default function App() {
     setRenderStudioStage('CONFIG');
   }, [revokeRenderResultUrl]);
 
-  const handleSelectCameraMode = useCallback((nextMode: CameraMode) => {
-    setCameraMode((prev) => {
-      if (prev === nextMode) {
-        setRecenterNonce((n) => n + 1);
+  const handleSelectCameraMode = useCallback(
+    (nextMode: CameraMode) => {
+      if (!isPro && isProCameraMode(nextMode)) {
+        handleOpenPaywall('drone_camera');
+        return;
       }
-      return nextMode;
-    });
-  }, []);
+      setCameraMode((prev) => {
+        if (prev === nextMode) {
+          setRecenterNonce((n) => n + 1);
+        }
+        return nextMode;
+      });
+    },
+    [isPro, handleOpenPaywall]
+  );
 
   const handleTogglePlay = useCallback(() => {
     controller.togglePlay();
@@ -1243,6 +1369,11 @@ export default function App() {
       }
 
       if (e.code === 'Escape') {
+        if (paywallOpen && !isBillingBusy) {
+          e.preventDefault();
+          setPaywallOpen(false);
+          return;
+        }
         if (lightboxStack) {
           e.preventDefault();
           setLightboxStack(null);
@@ -1265,7 +1396,15 @@ export default function App() {
         }
       }
 
-      if (!activeTrip || renderStudioOpen || isPhotoModalOpen || lightboxStack) return;
+      if (
+        !activeTrip ||
+        renderStudioOpen ||
+        isPhotoModalOpen ||
+        lightboxStack ||
+        paywallOpen
+      ) {
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1283,7 +1422,9 @@ export default function App() {
       } else if (e.key.toLowerCase() === 'c') {
         setCameraMode((prev) =>
           prev === 'CHASE'
-            ? 'DRONE'
+            ? isPro
+              ? 'DRONE'
+              : 'OVERVIEW'
             : prev === 'DRONE'
               ? 'OVERVIEW'
               : prev === 'OVERVIEW'
@@ -1297,6 +1438,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showLaunchHub,
+    paywallOpen,
+    isBillingBusy,
+    isPro,
     lightboxStack,
     isPhotoModalOpen,
     isImportingPhotos,
@@ -1381,29 +1525,33 @@ export default function App() {
   ];
 
   const activeCameraItem =
-    cameraItems.find((item) => item.id === cameraMode) ?? cameraItems[0];
+    cameraItems.find((item) => item.id === effectiveCameraMode) ?? cameraItems[0];
 
   const handleCycleCameraMode = useCallback(() => {
     setCameraMode((prev) =>
       prev === 'CHASE'
-        ? 'DRONE'
+        ? isPro
+          ? 'DRONE'
+          : 'OVERVIEW'
         : prev === 'DRONE'
           ? 'OVERVIEW'
           : prev === 'OVERVIEW'
             ? 'FREE'
             : 'CHASE'
     );
-  }, []);
+  }, [isPro]);
 
   const hudHidden = cinemaMode || isRenderActive || showLaunchHub;
 
   const isRenderConfigOpen = renderStudioOpen && renderStudioStage === 'CONFIG';
   const activeSeasonOverride = isRenderConfigOpen
     ? renderConfig.seasonOverride
-    : settings.seasonOverride;
-  const activeSeasonalEnabled = isRenderConfigOpen
-    ? renderConfig.seasonalDecorations
-    : settings.seasonalDecorations;
+    : effectiveSettings.seasonOverride;
+  const activeSeasonalEnabled =
+    isPro &&
+    (isRenderConfigOpen
+      ? renderConfig.seasonalDecorations
+      : effectiveSettings.seasonalDecorations);
   const liveTimestampMs =
     frame?.currentTimeMs ?? activeTrip?.startTimeMs ?? Date.now();
   const liveLat = frame?.lat ?? activeTrip?.waypoints[0]?.lat ?? 50;
@@ -1422,18 +1570,19 @@ export default function App() {
         controller={controller}
         trip={activeTrip}
         autoPlayOnReady={autoPlayOnReady}
-        cameraMode={cameraMode}
+        cameraMode={effectiveCameraMode}
         recenterNonce={recenterNonce}
         onCameraModeChange={setCameraMode}
         sidebarOpen={sidebarOpen && !hudHidden}
-        settings={settings}
-        showHeatmap={showHeatmap}
+        settings={effectiveSettings}
+        isPro={isPro}
+        showHeatmap={showHeatmap && isPro}
         heatmapGeoJson={heatmapGeoJson}
         nicknames={nicknames}
         geocodeCache={geocodeCache}
         photoStacks={activeDayConfirmedStacks}
         onSelectPhotoStack={handleOpenPhotoLightbox}
-        cinemaMode={cinemaMode}
+        cinemaMode={cinemaMode && isPro}
         mapInstanceRef={mapInstanceRef}
         renderHandleRef={renderHandleRef}
         cropGuide={
@@ -1450,11 +1599,12 @@ export default function App() {
         onMapError={handleMapError}
       />
 
-      {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay */}
+      {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay (Pro Engine) */}
       <SeasonalParticles
         season={liveSeason.season}
         solarElevationDeg={liveSolar.elevationDeg}
         enabled={
+          isPro &&
           Boolean(activeTrip) &&
           !showLaunchHub &&
           !isRenderActive &&
@@ -1462,11 +1612,12 @@ export default function App() {
         }
       />
 
-      {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (controlled via Graphics settings) */}
-      {!cinemaMode &&
+      {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (Pro Graphics Engine) */}
+      {isPro &&
+        !cinemaMode &&
         !showLaunchHub &&
         !isRenderActive &&
-        settings.graphics.tiltShiftVignette && (
+        effectiveSettings.graphics.tiltShiftVignette && (
           <>
             <div
               className="fixed top-0 left-0 right-0 h-14 sm:h-16 z-10 pointer-events-none tilt-shift-top"
@@ -1482,8 +1633,9 @@ export default function App() {
       {/* Flagship Editorial Launch Hub */}
       {showLaunchHub && (
         <LaunchScreen
-          accentTheme={settings.accentTheme}
-          units={settings.units}
+          accentTheme={effectiveSettings.accentTheme}
+          units={effectiveSettings.units}
+          entitlement={entitlement}
           hasSavedTimeline={hasSavedTimeline}
           savedSummary={savedSummary}
           savedFileSizeBytes={savedFileSizeBytes}
@@ -1499,16 +1651,17 @@ export default function App() {
           onReturnToMap={
             activeTrip ? () => setShowLaunchHub(false) : undefined
           }
+          onOpenPaywall={handleOpenPaywall}
         />
       )}
 
       {/* Director's Cinema Mode Overlay (2.39:1 Letterbox + Scrub + Floating Title Card) */}
       <CinemaOverlay
-        active={cinemaMode && !showLaunchHub}
+        active={cinemaMode && isPro && !showLaunchHub}
         trip={activeTrip}
         frame={frame}
-        accentTheme={settings.accentTheme}
-        solarSync={settings.solarSync}
+        accentTheme={effectiveSettings.accentTheme}
+        solarSync={effectiveSettings.solarSync}
         pulseIcon={cinemaPulseIcon}
         onExit={() => exitCinemaMode(false)}
         onTogglePlay={handleCinemaPlayPause}
@@ -1632,25 +1785,44 @@ export default function App() {
                 </>
               )}
 
-              {/* 4 Map Modes: Night / Day / Sat / Dynamic */}
+              {/* 4 Map Modes: Night / Day / Sat (Pro) / Dynamic (Pro) */}
               {mapStyles.map((s) => {
-                const active = settings.mapStyle === s.id;
+                const locked = !isPro && isProMapStyle(s.id);
+                const active = !locked && effectiveSettings.mapStyle === s.id;
                 return (
                   <button
                     key={s.id}
                     type="button"
-                    onClick={() => handleUpdateSettings({ mapStyle: s.id })}
-                    className="w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                    onClick={() => {
+                      if (locked) {
+                        handleOpenPaywall(
+                          s.id === 'SATELLITE'
+                            ? 'satellite_map'
+                            : 'dynamic_solar'
+                        );
+                        return;
+                      }
+                      handleUpdateSettings({ mapStyle: s.id });
+                    }}
+                    className="relative w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
                     style={{
                       backgroundColor: active ? accent.softBg : 'transparent',
                       borderColor: active ? accent.border : 'transparent',
                       color: active ? accent.text : '#94a3b8',
                     }}
-                    title={s.title}
-                    aria-label={s.title}
+                    title={locked ? `${s.title} (Pro)` : s.title}
+                    aria-label={locked ? `${s.title} (Pro)` : s.title}
                   >
                     {s.icon}
                     <span className="hidden xl:inline">{s.label}</span>
+                    {locked && (
+                      <span
+                        className="absolute top-0.5 right-0.5 xl:static w-1.5 h-1.5 xl:w-auto xl:h-auto xl:px-1 xl:py-0.5 rounded-full xl:rounded bg-amber-400 xl:bg-amber-400/20 xl:border xl:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
+                        aria-hidden="true"
+                      >
+                        <span className="hidden xl:inline">PRO</span>
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1699,38 +1871,59 @@ export default function App() {
                   {/* Expanded Camera Selector on Tablet/Desktop (sm+) */}
                   <div className="hidden sm:flex items-center gap-0.5">
                     {cameraItems.map((item) => {
-                      const active = cameraMode === item.id;
+                      const locked = !isPro && isProCameraMode(item.id);
+                      const active = !locked && effectiveCameraMode === item.id;
                       return (
                         <button
                           key={item.id}
                           type="button"
                           onClick={() => handleSelectCameraMode(item.id)}
-                          className="h-7 px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                          className="relative h-7 px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
                           style={{
                             backgroundColor: active ? accent.softBg : 'transparent',
                             borderColor: active ? accent.border : 'transparent',
                             color: active ? accent.text : '#94a3b8',
                           }}
-                          title={item.title}
-                          aria-label={item.title}
+                          title={locked ? `${item.title} (Pro)` : item.title}
+                          aria-label={locked ? `${item.title} (Pro)` : item.title}
                         >
                           {item.icon}
                           <span className="hidden lg:inline">{item.label}</span>
+                          {locked && (
+                            <span
+                              className="px-1 py-0.5 rounded bg-amber-400/20 border border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
+                              aria-hidden="true"
+                            >
+                              PRO
+                            </span>
+                          )}
                         </button>
                       );
                     })}
                   </div>
 
-                  {/* Director's Cinema Mode */}
+                  {/* Director's Cinema Mode (Pro) */}
                   <button
                     type="button"
                     onClick={enterCinemaMode}
-                    className="w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                    title="Enter Director's Cinema Mode (or tap empty map)"
+                    className="relative w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
+                    title={
+                      isPro
+                        ? "Enter Director's Cinema Mode (or tap empty map)"
+                        : "Director's Cinema Mode (Pro)"
+                    }
                     aria-label="Enter Cinema Mode"
                   >
                     <Clapperboard className="w-3.5 h-3.5" />
                     <span className="hidden xl:inline">Cinema</span>
+                    {!isPro && (
+                      <span
+                        className="absolute top-0.5 right-0.5 xl:static w-1.5 h-1.5 xl:w-auto xl:h-auto xl:px-1 xl:py-0.5 rounded-full xl:rounded bg-amber-400 xl:bg-amber-400/20 xl:border xl:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
+                        aria-hidden="true"
+                      >
+                        <span className="hidden xl:inline">PRO</span>
+                      </span>
+                    )}
                   </button>
 
                   {/* Photo Co-Import & 3D Memory Triage */}
@@ -1838,10 +2031,11 @@ export default function App() {
           <div className="ml-auto shrink min-w-0">
             <TelemetryHUD
               frame={frame}
-              units={settings.units}
-              accentTheme={settings.accentTheme}
-              solarSync={settings.solarSync}
-              seasonOverride={settings.seasonOverride}
+              units={effectiveSettings.units}
+              accentTheme={effectiveSettings.accentTheme}
+              solarSync={effectiveSettings.solarSync}
+              seasonOverride={effectiveSettings.seasonOverride}
+              isPro={isPro}
               nicknames={nicknames}
               geocodeCache={geocodeCache}
               onSaveNickname={handleSaveNickname}
@@ -1868,11 +2062,12 @@ export default function App() {
           parseProgress={parseProgress}
           parseStage={parseStage}
           onCancelParse={cancelParse}
-          units={settings.units}
-          accentTheme={settings.accentTheme}
-          seasonOverride={settings.seasonOverride}
-          showHeatmap={showHeatmap}
-          onOpenStatsModal={() => setIsStatsOpen(true)}
+          units={effectiveSettings.units}
+          accentTheme={effectiveSettings.accentTheme}
+          seasonOverride={effectiveSettings.seasonOverride}
+          isPro={isPro}
+          showHeatmap={showHeatmap && isPro}
+          onOpenStatsModal={handleOpenStatsModal}
           userDaysMeta={userDaysMeta}
           onToggleFavorite={handleToggleFavorite}
           onRenameDay={handleRenameDay}
@@ -1894,8 +2089,9 @@ export default function App() {
           trip={activeTrip}
           frame={frame}
           sidebarOpen={sidebarOpen}
-          units={settings.units}
-          accentTheme={settings.accentTheme}
+          units={effectiveSettings.units}
+          accentTheme={effectiveSettings.accentTheme}
+          isPro={isPro}
           onTogglePlay={handleTogglePlay}
           onSeekProgress={handleSeekProgress}
           onStepSegment={handleStepSegment}
@@ -1917,16 +2113,20 @@ export default function App() {
         onUpdateSettings={handleUpdateSettings}
         deletedDayCount={userDaysMeta.deletedDayIds.length}
         onRestoreDeletedDays={handleRestoreDeletedDays}
+        entitlement={entitlement}
+        isBillingBusy={isBillingBusy}
+        onOpenPaywall={handleOpenPaywall}
+        onRestorePurchases={() => void handleRestorePurchases()}
       />
 
-      {/* Lifetime Stats & All-Time Heatmap Modal */}
+      {/* Lifetime Stats & All-Time Heatmap Modal (Pro) */}
       <StatsModal
-        isOpen={isStatsOpen}
+        isOpen={isStatsOpen && isPro}
         onClose={() => setIsStatsOpen(false)}
         stats={summaryIndex?.lifetimeStats ?? null}
-        units={settings.units}
-        accentTheme={settings.accentTheme}
-        showHeatmap={showHeatmap}
+        units={effectiveSettings.units}
+        accentTheme={effectiveSettings.accentTheme}
+        showHeatmap={showHeatmap && isPro}
         isLoadingHeatmap={isLoadingHeatmap}
         onToggleHeatmap={() => void handleToggleHeatmap()}
         nicknames={nicknames}
@@ -1938,7 +2138,7 @@ export default function App() {
       <PhotoImportModal
         isOpen={isPhotoModalOpen}
         onClose={() => setIsPhotoModalOpen(false)}
-        accentTheme={settings.accentTheme}
+        accentTheme={effectiveSettings.accentTheme}
         hasTimelineLoaded={Boolean(summaryIndex)}
         activeDayId={activeTrip?.dateKey ?? null}
         allPins={allPhotoPins}
@@ -1961,12 +2161,25 @@ export default function App() {
       {/* 3D Photo Memory Burst Gallery Lightbox */}
       <PhotoMemoryLightbox
         stack={lightboxStack}
-        accentTheme={settings.accentTheme}
+        accentTheme={effectiveSettings.accentTheme}
         dayCoverPhotoIds={dayCoverPhotoIds}
         onClose={() => setLightboxStack(null)}
         onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
         onUpdateStatus={handleUpdatePhotoStatus}
         onSeekToPhoto={(pin) => void handleJumpToPhoto(pin)}
+      />
+
+      {/* Bespoke ChronoMap Pro Paywall Modal */}
+      <PaywallModal
+        isOpen={paywallOpen}
+        onClose={() => setPaywallOpen(false)}
+        accentTheme={effectiveSettings.accentTheme}
+        entitlement={entitlement}
+        highlightedFeature={paywallFeature}
+        isBusy={isBillingBusy}
+        billingError={billingError}
+        onPurchasePlan={handlePurchasePlan}
+        onRestorePurchases={handleRestorePurchases}
       />
 
       {/* Toast Notifications */}

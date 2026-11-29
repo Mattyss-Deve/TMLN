@@ -27,6 +27,7 @@ import type {
   TransportMode,
   Trip,
 } from '../types/timeline';
+import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
 import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
@@ -42,6 +43,7 @@ import { ACCENT_THEMES } from '../utils/settings';
 import {
   computeSolarAtmosphere,
   computeSolarState,
+  resolveEffectiveMapStyle,
   type SolarAtmosphere,
 } from '../utils/solar';
 
@@ -724,6 +726,7 @@ interface MapCanvasProps {
   onCameraModeChange: (mode: CameraMode) => void;
   sidebarOpen: boolean;
   settings: AppSettings;
+  isPro?: boolean;
   showHeatmap: boolean;
   heatmapGeoJson: GeoJSON.FeatureCollection | null;
   nicknames: Record<string, string>;
@@ -927,8 +930,9 @@ export function MapCanvas({
   recenterNonce,
   onCameraModeChange,
   sidebarOpen,
-  settings,
-  showHeatmap,
+  settings: rawSettings,
+  isPro = true,
+  showHeatmap: rawShowHeatmap,
   heatmapGeoJson,
   nicknames,
   geocodeCache,
@@ -943,6 +947,16 @@ export function MapCanvas({
   onStagingChange,
   onMapError,
 }: MapCanvasProps) {
+  // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
+  // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
+  // 4-Season scenery/AO shadows/2.0x DPR/bloom>100%, blocks Drone FPV & Heatmap.
+  const settings = sanitizeSettingsForEntitlement(rawSettings, isPro);
+  const effectiveCameraMode: CameraMode =
+    !isPro && cameraMode === 'DRONE' ? 'CHASE' : cameraMode;
+  const showHeatmap = rawShowHeatmap && isPro;
+  const isProRef = useRef<boolean>(isPro);
+  isProRef.current = isPro;
+
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const externalMapRef = useRef<MutableRefObject<maplibregl.Map | null> | undefined>(
@@ -977,8 +991,8 @@ export function MapCanvas({
   const autoPlayRef = useRef<boolean>(autoPlayOnReady);
   autoPlayRef.current = autoPlayOnReady;
 
-  const cameraModeRef = useRef<CameraMode>(cameraMode);
-  cameraModeRef.current = cameraMode;
+  const cameraModeRef = useRef<CameraMode>(effectiveCameraMode);
+  cameraModeRef.current = effectiveCameraMode;
 
   const sidebarOpenRef = useRef(sidebarOpen);
   sidebarOpenRef.current = sidebarOpen;
@@ -1368,12 +1382,18 @@ export function MapCanvas({
 
       // 3c. Dedicated Dynamic Day/Night Full-Scene Lighting, 4-Season Grading & Puck Lighting
       const prevSolar = lastSolarUpdateRef.current;
-      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const proActive = isProRef.current;
+      const effectiveStyle = resolveEffectiveMapStyle(
+        renderStyleOverrideRef.current ?? curSettings.mapStyle,
+        proActive
+      );
       const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
-      const effectiveSeasonOverride =
-        renderSeasonOverrideRef.current ?? curSettings.seasonOverride;
+      const effectiveSeasonOverride = proActive
+        ? renderSeasonOverrideRef.current ?? curSettings.seasonOverride
+        : 'summer';
       const effectiveSeasonalDecorations =
-        renderSeasonalDecorationsRef.current ?? curSettings.seasonalDecorations;
+        proActive &&
+        (renderSeasonalDecorationsRef.current ?? curSettings.seasonalDecorations);
       const seasonState = computeSeasonState(
         frame.currentTimeMs,
         frame.lat,
@@ -1408,7 +1428,7 @@ export function MapCanvas({
 
       if (isDynamicMode) {
         const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
-        const atmo = computeSolarAtmosphere(solar, effectiveStyle);
+        const atmo = computeSolarAtmosphere(solar, effectiveStyle, proActive);
 
         if (puckRef.current) {
           const rad = (-frame.bearing * Math.PI) / 180;
