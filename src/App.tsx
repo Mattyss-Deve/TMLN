@@ -93,6 +93,13 @@ import { computeSeasonState } from './utils/seasons';
 import { ACCENT_THEMES, loadSettings, saveSettings } from './utils/settings';
 import { computeSolarState } from './utils/solar';
 import {
+  destroySoundEngine,
+  playUiFeedback,
+  setSoundSettings,
+  unlockAudioContext,
+  updateAmbientSoundscape,
+} from './utils/soundEngine';
+import {
   getSavedTimelinePresenceFromIndexedDB,
   loadTimelineFromIndexedDB,
   saveTimelineToIndexedDB,
@@ -257,10 +264,29 @@ export default function App() {
   const accent = ACCENT_THEMES[effectiveSettings.accentTheme];
   const nicknames = userDaysMeta.placeNicknames;
 
-  // Sync runtime haptics switch with settings
+  // Sync runtime haptics, frame rate governor, and Web Audio sound engine with settings
   useEffect(() => {
     setHapticsEnabled(settings.hapticsEnabled);
   }, [settings.hapticsEnabled]);
+
+  useEffect(() => {
+    controller.setFrameRateCap(effectiveSettings.graphics.frameRate);
+  }, [controller, effectiveSettings.graphics.frameRate]);
+
+  useEffect(() => {
+    setSoundSettings(effectiveSettings.sounds);
+  }, [effectiveSettings.sounds]);
+
+  useEffect(() => {
+    const onGesture = () => unlockAudioContext();
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+      destroySoundEngine();
+    };
+  }, []);
 
   // Startup hydration: check IndexedDB saved timeline presence & update-safe user edits
   useEffect(() => {
@@ -700,6 +726,7 @@ export default function App() {
     setIsSettingsOpen(false);
     setIsStatsOpen(false);
     setCinemaMode(true);
+    playUiFeedback('cinema');
     if (!cinemaHistoryPushedRef.current && typeof window !== 'undefined') {
       try {
         window.history.pushState({ chronomapCinema: true }, '');
@@ -721,6 +748,7 @@ export default function App() {
 
   const exitCinemaMode = useCallback((fromPopState = false) => {
     setCinemaMode(false);
+    playUiFeedback('cinema');
     if (!fromPopState && cinemaHistoryPushedRef.current && typeof window !== 'undefined') {
       cinemaHistoryPushedRef.current = false;
       try {
@@ -746,9 +774,11 @@ export default function App() {
   }, [cinemaMode, exitCinemaMode]);
 
   const handleCinemaPlayPause = useCallback(() => {
+    unlockAudioContext();
     const snap = controller.getSnapshot();
     const willPlay = !(snap?.isPlaying ?? false);
     controller.togglePlay();
+    playUiFeedback(willPlay ? 'play' : 'pause');
     setCinemaPulseIcon(willPlay ? 'play' : 'pause');
     if (cinemaPulseTimerRef.current !== null) {
       window.clearTimeout(cinemaPulseTimerRef.current);
@@ -1061,9 +1091,11 @@ export default function App() {
 
       if (outcome === 'shared') {
         triggerSuccessPulse();
+        playUiFeedback('success');
         pushToast('success', 'Route postcard shared', `${activeTrip.title} · 1080×1350`);
       } else if (outcome === 'downloaded') {
         triggerSuccessPulse();
+        playUiFeedback('success');
         pushToast(
           'success',
           'Route postcard saved',
@@ -1203,6 +1235,7 @@ export default function App() {
       setRenderResult(exportResult);
       setRenderStudioStage('EXPORT');
       triggerSuccessPulse();
+      playUiFeedback('success');
       pushToast(
         'success',
         'Render complete',
@@ -1287,7 +1320,10 @@ export default function App() {
   );
 
   const handleTogglePlay = useCallback(() => {
+    unlockAudioContext();
+    const willPlay = !(controller.getSnapshot()?.isPlaying ?? false);
     controller.togglePlay();
+    playUiFeedback(willPlay ? 'play' : 'pause');
   }, [controller]);
 
   const handleSeekProgress = useCallback(
@@ -1563,6 +1599,26 @@ export default function App() {
   );
   const liveSolar = computeSolarState(liveLat, liveLng, liveTimestampMs);
 
+  // Sync Dynamic Ambient Soundscape with active playback, speed & solar phase
+  useEffect(() => {
+    updateAmbientSoundscape({
+      isPlaying:
+        Boolean(frame?.isPlaying) &&
+        !showLaunchHub &&
+        !isRenderActive &&
+        !paywallOpen,
+      speedKmh: frame?.speedKmh ?? 0,
+      solarElevationDeg: liveSolar.elevationDeg,
+    });
+  }, [
+    frame?.isPlaying,
+    frame?.speedKmh,
+    liveSolar.elevationDeg,
+    showLaunchHub,
+    isRenderActive,
+    paywallOpen,
+  ]);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0A0D14] text-slate-100">
       {/* Full-Viewport WebGL Map */}
@@ -1603,6 +1659,7 @@ export default function App() {
       <SeasonalParticles
         season={liveSeason.season}
         solarElevationDeg={liveSolar.elevationDeg}
+        density={effectiveSettings.graphics.particleDensity}
         enabled={
           isPro &&
           Boolean(activeTrip) &&

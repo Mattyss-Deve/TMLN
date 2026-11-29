@@ -243,6 +243,7 @@ interface SeasonalParticlesProps {
   season: SeasonId;
   solarElevationDeg: number;
   enabled: boolean;
+  density?: number; // 0..150 (%)
 }
 
 /**
@@ -254,21 +255,37 @@ export function SeasonalParticles({
   season,
   solarElevationDeg,
   enabled,
+  density = 100,
 }: SeasonalParticlesProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const seasonRef = useRef<SeasonId>(season);
   seasonRef.current = season;
   const solarElevRef = useRef<number>(solarElevationDeg);
   solarElevRef.current = solarElevationDeg;
+  const activeEnabled = enabled && density > 0;
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!activeEnabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const pool = createSeasonalParticlePool(56);
+    const basePool = createSeasonalParticlePool(DEFAULT_PARTICLE_COUNT);
+    const desiredCount = Math.max(
+      6,
+      Math.min(84, Math.round((DEFAULT_PARTICLE_COUNT * density) / 100))
+    );
+    const pool =
+      desiredCount <= basePool.length
+        ? basePool.slice(0, desiredCount)
+        : [
+            ...basePool,
+            ...createSeasonalParticlePool(45, 20251129).slice(
+              0,
+              desiredCount - basePool.length
+            ),
+          ];
     let rafId: number | null = null;
     const startMs = performance.now();
 
@@ -312,9 +329,9 @@ export function SeasonalParticles({
       }
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [enabled]);
+  }, [activeEnabled, density]);
 
-  if (!enabled) return null;
+  if (!activeEnabled) return null;
 
   return (
     <canvas

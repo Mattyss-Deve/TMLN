@@ -29,8 +29,8 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v2.1.0', () => {
-    expect(APP_VERSION).toBe('v2.1.0');
+  it('exports semantic APP_VERSION matching v2.2.0', () => {
+    expect(APP_VERSION).toBe('v2.2.0');
   });
 
   it('toggles starred trip IDs idempotently and prepends newly starred items', () => {
@@ -51,16 +51,19 @@ describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
     expect(presence).toBeNull();
   });
 
-  it('builds and detects Battery, Balanced, Ultra, and Custom Graphics presets', () => {
-    expect(DEFAULT_GRAPHICS.preset).toBe('BALANCED');
-    expect(detectGraphicsPreset(GRAPHICS_PRESETS.BATTERY.values)).toBe('BATTERY');
-    expect(detectGraphicsPreset(GRAPHICS_PRESETS.BALANCED.values)).toBe('BALANCED');
-    expect(detectGraphicsPreset(GRAPHICS_PRESETS.ULTRA.values)).toBe('ULTRA');
+  it('builds and detects Low, Medium, High, Very High, and Custom Graphics quality presets', () => {
+    expect(DEFAULT_GRAPHICS.preset).toBe('HIGH');
+    expect(DEFAULT_GRAPHICS.frameRate).toBe(60);
+    expect(detectGraphicsPreset(GRAPHICS_PRESETS.LOW.values)).toBe('LOW');
+    expect(detectGraphicsPreset(GRAPHICS_PRESETS.MEDIUM.values)).toBe('MEDIUM');
+    expect(detectGraphicsPreset(GRAPHICS_PRESETS.HIGH.values)).toBe('HIGH');
+    expect(detectGraphicsPreset(GRAPHICS_PRESETS.VERY_HIGH.values)).toBe('VERY_HIGH');
 
     const custom = {
-      ...buildGraphicsPreset('BALANCED'),
+      ...buildGraphicsPreset('HIGH', 'UNLIMITED'),
       routeGlowIntensity: 125,
     };
+    expect(custom.frameRate).toBe('UNLIMITED');
     expect(detectGraphicsPreset(custom)).toBe('CUSTOM');
   });
 });

@@ -1,4 +1,5 @@
 import type {
+  FrameRateCap,
   PlaceVisit,
   PrebakedColorStop,
   PrebakedRoute,
@@ -332,7 +333,9 @@ export class AnimationController {
 
   private rafId: number | null = null;
   private lastRafTimeMs: number | null = null;
+  private lastRenderEmitTimeMs: number | null = null;
   private lastHudEmitTimeMs = 0;
+  private targetFps: FrameRateCap = 60;
 
   private smoothedBearing = 0;
   private smoothedSpeedKmh = 0;
@@ -621,6 +624,15 @@ export class AnimationController {
     this.emitCurrent(false, true);
   }
 
+  public setFrameRateCap(cap: FrameRateCap): void {
+    this.targetFps = cap;
+    this.lastRenderEmitTimeMs = null;
+  }
+
+  public getFrameRateCap(): FrameRateCap {
+    return this.targetFps;
+  }
+
   public getEffectiveMultiplier(): number {
     if (this.speedPreset.kind === 'MULTIPLIER') {
       return this.speedPreset.multiplier;
@@ -648,6 +660,18 @@ export class AnimationController {
         this.rafId = null;
         return;
       }
+
+      // Frame rate governor:
+      // - 'UNLIMITED': zero throttle — renders at display native max refresh (e.g. 120Hz/144Hz)
+      // - 30 / 60: skips intermediate RAF callbacks on high-refresh displays cleanly
+      if (this.targetFps !== 'UNLIMITED' && this.lastRenderEmitTimeMs !== null) {
+        const minIntervalMs = 1000 / this.targetFps - 1.5;
+        if (nowMs - this.lastRenderEmitTimeMs < minIntervalMs) {
+          this.rafId = requestAnimationFrame(tick);
+          return;
+        }
+      }
+      this.lastRenderEmitTimeMs = nowMs;
 
       const dtRealMs =
         this.lastRafTimeMs === null ? 16.67 : clamp(nowMs - this.lastRafTimeMs, 0, 100);
@@ -696,6 +720,7 @@ export class AnimationController {
       this.rafId = null;
     }
     this.lastRafTimeMs = null;
+    this.lastRenderEmitTimeMs = null;
   }
 
   private emitCurrent(snapSmoothing: boolean, emitHud: boolean): void {

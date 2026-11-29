@@ -1,13 +1,16 @@
 import type {
   AccentThemeId,
   AppSettings,
+  FrameRateCap,
   GraphicsPresetId,
+  GraphicsQualityId,
   GraphicsSettings,
   PixelRatioCap,
   SeasonOverride,
+  SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.1.0';
+export const APP_VERSION = 'v2.2.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -24,7 +27,7 @@ export interface AccentThemeConfig {
 export const ACCENT_THEMES: Record<AccentThemeId, AccentThemeConfig> = {
   CYAN: {
     id: 'CYAN',
-    name: 'Cyber Cyan',
+    name: 'Chrono Cyan',
     primary: '#22d3ee',
     glow: 'rgba(34, 211, 238, 0.35)',
     softBg: 'rgba(34, 211, 238, 0.16)',
@@ -68,60 +71,90 @@ export const ACCENT_THEMES: Record<AccentThemeId, AccentThemeConfig> = {
   },
 };
 
-export type NamedGraphicsPresetId = Exclude<GraphicsPresetId, 'CUSTOM'>;
+export type NamedGraphicsPresetId = GraphicsQualityId;
 
 export interface GraphicsPresetMeta {
-  id: NamedGraphicsPresetId;
+  id: GraphicsQualityId;
   label: string;
-  subtitle: string;
-  values: Omit<GraphicsSettings, 'preset'>;
+  values: Omit<GraphicsSettings, 'preset' | 'frameRate'>;
 }
 
-export const GRAPHICS_PRESETS: Record<NamedGraphicsPresetId, GraphicsPresetMeta> = {
-  BATTERY: {
-    id: 'BATTERY',
-    label: 'Battery Saver',
-    subtitle: '1.0x DPR · Low GPU load',
+export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
+  LOW: {
+    id: 'LOW',
+    label: 'Low',
     values: {
       scenery3D: false,
       buildingShadows: false,
+      waterReflections: false,
       cartographic2D: false,
       tiltShiftVignette: false,
       routeGlowIntensity: 40,
+      particleDensity: 40,
+      nightIntensity: 90,
       pixelRatioCap: 1,
     },
   },
-  BALANCED: {
-    id: 'BALANCED',
-    label: 'Balanced (60fps)',
-    subtitle: '1.5x DPR · Crisp 60fps',
+  MEDIUM: {
+    id: 'MEDIUM',
+    label: 'Medium',
+    values: {
+      scenery3D: true,
+      buildingShadows: false,
+      waterReflections: true,
+      cartographic2D: true,
+      tiltShiftVignette: false,
+      routeGlowIntensity: 85,
+      particleDensity: 80,
+      nightIntensity: 100,
+      pixelRatioCap: 1.25,
+    },
+  },
+  HIGH: {
+    id: 'HIGH',
+    label: 'High',
     values: {
       scenery3D: true,
       buildingShadows: true,
+      waterReflections: true,
       cartographic2D: true,
       tiltShiftVignette: true,
       routeGlowIntensity: 100,
+      particleDensity: 100,
+      nightIntensity: 100,
       pixelRatioCap: 1.5,
     },
   },
-  ULTRA: {
-    id: 'ULTRA',
-    label: 'Ultra Showcase',
-    subtitle: '2.0x DPR · Max detail',
+  VERY_HIGH: {
+    id: 'VERY_HIGH',
+    label: 'Very High',
     values: {
       scenery3D: true,
       buildingShadows: true,
+      waterReflections: true,
       cartographic2D: true,
       tiltShiftVignette: true,
-      routeGlowIntensity: 140,
+      routeGlowIntensity: 135,
+      particleDensity: 140,
+      nightIntensity: 115,
       pixelRatioCap: 2,
     },
   },
 };
 
 export const DEFAULT_GRAPHICS: GraphicsSettings = {
-  preset: 'BALANCED',
-  ...GRAPHICS_PRESETS.BALANCED.values,
+  preset: 'HIGH',
+  frameRate: 60,
+  ...GRAPHICS_PRESETS.HIGH.values,
+};
+
+export const DEFAULT_SOUNDS: SoundSettings = {
+  masterEnabled: true,
+  masterVolume: 70,
+  scrubberTicks: true,
+  arrivalChimes: true,
+  ambientSoundscape: true,
+  uiFeedback: true,
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -136,22 +169,26 @@ export const DEFAULT_SETTINGS: AppSettings = {
   seasonOverride: 'auto',
   seasonalDecorations: true,
   graphics: DEFAULT_GRAPHICS,
+  sounds: DEFAULT_SOUNDS,
 };
 
 const STORAGE_KEY = 'chronomap.settings.v1';
 
 export function detectGraphicsPreset(
-  g: Omit<GraphicsSettings, 'preset'>
+  g: Omit<GraphicsSettings, 'preset' | 'frameRate'>
 ): GraphicsPresetId {
-  const keys: NamedGraphicsPresetId[] = ['BATTERY', 'BALANCED', 'ULTRA'];
+  const keys: GraphicsQualityId[] = ['LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'];
   for (const key of keys) {
     const p = GRAPHICS_PRESETS[key].values;
     if (
       g.scenery3D === p.scenery3D &&
       g.buildingShadows === p.buildingShadows &&
+      g.waterReflections === p.waterReflections &&
       g.cartographic2D === p.cartographic2D &&
       g.tiltShiftVignette === p.tiltShiftVignette &&
       g.routeGlowIntensity === p.routeGlowIntensity &&
+      g.particleDensity === p.particleDensity &&
+      g.nightIntensity === p.nightIntensity &&
       g.pixelRatioCap === p.pixelRatioCap
     ) {
       return key;
@@ -161,17 +198,31 @@ export function detectGraphicsPreset(
 }
 
 export function buildGraphicsPreset(
-  presetId: NamedGraphicsPresetId
+  presetId: GraphicsQualityId,
+  frameRate: FrameRateCap = DEFAULT_GRAPHICS.frameRate
 ): GraphicsSettings {
   return {
     preset: presetId,
+    frameRate,
     ...GRAPHICS_PRESETS[presetId].values,
   };
 }
 
 function normalizePixelRatioCap(val: unknown): PixelRatioCap {
-  if (val === 1 || val === 1.5 || val === 2) return val;
+  if (val === 1 || val === 1.25 || val === 1.5 || val === 2) return val;
   return DEFAULT_GRAPHICS.pixelRatioCap;
+}
+
+function normalizeFrameRate(val: unknown): FrameRateCap {
+  if (val === 30 || val === 60 || val === 'UNLIMITED') return val;
+  return DEFAULT_GRAPHICS.frameRate;
+}
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.min(max, Math.max(min, Math.round(val)));
+  }
+  return fallback;
 }
 
 function normalizeGraphics(
@@ -179,17 +230,32 @@ function normalizeGraphics(
   legacyRouteGlow: boolean
 ): GraphicsSettings {
   if (!raw || typeof raw !== 'object') {
-    const fallbackValues = {
-      ...DEFAULT_GRAPHICS,
-      routeGlowIntensity: legacyRouteGlow ? DEFAULT_GRAPHICS.routeGlowIntensity : 0,
+    const fallbackValues: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
+      ...GRAPHICS_PRESETS.HIGH.values,
+      routeGlowIntensity: legacyRouteGlow
+        ? GRAPHICS_PRESETS.HIGH.values.routeGlowIntensity
+        : 0,
     };
     return {
       ...fallbackValues,
+      frameRate: DEFAULT_GRAPHICS.frameRate,
       preset: detectGraphicsPreset(fallbackValues),
     };
   }
 
-  const values: Omit<GraphicsSettings, 'preset'> = {
+  // Migrate legacy v1.8–v2.1 preset names cleanly if user had stored them
+  const rawPreset = (raw as { preset?: string }).preset;
+  if (rawPreset === 'BATTERY' && raw.waterReflections === undefined) {
+    return buildGraphicsPreset('LOW', normalizeFrameRate(raw.frameRate));
+  }
+  if (rawPreset === 'BALANCED' && raw.waterReflections === undefined) {
+    return buildGraphicsPreset('HIGH', normalizeFrameRate(raw.frameRate));
+  }
+  if (rawPreset === 'ULTRA' && raw.waterReflections === undefined) {
+    return buildGraphicsPreset('VERY_HIGH', normalizeFrameRate(raw.frameRate));
+  }
+
+  const values: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
     scenery3D:
       typeof raw.scenery3D === 'boolean'
         ? raw.scenery3D
@@ -198,6 +264,10 @@ function normalizeGraphics(
       typeof raw.buildingShadows === 'boolean'
         ? raw.buildingShadows
         : DEFAULT_GRAPHICS.buildingShadows,
+    waterReflections:
+      typeof raw.waterReflections === 'boolean'
+        ? raw.waterReflections
+        : DEFAULT_GRAPHICS.waterReflections,
     cartographic2D:
       typeof raw.cartographic2D === 'boolean'
         ? raw.cartographic2D
@@ -206,19 +276,60 @@ function normalizeGraphics(
       typeof raw.tiltShiftVignette === 'boolean'
         ? raw.tiltShiftVignette
         : DEFAULT_GRAPHICS.tiltShiftVignette,
-    routeGlowIntensity:
-      typeof raw.routeGlowIntensity === 'number' &&
-      Number.isFinite(raw.routeGlowIntensity)
-        ? Math.min(150, Math.max(0, Math.round(raw.routeGlowIntensity)))
-        : legacyRouteGlow
-          ? DEFAULT_GRAPHICS.routeGlowIntensity
-          : 0,
+    routeGlowIntensity: clampInt(
+      raw.routeGlowIntensity,
+      0,
+      150,
+      legacyRouteGlow ? DEFAULT_GRAPHICS.routeGlowIntensity : 0
+    ),
+    particleDensity: clampInt(
+      raw.particleDensity,
+      0,
+      150,
+      DEFAULT_GRAPHICS.particleDensity
+    ),
+    nightIntensity: clampInt(
+      raw.nightIntensity,
+      50,
+      130,
+      DEFAULT_GRAPHICS.nightIntensity
+    ),
     pixelRatioCap: normalizePixelRatioCap(raw.pixelRatioCap),
   };
 
   return {
     preset: detectGraphicsPreset(values),
+    frameRate: normalizeFrameRate(raw.frameRate),
     ...values,
+  };
+}
+
+function normalizeSounds(raw: Partial<SoundSettings> | undefined): SoundSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_SOUNDS };
+  }
+  return {
+    masterEnabled:
+      typeof raw.masterEnabled === 'boolean'
+        ? raw.masterEnabled
+        : DEFAULT_SOUNDS.masterEnabled,
+    masterVolume: clampInt(raw.masterVolume, 0, 100, DEFAULT_SOUNDS.masterVolume),
+    scrubberTicks:
+      typeof raw.scrubberTicks === 'boolean'
+        ? raw.scrubberTicks
+        : DEFAULT_SOUNDS.scrubberTicks,
+    arrivalChimes:
+      typeof raw.arrivalChimes === 'boolean'
+        ? raw.arrivalChimes
+        : DEFAULT_SOUNDS.arrivalChimes,
+    ambientSoundscape:
+      typeof raw.ambientSoundscape === 'boolean'
+        ? raw.ambientSoundscape
+        : DEFAULT_SOUNDS.ambientSoundscape,
+    uiFeedback:
+      typeof raw.uiFeedback === 'boolean'
+        ? raw.uiFeedback
+        : DEFAULT_SOUNDS.uiFeedback,
   };
 }
 
@@ -230,19 +341,20 @@ export function loadSettings(): AppSettings {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    const accentTheme =
-      parsed.accentTheme && parsed.accentTheme in ACCENT_THEMES
-        ? parsed.accentTheme
-        : DEFAULT_SETTINGS.accentTheme;
-    const routeWidth =
-      typeof parsed.routeWidth === 'number' && Number.isFinite(parsed.routeWidth)
-        ? Math.min(8, Math.max(2, Math.round(parsed.routeWidth)))
-        : DEFAULT_SETTINGS.routeWidth;
+    // v2.2.0 standardizes on ChronoMap's signature Cyan/Amber instrument palette
+    const accentTheme: AccentThemeId = 'CYAN';
+    const routeWidth = clampInt(
+      parsed.routeWidth,
+      2,
+      8,
+      DEFAULT_SETTINGS.routeWidth
+    );
     const legacyRouteGlow =
       typeof parsed.routeGlow === 'boolean'
         ? parsed.routeGlow
         : DEFAULT_SETTINGS.routeGlow;
     const graphics = normalizeGraphics(parsed.graphics, legacyRouteGlow);
+    const sounds = normalizeSounds(parsed.sounds);
     const routeGlow = graphics.routeGlowIntensity > 0;
     const units =
       parsed.units === 'IMPERIAL' || parsed.units === 'METRIC'
@@ -292,6 +404,7 @@ export function loadSettings(): AppSettings {
       seasonOverride,
       seasonalDecorations,
       graphics,
+      sounds,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -301,7 +414,10 @@ export function loadSettings(): AppSettings {
 export function saveSettings(settings: AppSettings): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ...settings, accentTheme: 'CYAN' })
+    );
   } catch {
     // Ignore storage quota errors
   }

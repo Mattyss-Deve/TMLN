@@ -32,6 +32,7 @@ import {
   triggerSegmentPulse,
 } from '../utils/haptics';
 import { ACCENT_THEMES } from '../utils/settings';
+import { playScrubberTick, unlockAudioContext } from '../utils/soundEngine';
 
 const SPARKLINE_BUCKETS = 80;
 const SPARKLINE_W = 400;
@@ -212,7 +213,9 @@ export function PlaybackDock({
       const tickIdx = Math.round(clamped * VERNIER_TICKS);
       if (tickIdx !== lastTickIndexRef.current) {
         lastTickIndexRef.current = tickIdx;
+        unlockAudioContext();
         triggerCrownTick(clamped);
+        playScrubberTick(clamped);
       }
       onSeekProgress(clamped);
     };

@@ -50,6 +50,7 @@ import {
 } from '../utils/photoStore';
 import { computeSeasonState } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
+import { playScrubberTick, unlockAudioContext } from '../utils/soundEngine';
 import {
   getDayMetaKey,
   isDayDeleted,
@@ -572,7 +573,9 @@ export function TripSidebar({
       setInspectedIdx(clamped);
       setScrollFloat(clamped);
       if (fireHaptic && clamped !== lastWheelIndexRef.current) {
+        unlockAudioContext();
         triggerCrownTick();
+        playScrubberTick();
       }
       lastWheelIndexRef.current = clamped;
 
@@ -684,7 +687,9 @@ export function TripSidebar({
       setScrollFloat(floatIdx);
       if (nearest !== lastWheelIndexRef.current) {
         if (!programmaticScrollRef.current && lastWheelIndexRef.current !== -1) {
+          unlockAudioContext();
           triggerCrownTick();
+          playScrubberTick();
         }
         lastWheelIndexRef.current = nearest;
         setInspectedIdx(nearest);

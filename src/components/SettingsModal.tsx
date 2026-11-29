@@ -1,29 +1,31 @@
 import { useState } from 'react';
 import {
-  Check,
   Crown,
+  Eye,
   Loader2,
   Monitor,
   RotateCcw,
   Sliders,
   Sparkles,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
-  AccentThemeId,
   AppSettings,
+  FrameRateCap,
+  GraphicsQualityId,
   GraphicsSettings,
-  PixelRatioCap,
   SeasonOverride,
+  SoundSettings,
   UnitSystem,
 } from '../types/timeline';
 import {
-  isProAccentTheme,
   isProGraphicsPreset,
   sanitizeSettingsForEntitlement,
   type EntitlementState,
   type ProFeatureId,
 } from '../utils/entitlements';
+import { triggerCrownTick } from '../utils/haptics';
 import { SEASON_PALETTES } from '../utils/seasons';
 import {
   ACCENT_THEMES,
@@ -31,11 +33,20 @@ import {
   buildGraphicsPreset,
   detectGraphicsPreset,
   GRAPHICS_PRESETS,
-  type NamedGraphicsPresetId,
 } from '../utils/settings';
+import {
+  playArrivalChime,
+  playScrubberTick,
+  playUiFeedback,
+  unlockAudioContext,
+} from '../utils/soundEngine';
 import { SeasonIcon } from './SeasonBadge';
+import {
+  SettingPreviewModal,
+  type GraphicsPreviewId,
+} from './SettingPreviewModal';
 
-type SettingsTab = 'GENERAL' | 'GRAPHICS';
+type SettingsTab = 'GENERAL' | 'GRAPHICS' | 'SOUNDS';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -50,20 +61,12 @@ interface SettingsModalProps {
   onRestorePurchases: () => void;
 }
 
-function ProBadge({ label = 'PRO' }: { label?: string }) {
-  return (
-    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gradient-to-r from-amber-400/20 to-cyan-400/20 border border-amber-400/45 text-[9px] font-mono font-bold text-amber-200 uppercase leading-none shrink-0">
-      {label}
-    </span>
-  );
-}
+const QUALITY_LIST: GraphicsQualityId[] = ['LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'];
 
-const ACCENT_LIST: AccentThemeId[] = ['CYAN', 'CRIMSON', 'EMERALD', 'AMBER'];
-const PRESET_LIST: NamedGraphicsPresetId[] = ['BATTERY', 'BALANCED', 'ULTRA'];
-const DPR_OPTIONS: { value: PixelRatioCap; label: string; hint: string }[] = [
-  { value: 1, label: '1.0x', hint: 'Power' },
-  { value: 1.5, label: '1.5x', hint: 'Balanced' },
-  { value: 2, label: '2.0x', hint: 'Retina' },
+const FPS_OPTIONS: { value: FrameRateCap; label: string }[] = [
+  { value: 30, label: '30 fps' },
+  { value: 60, label: '60 fps' },
+  { value: 'UNLIMITED', label: 'Unlimited' },
 ];
 
 const SEASON_OPTIONS: { id: SeasonOverride; label: string }[] = [
@@ -73,6 +76,38 @@ const SEASON_OPTIONS: { id: SeasonOverride; label: string }[] = [
   { id: 'autumn', label: 'Autumn' },
   { id: 'winter', label: 'Winter' },
 ];
+
+function ProBadge({ label = 'PRO' }: { label?: string }) {
+  return (
+    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-gradient-to-r from-amber-400/20 to-cyan-400/20 border border-amber-400/45 text-[9px] font-mono font-bold text-amber-200 uppercase leading-none shrink-0">
+      {label}
+    </span>
+  );
+}
+
+function PreviewChip({
+  onPreview,
+  label,
+}: {
+  onPreview: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onPreview();
+      }}
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 text-[10px] font-medium text-cyan-200 active:scale-[0.96] transition-all shrink-0"
+      title={`Preview ${label}`}
+      aria-label={`Preview ${label}`}
+    >
+      <Eye className="w-2.5 h-2.5" />
+      <span>Preview</span>
+    </button>
+  );
+}
 
 function InstrumentToggle({
   checked,
@@ -122,28 +157,39 @@ export function SettingsModal({
   onRestorePurchases,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('GENERAL');
+  const [activePreviewId, setActivePreviewId] =
+    useState<GraphicsPreviewId | null>(null);
 
   if (!isOpen) return null;
 
   const isPro = entitlement.isPro;
   const displaySettings = sanitizeSettingsForEntitlement(settings, isPro);
-  const activeAccent = ACCENT_THEMES[displaySettings.accentTheme];
+  const activeAccent = ACCENT_THEMES.CYAN;
   const gfx = displaySettings.graphics;
+  const snd = settings.sounds;
 
-  const updateGraphics = (patch: Partial<Omit<GraphicsSettings, 'preset'>>) => {
-    const merged: Omit<GraphicsSettings, 'preset'> = {
+  const updateGraphics = (
+    patch: Partial<Omit<GraphicsSettings, 'preset'>>
+  ) => {
+    const mergedValues: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
       scenery3D: patch.scenery3D ?? settings.graphics.scenery3D,
       buildingShadows: patch.buildingShadows ?? settings.graphics.buildingShadows,
+      waterReflections:
+        patch.waterReflections ?? settings.graphics.waterReflections,
       cartographic2D: patch.cartographic2D ?? settings.graphics.cartographic2D,
       tiltShiftVignette:
         patch.tiltShiftVignette ?? settings.graphics.tiltShiftVignette,
       routeGlowIntensity:
         patch.routeGlowIntensity ?? settings.graphics.routeGlowIntensity,
+      particleDensity: patch.particleDensity ?? settings.graphics.particleDensity,
+      nightIntensity: patch.nightIntensity ?? settings.graphics.nightIntensity,
       pixelRatioCap: patch.pixelRatioCap ?? settings.graphics.pixelRatioCap,
     };
+    const nextFrameRate = patch.frameRate ?? settings.graphics.frameRate;
     const nextGraphics: GraphicsSettings = {
-      ...merged,
-      preset: detectGraphicsPreset(merged),
+      ...mergedValues,
+      frameRate: nextFrameRate,
+      preset: detectGraphicsPreset(mergedValues),
     };
     onUpdateSettings({
       graphics: nextGraphics,
@@ -151,337 +197,432 @@ export function SettingsModal({
     });
   };
 
-  const applyPreset = (presetId: NamedGraphicsPresetId) => {
-    if (!isPro && isProGraphicsPreset(presetId)) {
+  const applyQuality = (qualityId: GraphicsQualityId) => {
+    if (!isPro && isProGraphicsPreset(qualityId)) {
       onOpenPaywall('ultra_graphics');
       return;
     }
-    const nextGraphics = buildGraphicsPreset(presetId);
+    const nextGraphics = buildGraphicsPreset(
+      qualityId,
+      settings.graphics.frameRate
+    );
     onUpdateSettings({
       graphics: nextGraphics,
       routeGlow: nextGraphics.routeGlowIntensity > 0,
+    });
+  };
+
+  const updateSounds = (patch: Partial<SoundSettings>) => {
+    unlockAudioContext();
+    onUpdateSettings({
+      sounds: {
+        ...settings.sounds,
+        ...patch,
+      },
     });
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="ChronoMap Settings"
-    >
+    <>
       <div
-        className="w-full max-w-md rounded-2xl instrument-surface-strong overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+        onClick={onClose}
+        role="dialog"
+        aria-modal="true"
+        aria-label="ChronoMap Settings"
       >
-        {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Sliders
-              className="w-4 h-4"
-              style={{ color: activeAccent.primary }}
-            />
-            <h2 className="text-sm font-semibold text-white">Settings</h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
-            aria-label="Close settings"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Segmented General / Graphics Top Tab Bar */}
-        <div className="px-4 pt-3 pb-1">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl instrument-inset">
+        <div
+          className="w-full max-w-md rounded-2xl instrument-surface-strong overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Header */}
+          <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Sliders
+                className="w-4 h-4"
+                style={{ color: activeAccent.primary }}
+              />
+              <h2 className="text-sm font-semibold text-white">Settings</h2>
+            </div>
             <button
               type="button"
-              onClick={() => setActiveTab('GENERAL')}
-              className="flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all border"
-              style={{
-                backgroundColor:
-                  activeTab === 'GENERAL' ? activeAccent.softBg : 'transparent',
-                borderColor:
-                  activeTab === 'GENERAL' ? activeAccent.border : 'transparent',
-                color: activeTab === 'GENERAL' ? activeAccent.text : '#94a3b8',
-              }}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+              aria-label="Close settings"
             >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>General</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('GRAPHICS')}
-              className="flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all border"
-              style={{
-                backgroundColor:
-                  activeTab === 'GRAPHICS' ? activeAccent.softBg : 'transparent',
-                borderColor:
-                  activeTab === 'GRAPHICS' ? activeAccent.border : 'transparent',
-                color: activeTab === 'GRAPHICS' ? activeAccent.text : '#94a3b8',
-              }}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Graphics</span>
+              <X className="w-4 h-4" />
             </button>
           </div>
-        </div>
 
-        {/* Tab Panel Body */}
-        <div className="p-4 space-y-4 max-h-[68vh] overflow-y-auto obsidian-scroll">
-          {activeTab === 'GENERAL' ? (
-            <>
-              {/* ChronoMap Pro Membership / 7-Day Trial Status Section */}
-              <div
-                className="p-3 rounded-xl border space-y-2"
-                style={{
-                  backgroundColor:
-                    entitlement.status === 'subscribed'
-                      ? 'rgba(16, 185, 129, 0.08)'
-                      : entitlement.status === 'trial'
-                        ? 'rgba(245, 158, 11, 0.08)'
-                        : 'rgba(255, 255, 255, 0.03)',
-                  borderColor:
-                    entitlement.status === 'subscribed'
-                      ? 'rgba(52, 211, 153, 0.32)'
-                      : entitlement.status === 'trial'
-                        ? 'rgba(251, 191, 36, 0.34)'
-                        : 'rgba(255, 255, 255, 0.1)',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
+          {/* 3-Tab Segmented Top Bar: General | Graphics | Sounds */}
+          <div className="px-4 pt-3 pb-1">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl instrument-inset">
+              {(
+                [
+                  { id: 'GENERAL', label: 'General', icon: Sliders },
+                  { id: 'GRAPHICS', label: 'Graphics', icon: Monitor },
+                  { id: 'SOUNDS', label: 'Sounds', icon: Volume2 },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => {
+                const active = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setActiveTab(id)}
+                    className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all border"
+                    style={{
+                      backgroundColor: active
+                        ? activeAccent.softBg
+                        : 'transparent',
+                      borderColor: active ? activeAccent.border : 'transparent',
+                      color: active ? activeAccent.text : '#94a3b8',
+                    }}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Tab Panel Body */}
+          <div className="p-4 space-y-4 max-h-[68vh] overflow-y-auto obsidian-scroll">
+            {activeTab === 'GENERAL' && (
+              <>
+                {/* ChronoMap Pro Membership / 7-Day Trial Status */}
+                <div
+                  className="p-3.5 rounded-xl border space-y-2.5"
+                  style={{
+                    backgroundColor:
+                      entitlement.status === 'subscribed'
+                        ? 'rgba(16, 185, 129, 0.08)'
+                        : entitlement.status === 'trial'
+                          ? 'rgba(245, 158, 11, 0.08)'
+                          : 'rgba(255, 255, 255, 0.03)',
+                    borderColor:
+                      entitlement.status === 'subscribed'
+                        ? 'rgba(52, 211, 153, 0.32)'
+                        : entitlement.status === 'trial'
+                          ? 'rgba(251, 191, 36, 0.34)'
+                          : 'rgba(255, 255, 255, 0.1)',
+                  }}
+                >
+                  <div className="flex items-start gap-2.5">
                     <Crown
-                      className={`w-4 h-4 shrink-0 ${
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
                         entitlement.status === 'subscribed'
                           ? 'text-emerald-300'
                           : 'text-amber-300'
                       }`}
                     />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-semibold text-white">
                           ChronoMap Pro
                         </span>
                         {entitlement.status === 'trial' && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-medium text-amber-200 tabular-nums">
+                          <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-mono font-medium text-amber-200 tabular-nums">
                             Pro Trial: {entitlement.trialDaysRemaining}{' '}
-                            {entitlement.trialDaysRemaining === 1 ? 'day' : 'days'} left
+                            {entitlement.trialDaysRemaining === 1
+                              ? 'day'
+                              : 'days'}{' '}
+                            left
                           </span>
                         )}
                         {entitlement.status === 'subscribed' && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-mono font-medium text-emerald-200">
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-mono font-medium text-emerald-200">
                             Active
                           </span>
                         )}
                         {!isPro && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.12] text-[10px] font-mono text-slate-300">
+                          <span className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.12] text-[10px] font-mono text-slate-300">
                             Free Tier
                           </span>
                         )}
                       </div>
-                      <p className="text-[10.5px] text-slate-400 leading-snug mt-0.5">
+                      <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
                         {entitlement.status === 'subscribed'
                           ? 'Satellite, Dynamic Solar, 4-Season 3D, Render Studio & Stats unlocked.'
                           : entitlement.status === 'trial'
-                            ? 'All Pro engines unlocked. Subscribe anytime to keep uninterrupted access.'
+                            ? 'All Pro engines unlocked during your 7-day reverse trial.'
                             : 'Unlock Satellite, Dynamic Solar, 4-Season 3D, Cinema, Drone & Render Studio.'}
                       </p>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onOpenPaywall(null)}
-                    className="flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold active:scale-[0.98] transition-all"
-                    style={{
-                      backgroundColor: activeAccent.buttonBg,
-                      color: activeAccent.buttonText,
-                    }}
-                  >
-                    {entitlement.status === 'subscribed'
-                      ? 'Manage Pro'
-                      : 'Upgrade to Pro'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBillingBusy}
-                    onClick={onRestorePurchases}
-                    className="inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-xs font-medium text-slate-200 active:scale-[0.98] transition-all disabled:opacity-50"
-                  >
-                    {isBillingBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    )}
-                    <span>Restore</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Accent Theme */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300">
-                  Accent theme
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {ACCENT_LIST.map((themeId) => {
-                    const theme = ACCENT_THEMES[themeId];
-                    const locked = !isPro && isProAccentTheme(themeId);
-                    const isSelected = displaySettings.accentTheme === themeId;
-                    return (
-                      <button
-                        key={themeId}
-                        type="button"
-                        onClick={() => {
-                          if (locked) {
-                            onOpenPaywall('premium_theme');
-                            return;
-                          }
-                          onUpdateSettings({ accentTheme: themeId });
-                        }}
-                        className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg border text-left active:scale-[0.98] transition-all"
-                        style={{
-                          backgroundColor: isSelected
-                            ? theme.softBg
-                            : 'rgba(255,255,255,0.025)',
-                          borderColor: isSelected
-                            ? theme.border
-                            : 'rgba(255,255,255,0.07)',
-                        }}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="w-3 h-3 rounded-full shrink-0 ring-1 ring-white/25"
-                            style={{ backgroundColor: theme.primary }}
-                          />
-                          <span className="text-xs font-medium text-slate-100 truncate">
-                            {theme.name}
-                          </span>
-                        </div>
-                        {locked ? (
-                          <ProBadge />
-                        ) : (
-                          isSelected && (
-                            <Check
-                              className="w-3.5 h-3.5 shrink-0"
-                              style={{ color: theme.primary }}
-                            />
-                          )
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Measurement Units */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300">Units</div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg instrument-inset">
-                  {(
-                    [
-                      { id: 'METRIC', label: 'Metric', sub: 'km · km/h' },
-                      { id: 'IMPERIAL', label: 'Imperial', sub: 'mi · mph' },
-                    ] as { id: UnitSystem; label: string; sub: string }[]
-                  ).map((opt) => {
-                    const active = settings.units === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onUpdateSettings({ units: opt.id })}
-                        className="px-3 py-2 rounded-md text-center active:scale-[0.98] transition-all border"
-                        style={{
-                          backgroundColor: active
-                            ? activeAccent.softBg
-                            : 'transparent',
-                          borderColor: active
-                            ? activeAccent.border
-                            : 'transparent',
-                          color: active ? activeAccent.text : '#94a3b8',
-                        }}
-                      >
-                        <div className="text-xs font-medium">{opt.label}</div>
-                        <div className="text-[10px] opacity-75 font-mono">
-                          {opt.sub}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Route Stroke Width */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300">
-                  Route stroke
-                </div>
-                <div className="p-3 rounded-lg instrument-inset space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">Line width</span>
-                    <span className="font-mono text-slate-100 tabular-nums">
-                      {settings.routeWidth}px
-                    </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenPaywall(null)}
+                      className="flex-1 py-2 px-3 rounded-lg text-xs font-semibold active:scale-[0.98] transition-all"
+                      style={{
+                        backgroundColor: activeAccent.buttonBg,
+                        color: activeAccent.buttonText,
+                      }}
+                    >
+                      {entitlement.status === 'subscribed'
+                        ? 'Manage Pro'
+                        : 'Upgrade to Pro'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBillingBusy}
+                      onClick={onRestorePurchases}
+                      className="inline-flex items-center gap-1.5 py-2 px-3 rounded-lg instrument-inset hover:bg-white/[0.08] text-xs font-medium text-slate-200 active:scale-[0.98] transition-all disabled:opacity-50"
+                    >
+                      {isBillingBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Restore</span>
+                    </button>
                   </div>
-                  <input
-                    type="range"
-                    min={2}
-                    max={8}
-                    step={1}
-                    value={settings.routeWidth}
-                    onChange={(e) =>
-                      onUpdateSettings({ routeWidth: Number(e.target.value) })
-                    }
-                    className="w-full cursor-pointer"
-                    style={{ accentColor: activeAccent.primary }}
-                  />
                 </div>
-              </div>
 
-              {/* Atmosphere & Haptics */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300">
-                  Atmosphere &amp; feel
+                {/* Measurement Units */}
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-300">Units</div>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl instrument-inset">
+                    {(
+                      [
+                        { id: 'METRIC', label: 'Metric', sub: 'km • km/h' },
+                        { id: 'IMPERIAL', label: 'Imperial', sub: 'mi • mph' },
+                      ] as { id: UnitSystem; label: string; sub: string }[]
+                    ).map((opt) => {
+                      const active = settings.units === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ units: opt.id })}
+                          className="px-3 py-2.5 rounded-lg text-center active:scale-[0.98] transition-all border"
+                          style={{
+                            backgroundColor: active
+                              ? activeAccent.softBg
+                              : 'transparent',
+                            borderColor: active
+                              ? activeAccent.border
+                              : 'transparent',
+                            color: active ? activeAccent.text : '#94a3b8',
+                          }}
+                        >
+                          <div className="text-xs font-semibold">
+                            {opt.label}
+                          </div>
+                          <div className="text-[11px] opacity-80 font-mono mt-0.5">
+                            {opt.sub}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="p-3 rounded-lg instrument-inset space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-medium text-slate-200">
-                        Watch-Crown Haptics
+
+                {/* Restore Deleted Days */}
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-300">
+                    Saved day edits
+                  </div>
+                  <div className="p-3.5 rounded-xl instrument-inset flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-100">
+                        Restore Deleted Days
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        Mechanical wheel &amp; scrubber detents plus stop pulses
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        {deletedDayCount > 0
+                          ? `${deletedDayCount} hidden ${
+                              deletedDayCount === 1 ? 'day' : 'days'
+                            } stored safely on-device`
+                          : 'No hidden days · Favorites & renames persist across updates'}
                       </div>
                     </div>
-                    <InstrumentToggle
-                      checked={settings.hapticsEnabled}
-                      onChange={() =>
-                        onUpdateSettings({
-                          hapticsEnabled: !settings.hapticsEnabled,
-                        })
-                      }
-                      accentPrimary={activeAccent.primary}
-                      accentBorder={activeAccent.border}
-                      ariaLabel="Toggle Watch-Crown Haptics"
-                    />
+                    <button
+                      type="button"
+                      disabled={deletedDayCount === 0}
+                      onClick={onRestoreDeletedDays}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap active:scale-[0.97] transition-all disabled:opacity-40"
+                      style={{
+                        backgroundColor:
+                          deletedDayCount > 0
+                            ? activeAccent.softBg
+                            : 'rgba(255,255,255,0.03)',
+                        borderColor:
+                          deletedDayCount > 0
+                            ? activeAccent.border
+                            : 'rgba(255,255,255,0.08)',
+                        color:
+                          deletedDayCount > 0 ? activeAccent.text : '#64748b',
+                      }}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Restore</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'GRAPHICS' && (
+              <>
+                {/* Graphics Quality: Low | Medium | High | Very High */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-300">
+                      Graphics Quality
+                    </span>
+                    {gfx.preset === 'CUSTOM' && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono text-slate-300">
+                        Custom
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 p-1 rounded-xl instrument-inset">
+                    {QUALITY_LIST.map((qualityId) => {
+                      const meta = GRAPHICS_PRESETS[qualityId];
+                      const locked = !isPro && isProGraphicsPreset(qualityId);
+                      const active = !locked && gfx.preset === qualityId;
+                      return (
+                        <button
+                          key={qualityId}
+                          type="button"
+                          onClick={() => applyQuality(qualityId)}
+                          className="py-2 px-1 rounded-lg text-center border active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-0.5"
+                          style={{
+                            backgroundColor: active
+                              ? activeAccent.softBg
+                              : 'transparent',
+                            borderColor: active
+                              ? activeAccent.border
+                              : 'transparent',
+                            color: active ? activeAccent.text : '#94a3b8',
+                          }}
+                        >
+                          <span className="text-[11px] font-semibold leading-tight">
+                            {meta.label}
+                          </span>
+                          {locked && <ProBadge />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Frame Rate: 30 fps | 60 fps | Unlimited */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-300">
+                      Frame Rate
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {gfx.frameRate === 'UNLIMITED'
+                        ? 'Native max (120Hz/144Hz)'
+                        : `Capped at ${gfx.frameRate} fps`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl instrument-inset">
+                    {FPS_OPTIONS.map((opt) => {
+                      const active = gfx.frameRate === opt.value;
+                      return (
+                        <button
+                          key={String(opt.value)}
+                          type="button"
+                          onClick={() =>
+                            updateGraphics({ frameRate: opt.value })
+                          }
+                          className="py-2 px-2 rounded-lg text-center border active:scale-[0.97] transition-all text-xs font-semibold tabular-nums"
+                          style={{
+                            backgroundColor: active
+                              ? activeAccent.softBg
+                              : 'transparent',
+                            borderColor: active
+                              ? activeAccent.border
+                              : 'transparent',
+                            color: active ? activeAccent.text : '#94a3b8',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Season Atmosphere & Solar Day/Night Sync */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-300">
+                        Season Atmosphere
+                      </span>
+                      {!isPro && <ProBadge />}
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500">
+                      {!isPro
+                        ? 'Pro Engine'
+                        : settings.seasonOverride === 'auto'
+                          ? 'Hemisphere Auto'
+                          : SEASON_PALETTES[settings.seasonOverride].label}
+                    </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-medium text-slate-200">
-                          Solar Sync
+                  <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
+                    {SEASON_OPTIONS.map((opt) => {
+                      const active = isPro && settings.seasonOverride === opt.id;
+                      const seasonColor =
+                        opt.id === 'auto'
+                          ? activeAccent.primary
+                          : SEASON_PALETTES[opt.id].accentColor;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            if (!isPro) {
+                              onOpenPaywall('seasons_engine');
+                              return;
+                            }
+                            onUpdateSettings({ seasonOverride: opt.id });
+                          }}
+                          className="py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border active:scale-[0.97] transition-all"
+                          style={{
+                            backgroundColor: active
+                              ? `${seasonColor}22`
+                              : 'transparent',
+                            borderColor: active
+                              ? `${seasonColor}66`
+                              : 'transparent',
+                            color: active ? seasonColor : '#94a3b8',
+                          }}
+                        >
+                          {opt.id !== 'auto' ? (
+                            <SeasonIcon season={opt.id} className="w-3.5 h-3.5" />
+                          ) : (
+                            <Sparkles className="w-3.5 h-3.5" />
+                          )}
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Solar Day/Night Sync (Moved from General) */}
+                  <div className="p-3 rounded-xl instrument-inset flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-medium text-slate-100">
+                          Solar Day/Night Sync
                         </span>
                         {!isPro && <ProBadge />}
+                        <PreviewChip
+                          label="Solar Day/Night Sync"
+                          onPreview={() => setActivePreviewId('solarSync')}
+                        />
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        Live Sun/Moon horizon arc &amp; solar lighting in Dynamic mode
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Live Sun/Moon horizon arc &amp; Dynamic solar lighting
                       </div>
                     </div>
                     <InstrumentToggle
@@ -495,426 +636,568 @@ export function SettingsModal({
                       }}
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
-                      ariaLabel="Toggle Solar Sync"
+                      ariaLabel="Toggle Solar Day/Night Sync"
                     />
                   </div>
                 </div>
-              </div>
 
-              {/* Update-Safe Day Management: Restore Deleted Days */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300">
-                  Saved day edits
-                </div>
-                <div className="p-3 rounded-lg instrument-inset flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-slate-200">
-                      Restore Deleted Days
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      {deletedDayCount > 0
-                        ? `${deletedDayCount} hidden ${
-                            deletedDayCount === 1 ? 'entry' : 'entries'
-                          } stored safely on-device`
-                        : 'No deleted days · Favorites & renames persist across updates'}
-                    </div>
+                {/* World & Architecture Toggles (6 toggles, each with animated Preview chip) */}
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-300">
+                    World &amp; Architecture
                   </div>
-                  <button
-                    type="button"
-                    disabled={deletedDayCount === 0}
-                    onClick={onRestoreDeletedDays}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap active:scale-[0.97] transition-all disabled:opacity-40"
-                    style={{
-                      backgroundColor:
-                        deletedDayCount > 0
-                          ? activeAccent.softBg
-                          : 'rgba(255,255,255,0.03)',
-                      borderColor:
-                        deletedDayCount > 0
-                          ? activeAccent.border
-                          : 'rgba(255,255,255,0.08)',
-                      color: deletedDayCount > 0 ? activeAccent.text : '#64748b',
-                    }}
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Restore</span>
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-              {/* 1-Tap Quality Presets */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-300">
-                    1-Tap Quality Presets
-                  </span>
-                  {gfx.preset === 'CUSTOM' && (
-                    <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono text-slate-300">
-                      Custom
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5">
-                  {PRESET_LIST.map((presetId) => {
-                    const meta = GRAPHICS_PRESETS[presetId];
-                    const locked = !isPro && isProGraphicsPreset(presetId);
-                    const active = !locked && gfx.preset === presetId;
-                    return (
-                      <button
-                        key={presetId}
-                        type="button"
-                        onClick={() => applyPreset(presetId)}
-                        className="p-2.5 rounded-xl border text-left active:scale-[0.97] transition-all flex flex-col justify-between gap-1"
-                        style={{
-                          backgroundColor: active
-                            ? activeAccent.softBg
-                            : 'rgba(255,255,255,0.025)',
-                          borderColor: active
-                            ? activeAccent.border
-                            : 'rgba(255,255,255,0.08)',
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span
-                            className="text-[11px] font-semibold leading-tight"
-                            style={{ color: active ? activeAccent.text : '#f1f5f9' }}
-                          >
-                            {meta.label}
+                  <div className="p-3 rounded-xl instrument-inset space-y-3">
+                    {/* 1. 3D Buildings & Night Windows */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            3D Buildings &amp; Night Windows
                           </span>
-                          {locked ? (
-                            <ProBadge />
-                          ) : (
-                            active && (
-                              <Check
-                                className="w-3 h-3 shrink-0"
-                                style={{ color: activeAccent.primary }}
-                              />
-                            )
-                          )}
+                          <PreviewChip
+                            label="3D Buildings & Night Windows"
+                            onPreview={() => setActivePreviewId('scenery3D')}
+                          />
                         </div>
-                        <span className="text-[10px] text-slate-400 leading-tight">
-                          {meta.subtitle}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                        <div className="text-[11px] text-slate-400">
+                          Extruded city blocks &amp; lit evening windows
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.scenery3D}
+                        onChange={() =>
+                          updateGraphics({
+                            scenery3D: !settings.graphics.scenery3D,
+                          })
+                        }
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle 3D Buildings and Night Windows"
+                      />
+                    </div>
 
-              {/* 4-Season Engine Controls */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-medium text-slate-300">
-                      Season Atmosphere
-                    </span>
-                    {!isPro && <ProBadge />}
-                  </div>
-                  <span className="text-[10px] font-mono text-slate-500">
-                    {!isPro
-                      ? 'Pro Engine'
-                      : settings.seasonOverride === 'auto'
-                        ? 'Hemisphere Auto'
-                        : `Locked · ${SEASON_PALETTES[settings.seasonOverride].label}`}
-                  </span>
-                </div>
+                    {/* 2. Building Ground Shadows */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            Building Ground Shadows
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="Building Ground Shadows"
+                            onPreview={() =>
+                              setActivePreviewId('buildingShadows')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Soft contact shadows beneath buildings
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.buildingShadows}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('ultra_graphics');
+                            return;
+                          }
+                          updateGraphics({
+                            buildingShadows: !settings.graphics.buildingShadows,
+                          });
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Building Ground Shadows"
+                      />
+                    </div>
 
-                <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
-                  {SEASON_OPTIONS.map((opt) => {
-                    const active = isPro && settings.seasonOverride === opt.id;
-                    const seasonColor =
-                      opt.id === 'auto'
-                        ? activeAccent.primary
-                        : SEASON_PALETTES[opt.id].accentColor;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
+                    {/* 3. Seasonal Weather & Foliage */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            Seasonal Weather &amp; Foliage
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="Seasonal Weather & Foliage"
+                            onPreview={() =>
+                              setActivePreviewId('seasonalDecorations')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Winter snow roofs, seasonal trees &amp; falling
+                          particles
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={displaySettings.seasonalDecorations}
+                        onChange={() => {
                           if (!isPro) {
                             onOpenPaywall('seasons_engine');
                             return;
                           }
-                          onUpdateSettings({ seasonOverride: opt.id });
+                          onUpdateSettings({
+                            seasonalDecorations: !settings.seasonalDecorations,
+                          });
                         }}
-                        className="py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border active:scale-[0.97] transition-all"
-                        style={{
-                          backgroundColor: active
-                            ? `${seasonColor}22`
-                            : 'transparent',
-                          borderColor: active
-                            ? `${seasonColor}66`
-                            : 'transparent',
-                          color: active ? seasonColor : '#94a3b8',
-                        }}
-                      >
-                        {opt.id !== 'auto' ? (
-                          <SeasonIcon season={opt.id} className="w-3.5 h-3.5" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5" />
-                        )}
-                        <span className="truncate">{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="p-3 rounded-xl instrument-inset flex items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-medium text-slate-200">
-                        3D Seasonal Scenery &amp; Particles
-                      </span>
-                      {!isPro && <ProBadge />}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Seasonal Weather and Foliage"
+                      />
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Winter snow roofs, seasonal foliage, 3D props &amp; 60fps weather
+
+                    {/* 4. Water Reflections & Sun Sheen */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            Water Reflections &amp; Sun Sheen
+                          </span>
+                          <PreviewChip
+                            label="Water Reflections & Sun Sheen"
+                            onPreview={() =>
+                              setActivePreviewId('waterReflections')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Animated river &amp; lake solar highlights
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.waterReflections}
+                        onChange={() =>
+                          updateGraphics({
+                            waterReflections: !settings.graphics.waterReflections,
+                          })
+                        }
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Water Reflections and Sun Sheen"
+                      />
+                    </div>
+
+                    {/* 5. 2D Map Detail & Speed Colors */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            2D Map Detail &amp; Speed Colors
+                          </span>
+                          <PreviewChip
+                            label="2D Map Detail & Speed Colors"
+                            onPreview={() =>
+                              setActivePreviewId('cartographic2D')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Architectural footprints &amp; velocity route tinting
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.cartographic2D}
+                        onChange={() =>
+                          updateGraphics({
+                            cartographic2D: !settings.graphics.cartographic2D,
+                          })
+                        }
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle 2D Map Detail and Speed Colors"
+                      />
+                    </div>
+
+                    {/* 6. Tilt-Shift Miniature Lens */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            Tilt-Shift Miniature Lens
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="Tilt-Shift Miniature Lens"
+                            onPreview={() =>
+                              setActivePreviewId('tiltShiftVignette')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Soft top &amp; bottom optical diorama blur
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.tiltShiftVignette}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('ultra_graphics');
+                            return;
+                          }
+                          updateGraphics({
+                            tiltShiftVignette:
+                              !settings.graphics.tiltShiftVignette,
+                          });
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Tilt-Shift Miniature Lens"
+                      />
                     </div>
                   </div>
-                  <InstrumentToggle
-                    checked={displaySettings.seasonalDecorations}
-                    onChange={() => {
-                      if (!isPro) {
-                        onOpenPaywall('seasons_engine');
-                        return;
-                      }
-                      onUpdateSettings({
-                        seasonalDecorations: !settings.seasonalDecorations,
-                      });
-                    }}
-                    accentPrimary={activeAccent.primary}
-                    accentBorder={activeAccent.border}
-                    ariaLabel="Toggle 3D Seasonal Scenery and Particles"
-                  />
-                </div>
-              </div>
-
-              {/* Custom Graphics Toggles */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                  <Sparkles
-                    className="w-3.5 h-3.5"
-                    style={{ color: activeAccent.primary }}
-                  />
-                  <span>Scenery &amp; Post-Processing</span>
                 </div>
 
-                <div className="p-3 rounded-xl instrument-inset space-y-3">
-                  {/* 3D Scenery & Night Window Lights */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs font-medium text-slate-200">
-                        3D Scenery &amp; Night Window Lights
+                {/* Visual Intensity Sliders (4 sliders, each with animated Preview chip) */}
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-300">
+                    Visual Intensity
+                  </div>
+
+                  {/* 7. Route Line Width (2px - 8px, moved from General) */}
+                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-slate-100">
+                          Route Line Width
+                        </span>
+                        <PreviewChip
+                          label="Route Line Width"
+                          onPreview={() => setActivePreviewId('routeWidth')}
+                        />
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        Park canopy relief, rooftop rim-lights &amp; dusk window shimmer
-                      </div>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: activeAccent.text }}
+                      >
+                        {settings.routeWidth}px
+                      </span>
                     </div>
-                    <InstrumentToggle
-                      checked={gfx.scenery3D}
-                      onChange={() =>
-                        updateGraphics({ scenery3D: !gfx.scenery3D })
+                    <input
+                      type="range"
+                      min={2}
+                      max={8}
+                      step={1}
+                      value={settings.routeWidth}
+                      onChange={(e) =>
+                        onUpdateSettings({ routeWidth: Number(e.target.value) })
                       }
-                      accentPrimary={activeAccent.primary}
-                      accentBorder={activeAccent.border}
-                      ariaLabel="Toggle 3D Scenery and Night Window Lights"
+                      className="w-full cursor-pointer"
+                      style={{ accentColor: activeAccent.primary }}
                     />
                   </div>
 
-                  {/* Building Ground Shadows */}
-                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-medium text-slate-200">
-                          Building Ground Shadows
+                  {/* 8. Route Glow & Bloom (0% - 150%) */}
+                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-slate-100">
+                          Route Glow &amp; Bloom
                         </span>
-                        {!isPro && <ProBadge />}
+                        {!isPro && <ProBadge label="PRO >100%" />}
+                        <PreviewChip
+                          label="Route Glow & Bloom"
+                          onPreview={() =>
+                            setActivePreviewId('routeGlowIntensity')
+                          }
+                        />
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        Ambient occlusion contact shadows beneath structures
-                      </div>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: activeAccent.text }}
+                      >
+                        {gfx.routeGlowIntensity}%
+                      </span>
                     </div>
-                    <InstrumentToggle
-                      checked={gfx.buildingShadows}
-                      onChange={() => {
-                        if (!isPro) {
+                    <input
+                      type="range"
+                      min={0}
+                      max={150}
+                      step={5}
+                      value={gfx.routeGlowIntensity}
+                      onChange={(e) => {
+                        const nextVal = Number(e.target.value);
+                        if (!isPro && nextVal > 100) {
+                          updateGraphics({ routeGlowIntensity: 100 });
                           onOpenPaywall('ultra_graphics');
                           return;
                         }
-                        updateGraphics({
-                          buildingShadows: !settings.graphics.buildingShadows,
-                        });
+                        updateGraphics({ routeGlowIntensity: nextVal });
                       }}
-                      accentPrimary={activeAccent.primary}
-                      accentBorder={activeAccent.border}
-                      ariaLabel="Toggle Building Ground Shadows"
+                      className="w-full cursor-pointer"
+                      style={{ accentColor: activeAccent.primary }}
                     />
                   </div>
 
-                  {/* 2D Cartographic Footprints & Speed Tint */}
-                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                  {/* 9. Weather Particle Density (Off - 150%) */}
+                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-slate-100">
+                          Weather Particle Density
+                        </span>
+                        <PreviewChip
+                          label="Weather Particle Density"
+                          onPreview={() =>
+                            setActivePreviewId('particleDensity')
+                          }
+                        />
+                      </div>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: activeAccent.text }}
+                      >
+                        {gfx.particleDensity === 0
+                          ? 'Off'
+                          : `${gfx.particleDensity}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={150}
+                      step={10}
+                      value={gfx.particleDensity}
+                      onChange={(e) =>
+                        updateGraphics({
+                          particleDensity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full cursor-pointer"
+                      style={{ accentColor: activeAccent.primary }}
+                    />
+                  </div>
+
+                  {/* 10. Night Darkness & Street Glow (50% - 130%) */}
+                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-slate-100">
+                          Night Darkness &amp; Street Glow
+                        </span>
+                        <PreviewChip
+                          label="Night Darkness & Street Glow"
+                          onPreview={() => setActivePreviewId('nightIntensity')}
+                        />
+                      </div>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: activeAccent.text }}
+                      >
+                        {gfx.nightIntensity}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={50}
+                      max={130}
+                      step={5}
+                      value={gfx.nightIntensity}
+                      onChange={(e) =>
+                        updateGraphics({
+                          nightIntensity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full cursor-pointer"
+                      style={{ accentColor: activeAccent.primary }}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeTab === 'SOUNDS' && (
+              <>
+                {/* Master Audio & Volume */}
+                <div className="p-3.5 rounded-xl instrument-inset space-y-3">
+                  <div className="flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-slate-200">
-                        2D Cartographic Footprints &amp; Speed Tint
+                      <div className="text-xs font-semibold text-slate-100">
+                        Master Sound Effects
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        Swiss architectural footprints, rail casings &amp; speed gradient
+                        Procedural offline Web Audio feedback &amp; ambience
                       </div>
                     </div>
                     <InstrumentToggle
-                      checked={gfx.cartographic2D}
+                      checked={snd.masterEnabled}
+                      onChange={() => {
+                        const next = !snd.masterEnabled;
+                        updateSounds({ masterEnabled: next });
+                        if (next) playUiFeedback('tap');
+                      }}
+                      accentPrimary={activeAccent.primary}
+                      accentBorder={activeAccent.border}
+                      ariaLabel="Toggle Master Sound Effects"
+                    />
+                  </div>
+
+                  <div className="pt-2.5 border-t border-white/[0.07] space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">Master Volume</span>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: activeAccent.text }}
+                      >
+                        {snd.masterVolume}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      disabled={!snd.masterEnabled}
+                      value={snd.masterVolume}
+                      onChange={(e) =>
+                        updateSounds({ masterVolume: Number(e.target.value) })
+                      }
+                      className="w-full cursor-pointer disabled:opacity-40"
+                      style={{ accentColor: activeAccent.primary }}
+                    />
+                  </div>
+                </div>
+
+                {/* Tactile Haptics & Procedural Audio Channels */}
+                <div className="p-3.5 rounded-xl instrument-inset space-y-3">
+                  {/* Watch-Crown Haptics (Moved from General) */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-medium text-slate-100">
+                        Watch-Crown Haptics
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Mechanical wheel &amp; scrubber detents plus stop pulses
+                      </div>
+                    </div>
+                    <InstrumentToggle
+                      checked={settings.hapticsEnabled}
+                      onChange={() => {
+                        const next = !settings.hapticsEnabled;
+                        onUpdateSettings({ hapticsEnabled: next });
+                        if (next) triggerCrownTick();
+                      }}
+                      accentPrimary={activeAccent.primary}
+                      accentBorder={activeAccent.border}
+                      ariaLabel="Toggle Watch-Crown Haptics"
+                    />
+                  </div>
+
+                  {/* Mechanical Scrubber Ticks */}
+                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                    <div>
+                      <div className="text-xs font-medium text-slate-100">
+                        Mechanical Scrubber Ticks
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Crisp watch-escapement clicks on wheel &amp; ruler drag
+                      </div>
+                    </div>
+                    <InstrumentToggle
+                      checked={snd.scrubberTicks}
+                      onChange={() => {
+                        const next = !snd.scrubberTicks;
+                        updateSounds({ scrubberTicks: next });
+                        if (next) playScrubberTick(0.5);
+                      }}
+                      accentPrimary={activeAccent.primary}
+                      accentBorder={activeAccent.border}
+                      ariaLabel="Toggle Mechanical Scrubber Ticks"
+                    />
+                  </div>
+
+                  {/* Stop Arrival & Mode Chimes */}
+                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                    <div>
+                      <div className="text-xs font-medium text-slate-100">
+                        Stop Arrival &amp; Mode Chimes
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Soft harmonic marimba chime on stops &amp; mode changes
+                      </div>
+                    </div>
+                    <InstrumentToggle
+                      checked={snd.arrivalChimes}
+                      onChange={() => {
+                        const next = !snd.arrivalChimes;
+                        updateSounds({ arrivalChimes: next });
+                        if (next) playArrivalChime('visit');
+                      }}
+                      accentPrimary={activeAccent.primary}
+                      accentBorder={activeAccent.border}
+                      ariaLabel="Toggle Stop Arrival and Mode Chimes"
+                    />
+                  </div>
+
+                  {/* Dynamic Ambient Soundscape */}
+                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                    <div>
+                      <div className="text-xs font-medium text-slate-100">
+                        Dynamic Ambient Soundscape
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Soothing procedural wind &amp; evening tone during
+                        playback
+                      </div>
+                    </div>
+                    <InstrumentToggle
+                      checked={snd.ambientSoundscape}
                       onChange={() =>
-                        updateGraphics({
-                          cartographic2D: !settings.graphics.cartographic2D,
+                        updateSounds({
+                          ambientSoundscape: !snd.ambientSoundscape,
                         })
                       }
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
-                      ariaLabel="Toggle 2D Cartographic Footprints and Speed Tint"
+                      ariaLabel="Toggle Dynamic Ambient Soundscape"
                     />
                   </div>
 
-                  {/* Tilt-Shift Diorama Vignette */}
+                  {/* UI & Cinema Feedback */}
                   <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
                     <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-medium text-slate-200">
-                          Tilt-Shift Diorama Vignette
-                        </span>
-                        {!isPro && <ProBadge />}
+                      <div className="text-xs font-medium text-slate-100">
+                        UI &amp; Cinema Feedback
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        Soft top &amp; bottom optical lens falloff
+                        Subtle clicks on Play/Pause, Cinema Mode &amp; Render
+                        done
                       </div>
                     </div>
                     <InstrumentToggle
-                      checked={gfx.tiltShiftVignette}
+                      checked={snd.uiFeedback}
                       onChange={() => {
-                        if (!isPro) {
-                          onOpenPaywall('ultra_graphics');
-                          return;
-                        }
-                        updateGraphics({
-                          tiltShiftVignette: !settings.graphics.tiltShiftVignette,
-                        });
+                        const next = !snd.uiFeedback;
+                        updateSounds({ uiFeedback: next });
+                        if (next) playUiFeedback('play');
                       }}
                       accentPrimary={activeAccent.primary}
                       accentBorder={activeAccent.border}
-                      ariaLabel="Toggle Tilt-Shift Diorama Vignette"
+                      ariaLabel="Toggle UI and Cinema Feedback"
                     />
                   </div>
                 </div>
-              </div>
+              </>
+            )}
+          </div>
 
-              {/* Route Bloom & Glow Intensity Slider (0% - 150%) */}
-              <div className="p-3 rounded-xl instrument-inset space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-medium text-slate-200">
-                      Route Bloom &amp; Glow Intensity
-                    </span>
-                    {!isPro && <ProBadge label="PRO >100%" />}
-                  </div>
-                  <span
-                    className="font-mono font-semibold tabular-nums"
-                    style={{ color: activeAccent.text }}
-                  >
-                    {gfx.routeGlowIntensity}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={150}
-                  step={5}
-                  value={gfx.routeGlowIntensity}
-                  onChange={(e) => {
-                    const nextVal = Number(e.target.value);
-                    if (!isPro && nextVal > 100) {
-                      updateGraphics({ routeGlowIntensity: 100 });
-                      onOpenPaywall('ultra_graphics');
-                      return;
-                    }
-                    updateGraphics({
-                      routeGlowIntensity: nextVal,
-                    });
-                  }}
-                  className="w-full cursor-pointer"
-                  style={{ accentColor: activeAccent.primary }}
-                />
-                <div className="h-6 rounded-lg bg-[#060911] border border-white/[0.06] flex items-center justify-center px-4 overflow-hidden">
-                  <div
-                    className="w-full rounded-full transition-all"
-                    style={{
-                      height: `${Math.max(2, settings.routeWidth * 0.85)}px`,
-                      backgroundColor: activeAccent.primary,
-                      boxShadow:
-                        gfx.routeGlowIntensity > 0
-                          ? `0 0 ${Math.round(
-                              (gfx.routeGlowIntensity / 100) * 14
-                            )}px ${activeAccent.primary}`
-                          : 'none',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Render Resolution Cap (1.0x / 1.5x / 2.0x DPR) */}
-              <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-300">
-                  Render Resolution Cap (DPR)
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl instrument-inset">
-                  {DPR_OPTIONS.map((opt) => {
-                    const locked = !isPro && opt.value === 2;
-                    const active = !locked && gfx.pixelRatioCap === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => {
-                          if (locked) {
-                            onOpenPaywall('ultra_graphics');
-                            return;
-                          }
-                          updateGraphics({ pixelRatioCap: opt.value });
-                        }}
-                        className="py-2 px-2 rounded-lg text-center border active:scale-[0.97] transition-all"
-                        style={{
-                          backgroundColor: active
-                            ? activeAccent.softBg
-                            : 'transparent',
-                          borderColor: active
-                            ? activeAccent.border
-                            : 'transparent',
-                          color: active ? activeAccent.text : '#94a3b8',
-                        }}
-                      >
-                        <div className="flex items-center justify-center gap-1 text-xs font-mono font-semibold tabular-nums">
-                          <span>{opt.label}</span>
-                          {locked && <ProBadge />}
-                        </div>
-                        <div className="text-[10px] opacity-75">{opt.hint}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Subtle Footer with Semantic Version */}
-        <div className="px-4 py-2.5 border-t border-white/[0.08] flex items-center justify-between text-[11px] text-slate-500">
-          <span>100% client-side · Zero telemetry</span>
-          <span className="font-mono tabular-nums text-slate-400">
-            ChronoMap {APP_VERSION}
-          </span>
+          {/* Subtle Footer with Semantic Version */}
+          <div className="px-4 py-2.5 border-t border-white/[0.08] flex items-center justify-between text-[11px] text-slate-500">
+            <span>100% private · Runs offline</span>
+            <span className="font-mono tabular-nums text-slate-400">
+              ChronoMap {APP_VERSION}
+            </span>
+          </div>
         </div>
       </div>
-    </div>
+
+      {/* Animated 60fps Looping Preview Popup */}
+      <SettingPreviewModal
+        previewId={activePreviewId}
+        onClose={() => setActivePreviewId(null)}
+      />
+    </>
   );
 }

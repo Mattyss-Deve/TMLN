@@ -37,18 +37,34 @@ export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
 export type SeasonOverride = 'auto' | SeasonId;
 export type SeasonalParticleType = 'petals' | 'fireflies' | 'leaves' | 'snow';
 
-export type GraphicsPresetId = 'BATTERY' | 'BALANCED' | 'ULTRA' | 'CUSTOM';
+export type GraphicsQualityId = 'LOW' | 'MEDIUM' | 'HIGH' | 'VERY_HIGH';
+export type GraphicsPresetId = GraphicsQualityId | 'CUSTOM';
 
-export type PixelRatioCap = 1 | 1.5 | 2;
+export type FrameRateCap = 30 | 60 | 'UNLIMITED';
+
+export type PixelRatioCap = 1 | 1.25 | 1.5 | 2;
 
 export interface GraphicsSettings {
   preset: GraphicsPresetId;
-  scenery3D: boolean; // 3D park/forest canopy, rooftop rim-lights & night window shimmer
-  buildingShadows: boolean; // Ground-contact shadows in 3D and 2D
-  cartographic2D: boolean; // 2D architectural footprints, road/rail casings & speed tint
-  tiltShiftVignette: boolean; // Optical top/bottom diorama lens vignette
-  routeGlowIntensity: number; // 0..150 (%)
-  pixelRatioCap: PixelRatioCap; // 1.0, 1.5, 2.0 DPR
+  frameRate: FrameRateCap; // 30 fps | 60 fps | Unlimited (native 120Hz/144Hz)
+  scenery3D: boolean; // 3D Buildings & Night Windows
+  buildingShadows: boolean; // Building Ground Shadows
+  waterReflections: boolean; // Water Reflections & Sun Sheen
+  cartographic2D: boolean; // 2D Map Detail & Speed Colors
+  tiltShiftVignette: boolean; // Tilt-Shift Miniature Lens
+  routeGlowIntensity: number; // Route Glow & Bloom (0..150%)
+  particleDensity: number; // Weather Particle Density (0..150%)
+  nightIntensity: number; // Night Darkness & Street Glow (50..130%)
+  pixelRatioCap: PixelRatioCap; // 1.0, 1.25, 1.5, 2.0 DPR
+}
+
+export interface SoundSettings {
+  masterEnabled: boolean; // Master Sound Effects toggle
+  masterVolume: number; // 0..100 (%)
+  scrubberTicks: boolean; // Mechanical Scrubber Ticks
+  arrivalChimes: boolean; // Stop Arrival & Mode Chimes
+  ambientSoundscape: boolean; // Dynamic Ambient Soundscape
+  uiFeedback: boolean; // UI & Cinema Feedback
 }
 
 export interface AppSettings {
@@ -63,6 +79,7 @@ export interface AppSettings {
   seasonOverride: SeasonOverride;
   seasonalDecorations: boolean;
   graphics: GraphicsSettings;
+  sounds: SoundSettings;
 }
 
 export interface UserDaysMetadata {

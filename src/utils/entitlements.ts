@@ -155,7 +155,7 @@ export function isProAccentTheme(theme: AccentThemeId): boolean {
 }
 
 export function isProGraphicsPreset(preset: NamedGraphicsPresetId): boolean {
-  return preset === 'ULTRA';
+  return preset === 'VERY_HIGH';
 }
 
 /**
@@ -166,30 +166,35 @@ export function sanitizeSettingsForEntitlement(
   settings: AppSettings,
   isPro: boolean
 ): AppSettings {
-  if (isPro) return settings;
+  if (isPro) {
+    return settings.accentTheme === 'CYAN'
+      ? settings
+      : { ...settings, accentTheme: 'CYAN' };
+  }
 
   const mapStyle: MapStyleId = isProMapStyle(settings.mapStyle)
     ? 'DAYLIGHT'
     : settings.mapStyle;
-  const accentTheme: AccentThemeId = isProAccentTheme(settings.accentTheme)
-    ? 'CYAN'
-    : settings.accentTheme;
+  const accentTheme: AccentThemeId = 'CYAN';
 
   const rawGlow = Math.min(100, Math.max(0, settings.graphics.routeGlowIntensity));
   const pixelRatioCap =
     settings.graphics.pixelRatioCap === 2 ? 1.5 : settings.graphics.pixelRatioCap;
 
-  const sanitizedGraphicValues: Omit<GraphicsSettings, 'preset'> = {
+  const sanitizedGraphicValues: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
     scenery3D: settings.graphics.scenery3D,
     buildingShadows: false,
+    waterReflections: settings.graphics.waterReflections,
     cartographic2D: settings.graphics.cartographic2D,
     tiltShiftVignette: false,
     routeGlowIntensity: rawGlow,
+    particleDensity: settings.graphics.particleDensity,
+    nightIntensity: settings.graphics.nightIntensity,
     pixelRatioCap,
   };
 
   const detectedPreset = detectGraphicsPreset(sanitizedGraphicValues);
-  const preset = detectedPreset === 'ULTRA' ? 'BALANCED' : detectedPreset;
+  const preset = detectedPreset === 'VERY_HIGH' ? 'HIGH' : detectedPreset;
 
   return {
     ...settings,
@@ -201,6 +206,7 @@ export function sanitizeSettingsForEntitlement(
     routeGlow: rawGlow > 0,
     graphics: {
       ...sanitizedGraphicValues,
+      frameRate: settings.graphics.frameRate,
       preset,
     },
   };

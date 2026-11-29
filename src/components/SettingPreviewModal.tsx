@@ -1,0 +1,736 @@
+import { useEffect, useRef } from 'react';
+import { Play, X } from 'lucide-react';
+
+export type GraphicsPreviewId =
+  | 'scenery3D'
+  | 'buildingShadows'
+  | 'seasonalDecorations'
+  | 'waterReflections'
+  | 'cartographic2D'
+  | 'tiltShiftVignette'
+  | 'solarSync'
+  | 'routeWidth'
+  | 'routeGlowIntensity'
+  | 'particleDensity'
+  | 'nightIntensity';
+
+interface PreviewMeta {
+  title: string;
+  caption: string;
+  badge: string;
+}
+
+export const GRAPHICS_PREVIEW_META: Record<GraphicsPreviewId, PreviewMeta> = {
+  scenery3D: {
+    title: '3D Buildings & Night Windows',
+    caption:
+      'City blocks extrude smoothly into 3D architecture with warm lit windows shimmering at dusk.',
+    badge: '3D Cityscape',
+  },
+  buildingShadows: {
+    title: 'Building Ground Shadows',
+    caption:
+      'Soft ground-contact ambient occlusion shadows anchor buildings and rotate with the sun.',
+    badge: 'Ground AO',
+  },
+  seasonalDecorations: {
+    title: 'Seasonal Weather & Foliage',
+    caption:
+      'Hemisphere-aware snow roofs, blossom canopies, autumn leaves, and falling weather particles.',
+    badge: '4-Season Engine',
+  },
+  waterReflections: {
+    title: 'Water Reflections & Sun Sheen',
+    caption:
+      'Rivers and lakes shimmer with animated solar highlights from golden sunrise to moonlit night.',
+    badge: 'Solar Sheen',
+  },
+  cartographic2D: {
+    title: '2D Map Detail & Speed Colors',
+    caption:
+      'Flat 2D mode renders crisp building footprints, rail dashes, and velocity-graded route colors.',
+    badge: 'Swiss 2D',
+  },
+  tiltShiftVignette: {
+    title: 'Tilt-Shift Miniature Lens',
+    caption:
+      'Soft optical depth blur at the top and bottom frames transforms routes into a scale diorama.',
+    badge: 'Diorama Lens',
+  },
+  solarSync: {
+    title: 'Solar Day/Night Sync',
+    caption:
+      'Synchronizes the live sun & moon horizon arc, sky dome, and street lighting to playback time.',
+    badge: 'Solar Cycle',
+  },
+  routeWidth: {
+    title: 'Route Line Width',
+    caption:
+      'Adjusts your journey ribbon thickness from a sleek 2px hairline to a bold 8px corridor.',
+    badge: '2px – 8px',
+  },
+  routeGlowIntensity: {
+    title: 'Route Glow & Bloom',
+    caption:
+      'Controls the luminous neon halo radiating around your active route and comet tail.',
+    badge: '0% – 150%',
+  },
+  particleDensity: {
+    title: 'Weather Particle Density',
+    caption:
+      'Scales atmospheric snow, petals, fireflies, and falling leaves from subtle to dense.',
+    badge: 'Off – 150%',
+  },
+  nightIntensity: {
+    title: 'Night Darkness & Street Glow',
+    caption:
+      'Balances deep evening sky contrast against warm golden streetlamp highlights.',
+    badge: '50% – 130%',
+  },
+};
+
+interface SettingPreviewModalProps {
+  previewId: GraphicsPreviewId | null;
+  onClose: () => void;
+}
+
+const LOOP_SECONDS = 3.2;
+
+function easeInOutSine(t: number): number {
+  return -(Math.cos(Math.PI * t) - 1) / 2;
+}
+
+function drawPreviewFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  previewId: GraphicsPreviewId,
+  elapsedSec: number
+): void {
+  const phase = (elapsedSec % LOOP_SECONDS) / LOOP_SECONDS; // 0..1 continuous seamless loop
+  const wave = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2); // 0 -> 1 -> 0 smooth cycle
+  const eased = easeInOutSine(wave);
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Base dark cartographic obsidian canvas
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#090e1a');
+  bg.addColorStop(1, '#060911');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle coordinate grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+  ctx.lineWidth = 1;
+  for (let x = 24; x < w; x += 32) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+  }
+  for (let y = 22; y < h; y += 28) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+
+  switch (previewId) {
+    case 'scenery3D': {
+      // Isometric buildings extruding smoothly upward + evening windows illuminating
+      const buildings = [
+        { x: 46, y: 128, bw: 44, maxH: 58 },
+        { x: 102, y: 136, bw: 54, maxH: 82 },
+        { x: 168, y: 132, bw: 48, maxH: 68 },
+        { x: 228, y: 126, bw: 46, maxH: 52 },
+      ];
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        const bh = 10 + eased * b.maxH;
+        const topY = b.y - bh;
+
+        // Building front face
+        const faceGrad = ctx.createLinearGradient(0, topY, 0, b.y);
+        faceGrad.addColorStop(0, '#1e293b');
+        faceGrad.addColorStop(1, '#0f172a');
+        ctx.fillStyle = faceGrad;
+        ctx.fillRect(b.x, topY, b.bw, bh);
+
+        // 3D side bevel
+        ctx.fillStyle = '#0b1322';
+        ctx.beginPath();
+        ctx.moveTo(b.x + b.bw, topY);
+        ctx.lineTo(b.x + b.bw + 10, topY - 7);
+        ctx.lineTo(b.x + b.bw + 10, b.y - 7);
+        ctx.lineTo(b.x + b.bw, b.y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Rooftop rim
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.moveTo(b.x, topY);
+        ctx.lineTo(b.x + 10, topY - 7);
+        ctx.lineTo(b.x + b.bw + 10, topY - 7);
+        ctx.lineTo(b.x + b.bw, topY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(0.18 + eased * 0.45).toFixed(2)})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Lit evening windows shimmering
+        if (bh > 24) {
+          const rows = Math.floor((bh - 12) / 10);
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < 3; c++) {
+              const twinkle = 0.5 + 0.5 * Math.sin(elapsedSec * 4 + i * 1.9 + r * 2.3 + c);
+              if (twinkle > 0.35) {
+                ctx.fillStyle = `rgba(251, 191, 36, ${(eased * (0.4 + twinkle * 0.55)).toFixed(2)})`;
+                ctx.fillRect(b.x + 7 + c * 11, topY + 7 + r * 10, 6, 4);
+              }
+            }
+          }
+        }
+      }
+      // Subtle cyan street route across base
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(16, 152);
+      ctx.quadraticCurveTo(160, 140, 304, 154);
+      ctx.stroke();
+      break;
+    }
+
+    case 'buildingShadows': {
+      const sunAngle = phase * Math.PI * 2;
+      const dx = Math.cos(sunAngle) * 14 * (0.35 + 0.65 * eased);
+      const dy = Math.sin(sunAngle) * 10 * (0.35 + 0.65 * eased) + 8;
+
+      const blocks = [
+        { x: 54, y: 54, bw: 56, bh: 44 },
+        { x: 138, y: 42, bw: 62, bh: 52 },
+        { x: 222, y: 62, bw: 48, bh: 56 },
+        { x: 96, y: 112, bw: 76, bh: 34 },
+      ];
+
+      // Ground-contact AO shadows
+      for (const b of blocks) {
+        ctx.fillStyle = `rgba(2, 4, 12, ${(0.2 + eased * 0.58).toFixed(2)})`;
+        ctx.fillRect(b.x + dx, b.y + dy, b.bw, b.bh);
+      }
+
+      // Crisp architectural roofs on top
+      for (const b of blocks) {
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(b.x, b.y, b.bw, b.bh);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(b.x, b.y, b.bw, b.bh);
+      }
+
+      // Sun indicator dot orbiting upper corner
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(38 - dx * 0.7, 26 + Math.sin(sunAngle) * 5, 5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'seasonalDecorations': {
+      // Smoothly cycles Winter snow roofs -> Spring blossoms -> Autumn leaves
+      const seasonIdx = Math.floor(phase * 3) % 3; // 0: winter, 1: spring, 2: autumn
+      const roofColor =
+        seasonIdx === 0 ? '#f1f5f9' : seasonIdx === 1 ? '#f9a8d4' : '#d97706';
+      const particleColor =
+        seasonIdx === 0 ? '#e0f2fe' : seasonIdx === 1 ? '#fbcfe8' : '#f59e0b';
+      const label =
+        seasonIdx === 0 ? 'Winter Snow' : seasonIdx === 1 ? 'Spring Blossoms' : 'Autumn Leaves';
+
+      // Stylized park canopy + buildings
+      const buildings = [
+        { x: 40, y: 84, bw: 54, bh: 64 },
+        { x: 132, y: 66, bw: 62, bh: 82 },
+        { x: 224, y: 88, bw: 54, bh: 60 },
+      ];
+      for (const b of buildings) {
+        ctx.fillStyle = '#162235';
+        ctx.fillRect(b.x, b.y, b.bw, b.bh);
+        // Seasonal roof cap / canopy accent
+        ctx.fillStyle = roofColor;
+        ctx.fillRect(b.x - 2, b.y - 5, b.bw + 4, 8);
+      }
+
+      // Drifting seasonal particles
+      for (let i = 0; i < 24; i++) {
+        const px = ((i * 47 + elapsedSec * (28 + (i % 5) * 9)) % (w + 20)) - 10;
+        const py = ((i * 31 + elapsedSec * (34 + (i % 4) * 11)) % (h + 20)) - 10;
+        ctx.fillStyle = particleColor;
+        ctx.globalAlpha = 0.55 + (i % 3) * 0.15;
+        ctx.beginPath();
+        ctx.arc(px, py, seasonIdx === 2 ? 3.2 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(label, 14, 24);
+      break;
+    }
+
+    case 'waterReflections': {
+      // Curving river with animated golden/cyan solar specular reflections
+      const riverGrad = ctx.createLinearGradient(0, 28, w, h - 20);
+      riverGrad.addColorStop(0, '#0f294a');
+      riverGrad.addColorStop(0.5, '#1d4ed8');
+      riverGrad.addColorStop(1, '#0c2340');
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(0, 72);
+      ctx.bezierCurveTo(95, 40, 210, 126, w, 66);
+      ctx.lineTo(w, 128);
+      ctx.bezierCurveTo(210, 184, 95, 102, 0, 134);
+      ctx.closePath();
+      ctx.fillStyle = riverGrad;
+      ctx.fill();
+      ctx.clip();
+
+      // Animated sun-sheen reflection bands gliding across water
+      const sheenX = phase * (w + 140) - 70;
+      const sheen = ctx.createLinearGradient(sheenX - 65, 0, sheenX + 65, 0);
+      sheen.addColorStop(0, 'rgba(251, 191, 36, 0)');
+      sheen.addColorStop(0.5, 'rgba(254, 240, 138, 0.55)');
+      sheen.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(0, 0, w, h);
+
+      // Specular ripple glints
+      for (let i = 0; i < 16; i++) {
+        const rx = ((i * 39 + elapsedSec * 36) % (w + 40)) - 20;
+        const ry = 66 + Math.sin(rx * 0.025) * 26 + ((i % 4) - 1.5) * 11;
+        const alpha = 0.25 + 0.55 * Math.abs(Math.sin(elapsedSec * 3 + i));
+        ctx.strokeStyle = `rgba(254, 243, 199, ${alpha.toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(rx - 10, ry);
+        ctx.lineTo(rx + 10, ry);
+        ctx.stroke();
+      }
+      ctx.restore();
+      break;
+    }
+
+    case 'cartographic2D': {
+      // Swiss flat 2D footprints + dashed rail + velocity-graded route
+      ctx.fillStyle = '#152033';
+      ctx.strokeStyle = '#334866';
+      ctx.lineWidth = 1;
+      const parcels = [
+        [24, 26, 62, 34],
+        [104, 22, 54, 42],
+        [184, 30, 68, 30],
+        [34, 114, 70, 38],
+        [156, 112, 64, 40],
+        [244, 102, 54, 44],
+      ];
+      for (const [x, y, bw, bh] of parcels) {
+        ctx.fillRect(x, y, bw, bh);
+        ctx.strokeRect(x, y, bw, bh);
+      }
+
+      // Dashed rail track
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+      ctx.setLineDash([6, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 154);
+      ctx.lineTo(w, 128);
+      ctx.stroke();
+      ctx.restore();
+
+      // Speed-graded multi-color route (emerald -> cyan -> amber -> rose)
+      const grad = ctx.createLinearGradient(20, 88, w - 20, 88);
+      grad.addColorStop(0, '#10b981');
+      grad.addColorStop(0.38, '#06b6d4');
+      grad.addColorStop(0.72, '#f59e0b');
+      grad.addColorStop(1, '#f43f5e');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(22, 92);
+      ctx.bezierCurveTo(100, 62, 195, 118, w - 22, 74);
+      ctx.stroke();
+
+      // Moving puck dot along curve
+      const px = 22 + phase * (w - 44);
+      const py = 86 - Math.sin(phase * Math.PI * 2) * 14;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'tiltShiftVignette': {
+      // Crisp center city diorama strip with animated top/bottom optical lens blur bands
+      for (let r = 0; r < 5; r++) {
+        const y = 18 + r * 30;
+        const isCenter = r === 2;
+        ctx.globalAlpha = isCenter ? 1 : 1 - eased * 0.62;
+        for (let c = 0; c < 7; c++) {
+          ctx.fillStyle = isCenter ? '#22334d' : '#152033';
+          ctx.fillRect(18 + c * 42, y, 30, 18);
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      // Bright center focal route
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(14, h / 2);
+      ctx.lineTo(w - 14, h / 2);
+      ctx.stroke();
+
+      // Top & bottom miniature lens falloff bands
+      const bandH = 26 + eased * 34;
+      const topGrad = ctx.createLinearGradient(0, 0, 0, bandH);
+      topGrad.addColorStop(0, `rgba(4, 7, 15, ${(0.25 + eased * 0.68).toFixed(2)})`);
+      topGrad.addColorStop(1, 'rgba(4, 7, 15, 0)');
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(0, 0, w, bandH);
+
+      const botGrad = ctx.createLinearGradient(0, h - bandH, 0, h);
+      botGrad.addColorStop(0, 'rgba(4, 7, 15, 0)');
+      botGrad.addColorStop(1, `rgba(4, 7, 15, ${(0.25 + eased * 0.68).toFixed(2)})`);
+      ctx.fillStyle = botGrad;
+      ctx.fillRect(0, h - bandH, w, bandH);
+
+      // Crisp focus zone brackets
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(12, bandH);
+      ctx.lineTo(w - 12, bandH);
+      ctx.moveTo(12, h - bandH);
+      ctx.lineTo(w - 12, h - bandH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      break;
+    }
+
+    case 'solarSync': {
+      // Sky transitions daylight -> golden hour -> starry midnight
+      const sky = ctx.createLinearGradient(0, 0, 0, h);
+      if (eased < 0.5) {
+        const k = eased * 2;
+        sky.addColorStop(0, k < 0.5 ? '#1e4e8c' : '#7c3f2c');
+        sky.addColorStop(1, k < 0.5 ? '#60a5fa' : '#f97316');
+      } else {
+        const k = (eased - 0.5) * 2;
+        sky.addColorStop(0, k < 0.5 ? '#1e293b' : '#050814');
+        sky.addColorStop(1, k < 0.5 ? '#4c1d45' : '#0f172a');
+      }
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+
+      // Stars at night
+      if (eased > 0.55) {
+        const starAlpha = (eased - 0.55) / 0.45;
+        ctx.fillStyle = `rgba(248, 250, 252, ${starAlpha.toFixed(2)})`;
+        for (let i = 0; i < 18; i++) {
+          ctx.fillRect((i * 53 + 17) % w, (i * 29 + 11) % 88, 2, 2);
+        }
+      }
+
+      // Horizon arc & traveling Sun/Moon orb
+      const cx = w / 2;
+      const cy = 132;
+      const rx = 104;
+      const ry = 82;
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, Math.PI, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const arcAngle = Math.PI * (1 - phase);
+      const ox = cx + rx * Math.cos(arcAngle);
+      const oy = cy - ry * Math.sin(arcAngle);
+      const isNight = eased > 0.55;
+      ctx.fillStyle = isNight ? '#c7d2fe' : '#fde047';
+      ctx.beginPath();
+      ctx.arc(ox, oy, 9, 0, Math.PI * 2);
+      ctx.fill();
+
+      // City skyline silhouette + lit streetlamps at night
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 132, w, h - 132);
+      for (let i = 0; i < 9; i++) {
+        const bh = 16 + ((i * 17) % 28);
+        ctx.fillRect(14 + i * 33, 132 - bh, 24, bh);
+      }
+      if (eased > 0.45) {
+        ctx.strokeStyle = `rgba(251, 191, 36, ${((eased - 0.45) * 1.6).toFixed(2)})`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(16, 152);
+        ctx.lineTo(w - 16, 152);
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'routeWidth': {
+      const strokeW = 2 + eased * 6; // 2px -> 8px
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
+      ctx.lineWidth = strokeW * 2.4;
+      ctx.beginPath();
+      ctx.moveTo(28, 128);
+      ctx.bezierCurveTo(108, 36, 206, 140, w - 28, 52);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = strokeW;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1, strokeW * 0.28);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText(`${strokeW.toFixed(1)} px`, 14, 24);
+      break;
+    }
+
+    case 'routeGlowIntensity': {
+      const pct = Math.round(eased * 150); // 0% -> 150%
+      const glowScale = pct / 100;
+      ctx.save();
+      ctx.lineCap = 'round';
+      if (glowScale > 0.02) {
+        ctx.shadowColor = '#22d3ee';
+        ctx.shadowBlur = 4 + glowScale * 24;
+        ctx.strokeStyle = `rgba(34, 211, 238, ${Math.min(0.95, 0.25 + glowScale * 0.55).toFixed(2)})`;
+        ctx.lineWidth = 8 + glowScale * 10;
+        ctx.beginPath();
+        ctx.moveTo(28, 126);
+        ctx.bezierCurveTo(110, 38, 208, 138, w - 28, 52);
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(28, 126);
+      ctx.bezierCurveTo(110, 38, 208, 138, w - 28, 52);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText(`Bloom ${pct}%`, 14, 24);
+      break;
+    }
+
+    case 'particleDensity': {
+      const densityPct = Math.round(eased * 150);
+      const count = Math.round((densityPct / 150) * 56);
+      for (let i = 0; i < count; i++) {
+        const px = ((i * 59 + elapsedSec * (32 + (i % 5) * 10)) % (w + 16)) - 8;
+        const py = ((i * 37 + elapsedSec * (38 + (i % 4) * 12)) % (h + 16)) - 8;
+        const r = 1.6 + (i % 3) * 1.1;
+        ctx.fillStyle = i % 3 === 0 ? '#fbcfe8' : '#e0f2fe';
+        ctx.globalAlpha = 0.4 + (i % 4) * 0.14;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText(densityPct === 0 ? 'Off' : `${densityPct}% Density`, 14, 24);
+      break;
+    }
+
+    case 'nightIntensity': {
+      const pct = Math.round(50 + eased * 80); // 50% -> 130%
+      const nightAlpha = 0.25 + eased * 0.62;
+      ctx.fillStyle = `rgba(3, 6, 16, ${nightAlpha.toFixed(2)})`;
+      ctx.fillRect(0, 0, w, h);
+
+      // Glowing arterial street grid brightening with night intensity
+      ctx.save();
+      ctx.shadowColor = '#f59e0b';
+      ctx.shadowBlur = 4 + eased * 14;
+      ctx.strokeStyle = `rgba(251, 191, 36, ${(0.3 + eased * 0.68).toFixed(2)})`;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(20, 62);
+      ctx.lineTo(w - 20, 62);
+      ctx.moveTo(20, 122);
+      ctx.lineTo(w - 20, 122);
+      ctx.moveTo(96, 18);
+      ctx.lineTo(96, h - 16);
+      ctx.moveTo(214, 18);
+      ctx.lineTo(214, h - 16);
+      ctx.stroke();
+      ctx.restore();
+
+      // Streetlamp intersection pools
+      for (const [ix, iy] of [
+        [96, 62],
+        [214, 62],
+        [96, 122],
+        [214, 122],
+      ]) {
+        const glow = ctx.createRadialGradient(ix, iy, 1, ix, iy, 18 + eased * 10);
+        glow.addColorStop(0, `rgba(254, 240, 138, ${(0.38 + eased * 0.55).toFixed(2)})`);
+        glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(ix, iy, 28, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#fde68a';
+      ctx.fillText(`Night Glow ${pct}%`, 14, 24);
+      break;
+    }
+  }
+}
+
+export function SettingPreviewModal({
+  previewId,
+  onClose,
+}: SettingPreviewModalProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    if (!previewId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewId, onClose]);
+
+  useEffect(() => {
+    if (!previewId) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const logicalW = 320;
+    const logicalH = 176;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(logicalW * dpr);
+    canvas.height = Math.round(logicalH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    let rafId: number | null = null;
+    const startedMs = performance.now();
+
+    const tick = (nowMs: number) => {
+      drawPreviewFrame(
+        ctx,
+        logicalW,
+        logicalH,
+        previewId,
+        (nowMs - startedMs) / 1000
+      );
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [previewId]);
+
+  if (!previewId) return null;
+
+  const meta = GRAPHICS_PREVIEW_META[previewId];
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center p-5 bg-black/70 backdrop-blur-sm cursor-pointer"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${meta.title} Preview`}
+    >
+      <div
+        className="w-full max-w-[356px] rounded-2xl border border-white/[0.14] overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
+        style={{ backgroundColor: 'rgba(10, 13, 20, 0.94)' }}
+        onClick={onClose}
+      >
+        {/* Header */}
+        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-[11px] font-mono font-semibold text-cyan-200 shrink-0">
+              <Play className="w-2.5 h-2.5 fill-current" />
+              <span>{meta.badge}</span>
+            </span>
+            <h3 className="text-[14px] font-semibold text-white truncate">
+              {meta.title}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
+            className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08]"
+            aria-label="Close preview"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Dedicated 60fps Seamless Loop Canvas */}
+        <div className="p-3.5 space-y-3">
+          <div className="rounded-xl overflow-hidden border border-white/[0.1] bg-[#060911]">
+            <canvas
+              ref={canvasRef}
+              className="w-full h-[176px] block"
+              aria-hidden="true"
+            />
+          </div>
+
+          <p className="text-[13px] text-slate-300 leading-relaxed">
+            {meta.caption}
+          </p>
+
+          <div className="text-center text-[11px] font-mono text-slate-500">
+            Tap anywhere to close
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -40,6 +40,7 @@ import {
   type SeasonState,
 } from '../utils/seasons';
 import { ACCENT_THEMES } from '../utils/settings';
+import { playArrivalChime } from '../utils/soundEngine';
 import {
   computeSolarAtmosphere,
   computeSolarState,
@@ -587,32 +588,55 @@ function applyDynamicCityLighting(
   atmo: SolarAtmosphere,
   roads: CachedRoadLayer[],
   water: CachedWaterLayer[],
-  labels: CachedLabelLayer[]
+  labels: CachedLabelLayer[],
+  graphics: GraphicsSettings
 ): void {
   const { veil, city } = atmo;
+  const nightScale = clamp((graphics.nightIntensity ?? 100) / 100, 0.5, 1.3);
 
   // 1. Full-world atmosphere veil beneath roads, buildings, labels & routes
   if (map.getLayer('chronomap-solar-veil')) {
     try {
+      const scaledVeilOpacity = Number(
+        clamp(veil.opacity * nightScale, 0, 0.96).toFixed(3)
+      );
       map.setPaintProperty('chronomap-solar-veil', 'background-color', veil.color);
-      map.setPaintProperty('chronomap-solar-veil', 'background-opacity', veil.opacity);
+      map.setPaintProperty(
+        'chronomap-solar-veil',
+        'background-opacity',
+        scaledVeilOpacity
+      );
     } catch {
       // Ignore transient style errors
     }
   }
 
-  // 2. River & Water Specular Sheen (golden at sunrise/sunset, azure at noon, moonlit navy at night)
+  // 2. River & Water Specular Sheen (controlled by Water Reflections & Sun Sheen toggle)
   for (const w of water) {
     if (!map.getLayer(w.id)) continue;
     try {
-      map.setPaintProperty(w.id, 'fill-color', city.waterColor);
+      if (graphics.waterReflections) {
+        map.setPaintProperty(w.id, 'fill-color', city.waterColor);
+      } else if (w.originalColor !== undefined) {
+        map.setPaintProperty(
+          w.id,
+          'fill-color',
+          w.originalColor as maplibregl.ExpressionSpecification | string
+        );
+      }
     } catch {
       // Skip incompatible water layers
     }
   }
 
-  // 3. Lit city streets (golden streetlamp glow as elevation drops below 4°)
-  const lightUpStreets = city.roadNightMix > 0.02;
+  // 3. Lit city streets (golden streetlamp glow as elevation drops below 4°, scaled by Night Intensity)
+  const lightUpStreets = city.roadNightMix * nightScale > 0.02;
+  const boostedArterial =
+    nightScale > 1.05
+      ? blendHexColor(city.arterialRoadColor, '#fef08a', clamp((nightScale - 1) * 0.9, 0, 0.35))
+      : nightScale < 0.95
+        ? blendHexColor(city.arterialRoadColor, '#334155', clamp((1 - nightScale) * 0.85, 0, 0.45))
+        : city.arterialRoadColor;
   for (const road of roads) {
     if (!map.getLayer(road.id)) continue;
     try {
@@ -620,7 +644,7 @@ function applyDynamicCityLighting(
         map.setPaintProperty(
           road.id,
           'line-color',
-          road.isArterial ? city.arterialRoadColor : city.minorRoadColor
+          road.isArterial ? boostedArterial : city.minorRoadColor
         );
       } else if (road.originalColor !== undefined) {
         map.setPaintProperty(
@@ -1372,6 +1396,7 @@ export function MapCanvas({
         const arrivedAtVisit = curVisitId !== null && curVisitId !== prevHaptic.visitId;
         if (modeChanged || arrivedAtVisit) {
           triggerSegmentPulse();
+          playArrivalChime(arrivedAtVisit ? 'visit' : 'mode');
         }
       }
       lastHapticRef.current = {
@@ -1493,7 +1518,8 @@ export function MapCanvas({
               atmo,
               cachedRoadLayersRef.current,
               cachedWaterLayersRef.current,
-              cachedLabelLayersRef.current
+              cachedLabelLayersRef.current,
+              curSettings.graphics
             );
 
             applySeasonalMapGrading(
@@ -1538,11 +1564,14 @@ export function MapCanvas({
         ) {
           lastWindowShimmerMsRef.current = nowPerf;
           const duskFactor = clamp((6 - solar.elevationDeg) / 14, 0, 1);
+          const nightScale = clamp(curSettings.graphics.nightIntensity / 100, 0.5, 1.3);
           const shimmerPhase = isDeterministic
             ? frame.progress * Math.PI * 10
             : nowPerf * 0.0022;
           const shimmer = 0.86 + 0.14 * Math.sin(shimmerPhase);
-          const windowOpacity = Number((duskFactor * 0.44 * shimmer).toFixed(3));
+          const windowOpacity = Number(
+            clamp(duskFactor * 0.44 * nightScale * shimmer, 0, 0.72).toFixed(3)
+          );
           try {
             map.setPaintProperty(
               'chronomap-3d-window-lights',
@@ -3038,7 +3067,9 @@ export function MapCanvas({
     settings.seasonalDecorations,
     settings.graphics.scenery3D,
     settings.graphics.buildingShadows,
+    settings.graphics.waterReflections,
     settings.graphics.cartographic2D,
+    settings.graphics.nightIntensity,
     styleRevision,
     controller,
     updateActiveRouteTrail,

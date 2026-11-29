@@ -136,20 +136,21 @@ describe('Engine-Level Free vs. Pro Feature Enforcement', () => {
     expect(isProAccentTheme('EMERALD')).toBe(true);
     expect(isProAccentTheme('AMBER')).toBe(true);
 
-    expect(isProGraphicsPreset('BATTERY')).toBe(false);
-    expect(isProGraphicsPreset('BALANCED')).toBe(false);
-    expect(isProGraphicsPreset('ULTRA')).toBe(true);
+    expect(isProGraphicsPreset('LOW')).toBe(false);
+    expect(isProGraphicsPreset('MEDIUM')).toBe(false);
+    expect(isProGraphicsPreset('HIGH')).toBe(false);
+    expect(isProGraphicsPreset('VERY_HIGH')).toBe(true);
   });
 
   it('sanitizes Pro settings down to Free equivalents when isPro === false', () => {
     const proSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
       mapStyle: 'DYNAMIC',
-      accentTheme: 'CRIMSON',
+      accentTheme: 'CYAN',
       solarSync: true,
       seasonOverride: 'winter',
       seasonalDecorations: true,
-      graphics: buildGraphicsPreset('ULTRA'),
+      graphics: buildGraphicsPreset('VERY_HIGH', 'UNLIMITED'),
     };
 
     const freeEnforced = sanitizeSettingsForEntitlement(proSettings, false);
@@ -161,7 +162,8 @@ describe('Engine-Level Free vs. Pro Feature Enforcement', () => {
     expect(freeEnforced.graphics.tiltShiftVignette).toBe(false);
     expect(freeEnforced.graphics.routeGlowIntensity).toBe(100);
     expect(freeEnforced.graphics.pixelRatioCap).toBe(1.5);
-    expect(freeEnforced.graphics.preset).not.toBe('ULTRA');
+    expect(freeEnforced.graphics.frameRate).toBe('UNLIMITED');
+    expect(freeEnforced.graphics.preset).not.toBe('VERY_HIGH');
 
     // Pro users retain full settings untouched
     const proRetained = sanitizeSettingsForEntitlement(proSettings, true);
