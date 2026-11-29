@@ -52,8 +52,8 @@ interface PlaybackDockProps {
   onToggleLoop: () => void;
   onExportPostcard: () => void;
   isExportingPostcard: boolean;
-  onExportReel: () => void;
-  isExportingReel: boolean;
+  onOpenRenderStudio: () => void;
+  isRenderStudioActive: boolean;
 }
 
 function buildVelocitySparkline(trip: Trip): {
@@ -147,8 +147,8 @@ export function PlaybackDock({
   onToggleLoop,
   onExportPostcard,
   isExportingPostcard,
-  onExportReel,
-  isExportingReel,
+  onOpenRenderStudio,
+  isRenderStudioActive,
 }: PlaybackDockProps) {
   const dialRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -285,7 +285,7 @@ export function PlaybackDock({
         : false;
   };
 
-  const hasOverflowIndicator = frame.loop || isExportingPostcard || isExportingReel;
+  const hasOverflowIndicator = frame.loop || isExportingPostcard;
 
   return (
     <div
@@ -488,6 +488,25 @@ export function PlaybackDock({
             )}
           </div>
 
+          {/* Prominent High-Craft Render Studio Entry Button */}
+          <button
+            type="button"
+            disabled={isExportingPostcard || isRenderStudioActive}
+            onClick={onOpenRenderStudio}
+            className="h-9 px-2.5 sm:px-3 rounded-lg border flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-[0.96] hover:brightness-110 transition-all shrink-0 disabled:opacity-50"
+            style={{
+              backgroundColor: accent.softBg,
+              borderColor: accent.border,
+              color: accent.text,
+              boxShadow: `0 0 16px ${accent.glow}`,
+            }}
+            title="Open Render Studio (Video Length, Graphics, Scale, FPS)"
+            aria-label="Open Render Studio"
+          >
+            <Film className="w-3.5 h-3.5 shrink-0" style={{ color: accent.primary }} />
+            <span>Render</span>
+          </button>
+
           {/* Expand / Collapse Drawer Chevron when auto-breathing compact */}
           {isAutoCompact && (
             <button
@@ -547,11 +566,11 @@ export function PlaybackDock({
                       : 'rgba(255,255,255,0.075)',
                     color: menuOpen ? accent.text : '#cbd5e1',
                   }}
-                  title="More actions (Loop, Postcard, 9:16 Reel)"
+                  title="More actions (Loop, Share Card)"
                   aria-label="More playback and export actions"
                   aria-expanded={menuOpen}
                 >
-                  {isExportingPostcard || isExportingReel ? (
+                  {isExportingPostcard ? (
                     <Loader2
                       className="w-3.5 h-3.5 animate-spin"
                       style={{ color: accent.primary }}
@@ -591,7 +610,7 @@ export function PlaybackDock({
 
                     <button
                       type="button"
-                      disabled={isExportingPostcard || isExportingReel}
+                      disabled={isExportingPostcard || isRenderStudioActive}
                       onClick={() => {
                         setMenuOpen(false);
                         onExportPostcard();
@@ -612,10 +631,10 @@ export function PlaybackDock({
 
                     <button
                       type="button"
-                      disabled={isExportingReel || isExportingPostcard}
+                      disabled={isRenderStudioActive || isExportingPostcard}
                       onClick={() => {
                         setMenuOpen(false);
-                        onExportReel();
+                        onOpenRenderStudio();
                       }}
                       className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
                     >
@@ -624,10 +643,10 @@ export function PlaybackDock({
                           className="w-3.5 h-3.5"
                           style={{ color: accent.primary }}
                         />
-                        <span>Export Reel</span>
+                        <span>Render Studio</span>
                       </span>
                       <span className="text-[10px] font-mono text-slate-400">
-                        9:16 12s
+                        MP4 / WebM
                       </span>
                     </button>
                   </div>

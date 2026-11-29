@@ -128,6 +128,107 @@ export interface ReelExportProgress {
   stage: string;
 }
 
+export type RenderAspectRatio = '9:16' | '16:9' | '1:1';
+export type RenderResolutionTier = '720p' | '1080p';
+export type RenderBitrateBps = 6_000_000 | 12_000_000 | 20_000_000;
+export type RenderFps = 24 | 30 | 60;
+export type RenderTrimRange = 'FULL_DAY' | 'ACTIVE_JOURNEY';
+export type RenderMapStyleChoice = 'CURRENT' | MapStyleId;
+export type RenderCameraRig =
+  | 'DRONE_CHASE'
+  | 'DIRECTOR_ORBIT'
+  | 'TOP_DOWN'
+  | 'CINEMATIC_SWEEP';
+export type RenderCameraPitch = 'AUTO' | 0 | 35 | 55 | 65;
+export type RenderMotionCurve = 'SMOOTH_EASE' | 'LINEAR' | 'SPEED_ADAPTIVE';
+
+export interface RenderOverlayToggles {
+  title: boolean;
+  clock: boolean;
+  speed: boolean;
+  distance: boolean;
+  modeBadge: boolean;
+  watermark: boolean;
+}
+
+export interface RenderStudioConfig {
+  durationSeconds: number; // 5..120
+  trimRange: RenderTrimRange;
+  compressLongStops: boolean;
+  aspectRatio: RenderAspectRatio;
+  resolution: RenderResolutionTier;
+  bitrateBps: RenderBitrateBps;
+  mapStyle: RenderMapStyleChoice;
+  enable3D: boolean;
+  bloomMultiplier: number; // 0.5..2.0
+  cameraRig: RenderCameraRig;
+  animationScale: number; // 0.7 (Corridor) .. 1.4 (Street)
+  cameraPitch: RenderCameraPitch;
+  motionCurve: RenderMotionCurve;
+  fps: RenderFps;
+  overlays: RenderOverlayToggles;
+}
+
+export interface DeterministicCameraConfig {
+  rig: RenderCameraRig;
+  animationScale: number;
+  pitch: RenderCameraPitch;
+  enable3D: boolean;
+  frameIndex: number;
+  totalFrames: number;
+  bounds: [[number, number], [number, number]];
+}
+
+export interface RenderDiagnostics {
+  stage: string;
+  currentFrame: number;
+  totalFrames: number;
+  percent: number;
+  elapsedMs: number;
+  etaMs: number;
+  effectiveFps: number;
+  codecLabel: string;
+  bitrateBps: number;
+  thumbnailDataUrl: string | null;
+}
+
+export interface RenderExportResult {
+  blob: Blob;
+  objectUrl: string;
+  fileName: string;
+  mimeType: string;
+  extension: 'mp4' | 'webm';
+  codecLabel: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  totalFrames: number;
+  durationSeconds: number;
+  fps: RenderFps;
+  elapsedMs: number;
+}
+
+export interface MapCanvasRenderHandle {
+  getCanvas: () => HTMLCanvasElement | null;
+  prestageCorridor: (
+    bounds: [[number, number], [number, number]],
+    options: {
+      styleOverride?: MapStyleId;
+      enable3D: boolean;
+      bloomMultiplier: number;
+      timeoutMs?: number;
+    },
+    signal?: AbortSignal
+  ) => Promise<void>;
+  seekDeterministicFrame: (
+    progress: number,
+    cameraConfig: DeterministicCameraConfig,
+    styleOverride?: MapStyleId,
+    bloomMultiplier?: number
+  ) => Promise<TelemetryFrame | null>;
+  restoreInteractiveState: (restoreProgress: number) => Promise<void>;
+}
+
 export interface Waypoint {
   lat: number;
   lng: number;

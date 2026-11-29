@@ -1,11 +1,15 @@
-# ChronoMap — Private Google Timeline Replay (`v1.8.0`)
+# ChronoMap — Private Google Timeline Replay (`v1.9.0`)
 
 A privacy-first, 100% client-side web application, installable PWA, and Capacitor Android app for importing Google Timeline `.json` exports and replaying journeys with a 60fps MapLibre GL animation engine. Zero location data ever leaves the device.
 
 ## Features
 
+- **Deterministic Render Studio Engine (`src/engine/renderEngine.ts`, `src/components/RenderStudioModal.tsx`, `src/components/MapCanvas.tsx`)**
+  - **Main Map Entry & Live Safe-Zone Crop Guide:** Prominent **Render** button directly in `PlaybackDock` opens the three-state studio bottom sheet while displaying a centered translucent **Safe-Zone Crop Frame** (`9:16`, `16:9`, or `1:1`) with rule-of-thirds guides over the live map.
+  - **Deterministic Frame-Stepping Capture:** Pre-stages corridor tiles (`2.5s` cap), steps `MapCanvas` synchronously via `seekDeterministicFrame` without React state throttling, composites high-DPI vector HUD overlays onto an offscreen master canvas, and commits exact frames via `captureStream(0)` + `videoTrack.requestFrame()` using hardware-supported **H.264 MP4** (`video/mp4;codecs=avc1`) or **VP9/VP8 WebM** at `6M` / `12M` / `20M` bps.
+  - **Studio Controls & Pre-Flight Telemetry:** Full controls for **Length** (`10s`/`15s`/`30s`/`60s` + `5s–120s` custom slider, `Full Day` vs `Active Journey` trim, and **Compress Long Stops** `> 3 min → 0.8s`), **Graphics** (`9:16`/`16:9`/`1:1`, `720p`/`1080p`, bitrate, map style override, 3D scenery toggle, `0.5x–2.0x` route bloom), **Animation Scale** (`Drone Chase`, `Director Orbit`, `Tactical Top-Down`, `Cinematic Sweep`, `0.7x–1.4x` zoom scale, pitch `Auto`/`0°`/`35°`/`55°`/`65°`, `Smooth Ease`/`Linear`/`Speed-Adaptive` motion curves), and **FPS & HUD** (`24`/`30`/`60 fps` + individual toggle chips for Title, Clock, Speed, Distance, Mode Badge, Watermark), with live Pre-Flight dimensions/frames/size/ETA, Active Render Monitor (live thumbnail + circular gauge + cancel), and inline `<video>` Export & Share state.
 - **Flagship Editorial Launch Hub (`src/components/LaunchScreen.tsx`, `src/data/pragueDemo.ts`)**
-  - Animated dark cartographic coordinate grid and glowing amber/cyan trajectory arcs behind the custom ChronoMap emblem and crisp `v1.8.0` badge.
+  - Animated dark cartographic coordinate grid and glowing amber/cyan trajectory arcs behind the custom ChronoMap emblem and crisp `v1.9.0` badge.
   - Three tactile entry cards: **Resume Saved Timeline** (auto-detected from IndexedDB with total days, total distance, and date range), **Import Google `Timeline.json`** (`100% On-Device • Offline Private`), and **Interactive Prague Preview** (3-day multi-modal Golden Hour to City Lights showcase).
   - Subtle **Home** launcher icon in the top HUD strip lets you return to the Launch Hub anytime.
 - **Split-Screen iPhone-Style 3D Wheel Date Selector & Live Day Inspector (`src/components/TripSidebar.tsx`, `src/workers/timeline.worker.ts`)**

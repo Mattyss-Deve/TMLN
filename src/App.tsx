@@ -8,7 +8,6 @@ import {
   Compass,
   Crosshair,
   Eye,
-  Film,
   Flame,
   Hand,
   Home,
@@ -26,6 +25,10 @@ import { CinemaOverlay } from './components/CinemaOverlay';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
 import { PlaybackDock } from './components/PlaybackDock';
+import {
+  RenderStudioModal,
+  type RenderStudioStage,
+} from './components/RenderStudioModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
@@ -33,13 +36,22 @@ import { ToastNotification } from './components/ToastNotification';
 import { TripSidebar } from './components/TripSidebar';
 import { createPragueDemoTimelineJson } from './data/pragueDemo';
 import { AnimationController } from './engine/animationController';
+import {
+  createDefaultRenderConfig,
+  downloadRenderedVideo,
+  runDeterministicRender,
+  shareRenderedVideo,
+} from './engine/renderEngine';
 import type {
   AppSettings,
   CachedTimelineSummary,
   CameraMode,
   CorridorStagingState,
+  MapCanvasRenderHandle,
   MapStyleId,
-  ReelExportProgress,
+  RenderDiagnostics,
+  RenderExportResult,
+  RenderStudioConfig,
   SpeedPreset,
   TelemetryFrame,
   TimelineSummaryIndex,
@@ -53,7 +65,6 @@ import { formatDistance, formatSchemaName } from './utils/format';
 import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
 import { setHapticsEnabled, triggerSuccessPulse } from './utils/haptics';
 import { exportRoutePostcard } from './utils/postcard';
-import { exportVideoReel } from './utils/reelExporter';
 import { ACCENT_THEMES, loadSettings, saveSettings } from './utils/settings';
 import {
   getSavedTimelinePresenceFromIndexedDB,
@@ -122,14 +133,20 @@ export default function App() {
   const [isRestoringCache, setIsRestoringCache] = useState(false);
   const [isExportingPostcard, setIsExportingPostcard] = useState(false);
 
-  const [reelProgress, setReelProgress] = useState<ReelExportProgress>({
-    active: false,
-    percent: 0,
-    frame: 0,
-    totalFrames: 360,
-    stage: '',
-  });
-  const reelAbortRef = useRef<AbortController | null>(null);
+  // Render Studio v1.9.0 state
+  const [renderStudioOpen, setRenderStudioOpen] = useState(false);
+  const [renderStudioStage, setRenderStudioStage] =
+    useState<RenderStudioStage>('CONFIG');
+  const [renderConfig, setRenderConfig] = useState<RenderStudioConfig>(() =>
+    createDefaultRenderConfig(settings.enable3D)
+  );
+  const [renderDiagnostics, setRenderDiagnostics] =
+    useState<RenderDiagnostics | null>(null);
+  const [renderResult, setRenderResult] = useState<RenderExportResult | null>(null);
+  const renderAbortRef = useRef<AbortController | null>(null);
+  const renderHandleRef = useRef<MapCanvasRenderHandle | null>(null);
+
+  const isRenderActive = renderStudioOpen && renderStudioStage === 'RENDERING';
 
   const [cinemaMode, setCinemaMode] = useState(false);
   const [cinemaPulseIcon, setCinemaPulseIcon] = useState<'play' | 'pause' | null>(null);
@@ -334,7 +351,7 @@ export default function App() {
 
   // Cinema Mode enter/exit with Android Back (`popstate`) support
   const enterCinemaMode = useCallback(() => {
-    if (!activeTrip || reelProgress.active || showLaunchHub) return;
+    if (!activeTrip || renderStudioOpen || showLaunchHub) return;
     setIsSettingsOpen(false);
     setIsStatsOpen(false);
     setCinemaMode(true);
@@ -346,7 +363,7 @@ export default function App() {
         // Ignore history restrictions
       }
     }
-  }, [activeTrip, reelProgress.active, showLaunchHub]);
+  }, [activeTrip, renderStudioOpen, showLaunchHub]);
 
   const exitCinemaMode = useCallback((fromPopState = false) => {
     setCinemaMode(false);
@@ -389,14 +406,14 @@ export default function App() {
   }, [controller]);
 
   const handleMapSingleTap = useCallback(() => {
-    if (reelProgress.active || isSettingsOpen || isStatsOpen || showLaunchHub) return;
+    if (renderStudioOpen || isSettingsOpen || isStatsOpen || showLaunchHub) return;
     if (cinemaMode) {
       exitCinemaMode(false);
     } else if (activeTrip) {
       enterCinemaMode();
     }
   }, [
-    reelProgress.active,
+    renderStudioOpen,
     isSettingsOpen,
     isStatsOpen,
     showLaunchHub,
@@ -648,7 +665,7 @@ export default function App() {
   }, [showHeatmap, heatmapGeoJson, getHeatmap, pushToast]);
 
   const handleExportPostcard = useCallback(async () => {
-    if (!activeTrip || isExportingPostcard || reelProgress.active) return;
+    if (!activeTrip || isExportingPostcard || isRenderActive) return;
     const map = mapInstanceRef.current;
     if (!map) {
       pushToast('error', 'Map not ready', 'Wait for the map canvas to finish loading.');
@@ -690,111 +707,172 @@ export default function App() {
   }, [
     activeTrip,
     isExportingPostcard,
-    reelProgress.active,
+    isRenderActive,
     settings.units,
     settings.accentTheme,
     pushToast,
   ]);
 
-  const handleCancelReel = useCallback(() => {
-    reelAbortRef.current?.abort();
+  // Revoke previous rendered video ObjectURL on cleanup / reset
+  const revokeRenderResultUrl = useCallback((res: RenderExportResult | null) => {
+    if (res?.objectUrl) {
+      try {
+        URL.revokeObjectURL(res.objectUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+    }
   }, []);
 
-  const handleExportReel = useCallback(async () => {
-    if (!activeTrip || reelProgress.active || isExportingPostcard) return;
-    const map = mapInstanceRef.current;
-    if (!map) {
+  useEffect(() => {
+    return () => {
+      renderAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleOpenRenderStudio = useCallback(() => {
+    if (!activeTrip || isRenderActive) return;
+    controller.pause();
+    setSidebarOpen(false);
+    setIsSettingsOpen(false);
+    setIsStatsOpen(false);
+    setRenderConfig((prev) => ({ ...prev, enable3D: settings.enable3D }));
+    setRenderStudioStage('CONFIG');
+    setRenderStudioOpen(true);
+  }, [activeTrip, isRenderActive, controller, settings.enable3D]);
+
+  const handleCloseRenderStudio = useCallback(() => {
+    if (renderStudioStage === 'RENDERING') {
+      renderAbortRef.current?.abort();
+      return;
+    }
+    setRenderResult((prev) => {
+      revokeRenderResultUrl(prev);
+      return null;
+    });
+    setRenderDiagnostics(null);
+    setRenderStudioStage('CONFIG');
+    setRenderStudioOpen(false);
+  }, [renderStudioStage, revokeRenderResultUrl]);
+
+  const handleUpdateRenderConfig = useCallback(
+    (patch: Partial<RenderStudioConfig>) => {
+      setRenderConfig((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
+
+  const handleCancelRender = useCallback(() => {
+    renderAbortRef.current?.abort();
+  }, []);
+
+  const handleStartRender = useCallback(async () => {
+    if (!activeTrip || isRenderActive) return;
+    const handle = renderHandleRef.current;
+    if (!handle) {
       pushToast('error', 'Map not ready', 'Wait for the map canvas to finish loading.');
       return;
     }
 
     const abortController = new AbortController();
-    reelAbortRef.current = abortController;
+    renderAbortRef.current = abortController;
+    const initialProgress = controller.getSnapshot()?.progress ?? 0;
 
-    const prevEnable3D = settings.enable3D;
-    const prevCameraMode = cameraMode;
-    const prevSidebar = sidebarOpen;
-    const prevProgress = controller.getSnapshot()?.progress ?? 0;
-
-    setReelProgress({
-      active: true,
-      percent: 2,
-      frame: 0,
-      totalFrames: 360,
-      stage: 'Preparing 3D Drone Chase view...',
+    setRenderResult((prev) => {
+      revokeRenderResultUrl(prev);
+      return null;
     });
-
-    if (!prevEnable3D) {
-      handleUpdateSettings({ enable3D: true });
-    }
-    setCameraMode('DRONE');
-    if (prevSidebar) {
-      setSidebarOpen(false);
-    }
+    setRenderDiagnostics(null);
+    setRenderStudioStage('RENDERING');
+    setSidebarOpen(false);
 
     try {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
-
-      const outcome = await exportVideoReel({
-        map,
-        controller,
+      const exportResult = await runDeterministicRender({
         trip: activeTrip,
+        config: renderConfig,
+        renderHandle: handle,
+        currentMapStyle: settings.mapStyle,
+        initialProgress,
         units: settings.units,
         accentTheme: settings.accentTheme,
         solarSync: settings.solarSync,
         signal: abortController.signal,
-        onProgress: setReelProgress,
+        onDiagnostics: setRenderDiagnostics,
       });
 
-      if (outcome === 'shared') {
-        triggerSuccessPulse();
-        pushToast('success', '9:16 Video Reel shared', `${activeTrip.title} · 720×1280`);
-      } else if (outcome === 'downloaded') {
-        triggerSuccessPulse();
-        pushToast(
-          'success',
-          '9:16 Video Reel saved',
-          `Saved chronomap-reel-${activeTrip.dateKey}.webm`
-        );
-      } else {
-        pushToast('info', 'Reel export cancelled');
+      if (!exportResult) {
+        setRenderStudioStage('CONFIG');
+        pushToast('info', 'Render cancelled', 'Map view restored cleanly.');
+        return;
       }
+
+      setRenderResult(exportResult);
+      setRenderStudioStage('EXPORT');
+      triggerSuccessPulse();
+      pushToast(
+        'success',
+        'Render complete',
+        `${exportResult.width}×${exportResult.height} · ${exportResult.fps}fps · ${exportResult.codecLabel}`
+      );
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Unable to record 9:16 video reel.';
-      pushToast('error', 'Reel export failed', msg);
+        err instanceof Error
+          ? err.message
+          : 'Unable to complete Render Studio encoding.';
+      setRenderStudioStage('CONFIG');
+      pushToast('error', 'Render Studio failed', msg);
     } finally {
-      reelAbortRef.current = null;
-      setReelProgress({
-        active: false,
-        percent: 0,
-        frame: 0,
-        totalFrames: 360,
-        stage: '',
-      });
-      if (!prevEnable3D) {
-        handleUpdateSettings({ enable3D: false });
-      }
-      setCameraMode(prevCameraMode);
-      if (prevSidebar) {
-        setSidebarOpen(true);
-      }
-      controller.seekToProgress(prevProgress);
+      renderAbortRef.current = null;
     }
   }, [
     activeTrip,
-    reelProgress.active,
-    isExportingPostcard,
-    settings.enable3D,
+    isRenderActive,
+    controller,
+    renderConfig,
+    settings.mapStyle,
     settings.units,
     settings.accentTheme,
     settings.solarSync,
-    cameraMode,
-    sidebarOpen,
-    controller,
-    handleUpdateSettings,
+    revokeRenderResultUrl,
     pushToast,
   ]);
+
+  const handleSaveRenderedVideo = useCallback(() => {
+    if (!renderResult) return;
+    downloadRenderedVideo(renderResult);
+    triggerSuccessPulse();
+    pushToast('success', 'Video saved to device', renderResult.fileName);
+  }, [renderResult, pushToast]);
+
+  const handleShareRenderedVideo = useCallback(async () => {
+    if (!renderResult || !activeTrip) return;
+    try {
+      const outcome = await shareRenderedVideo(renderResult, activeTrip.title);
+      if (outcome === 'shared') {
+        triggerSuccessPulse();
+        pushToast('success', 'Video shared', renderResult.fileName);
+      } else if (outcome === 'unsupported') {
+        downloadRenderedVideo(renderResult);
+        pushToast(
+          'info',
+          'Direct share unavailable — downloaded instead',
+          renderResult.fileName
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to share video.';
+      pushToast('error', 'Share failed', msg);
+    }
+  }, [renderResult, activeTrip, pushToast]);
+
+  const handleResetRenderToConfig = useCallback(() => {
+    setRenderResult((prev) => {
+      revokeRenderResultUrl(prev);
+      return null;
+    });
+    setRenderDiagnostics(null);
+    setRenderStudioStage('CONFIG');
+  }, [revokeRenderResultUrl]);
 
   const handleSelectCameraMode = useCallback((nextMode: CameraMode) => {
     setCameraMode((prev) => {
@@ -887,13 +965,20 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Escape' && cinemaMode) {
-        e.preventDefault();
-        exitCinemaMode(false);
-        return;
+      if (e.code === 'Escape') {
+        if (renderStudioOpen && renderStudioStage !== 'RENDERING') {
+          e.preventDefault();
+          handleCloseRenderStudio();
+          return;
+        }
+        if (cinemaMode) {
+          e.preventDefault();
+          exitCinemaMode(false);
+          return;
+        }
       }
 
-      if (!activeTrip) return;
+      if (!activeTrip || renderStudioOpen) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -925,6 +1010,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showLaunchHub,
+    renderStudioOpen,
+    renderStudioStage,
+    handleCloseRenderStudio,
     controller,
     activeTrip,
     cinemaMode,
@@ -1017,7 +1105,7 @@ export default function App() {
     );
   }, []);
 
-  const hudHidden = cinemaMode || reelProgress.active || showLaunchHub;
+  const hudHidden = cinemaMode || isRenderActive || showLaunchHub;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0A0D14] text-slate-100">
@@ -1037,6 +1125,15 @@ export default function App() {
         geocodeCache={geocodeCache}
         cinemaMode={cinemaMode}
         mapInstanceRef={mapInstanceRef}
+        renderHandleRef={renderHandleRef}
+        cropGuide={
+          renderStudioOpen && renderStudioStage === 'CONFIG'
+            ? {
+                aspectRatio: renderConfig.aspectRatio,
+                resolution: renderConfig.resolution,
+              }
+            : null
+        }
         onMapSingleTap={handleMapSingleTap}
         onMapDoubleTap={handleCinemaPlayPause}
         onStagingChange={setStaging}
@@ -1044,18 +1141,21 @@ export default function App() {
       />
 
       {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (controlled via Graphics settings) */}
-      {!cinemaMode && !showLaunchHub && settings.graphics.tiltShiftVignette && (
-        <>
-          <div
-            className="fixed top-0 left-0 right-0 h-14 sm:h-16 z-10 pointer-events-none tilt-shift-top"
-            aria-hidden="true"
-          />
-          <div
-            className="fixed bottom-0 left-0 right-0 h-16 sm:h-20 z-10 pointer-events-none tilt-shift-bottom"
-            aria-hidden="true"
-          />
-        </>
-      )}
+      {!cinemaMode &&
+        !showLaunchHub &&
+        !isRenderActive &&
+        settings.graphics.tiltShiftVignette && (
+          <>
+            <div
+              className="fixed top-0 left-0 right-0 h-14 sm:h-16 z-10 pointer-events-none tilt-shift-top"
+              aria-hidden="true"
+            />
+            <div
+              className="fixed bottom-0 left-0 right-0 h-16 sm:h-20 z-10 pointer-events-none tilt-shift-bottom"
+              aria-hidden="true"
+            />
+          </>
+        )}
 
       {/* Flagship Editorial Launch Hub */}
       {showLaunchHub && (
@@ -1094,7 +1194,7 @@ export default function App() {
       />
 
       {/* Corridor Pre-Staging Progress Overlay */}
-      {staging.active && !reelProgress.active && !showLaunchHub && (
+      {staging.active && !renderStudioOpen && !showLaunchHub && (
         <div
           className={`fixed inset-x-0 top-20 z-30 flex justify-center px-4 pointer-events-none transition-all duration-200 ${
             sidebarOpen && !hudHidden ? 'lg:pl-[590px]' : ''
@@ -1131,58 +1231,23 @@ export default function App() {
         </div>
       )}
 
-      {/* 9:16 Video Reel Encoding Modal */}
-      {reelProgress.active && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-sm rounded-xl instrument-surface-strong p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Film
-                  className="w-4 h-4 shrink-0"
-                  style={{ color: accent.primary }}
-                />
-                <span className="text-sm font-semibold text-white truncate">
-                  Exporting 9:16 Reel
-                </span>
-              </div>
-              <span
-                className="font-mono text-xs font-medium tabular-nums shrink-0"
-                style={{ color: accent.text }}
-              >
-                {reelProgress.percent}%
-              </span>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all duration-150"
-                  style={{
-                    width: `${Math.max(3, Math.min(100, reelProgress.percent))}%`,
-                    backgroundColor: accent.primary,
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span className="truncate">{reelProgress.stage}</span>
-                <span className="font-mono tabular-nums shrink-0 ml-2">
-                  720×1280 · 30fps
-                </span>
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleCancelReel}
-                className="px-3 py-1.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-xs font-medium text-slate-200 active:scale-[0.98] transition-all"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Deterministic Render Studio Modal (Config Bottom Sheet / Active Render Monitor / Export & Share) */}
+      <RenderStudioModal
+        isOpen={renderStudioOpen}
+        stage={renderStudioStage}
+        trip={activeTrip}
+        accentTheme={settings.accentTheme}
+        config={renderConfig}
+        diagnostics={renderDiagnostics}
+        result={renderResult}
+        onUpdateConfig={handleUpdateRenderConfig}
+        onStartRender={() => void handleStartRender()}
+        onCancelRender={handleCancelRender}
+        onSaveVideo={handleSaveRenderedVideo}
+        onShareVideo={() => void handleShareRenderedVideo()}
+        onResetToConfig={handleResetRenderToConfig}
+        onClose={handleCloseRenderStudio}
+      />
 
       {/* Unified Top Safe-Area Instrument Strip (fits comfortably inside 360px mobile screens) */}
       <header
@@ -1350,7 +1415,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void handleExportPostcard()}
-                    disabled={isExportingPostcard || reelProgress.active}
+                    disabled={isExportingPostcard || isRenderActive}
                     className="w-[26px] h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
                     title="Export 1080×1350 Route Postcard"
                     aria-label="Export Route Postcard"
@@ -1459,7 +1524,7 @@ export default function App() {
       )}
 
       {/* Bottom Media Playback Dock */}
-      {!hudHidden && (
+      {!hudHidden && !renderStudioOpen && (
         <PlaybackDock
           trip={activeTrip}
           frame={frame}
@@ -1474,8 +1539,8 @@ export default function App() {
           onToggleLoop={handleToggleLoop}
           onExportPostcard={() => void handleExportPostcard()}
           isExportingPostcard={isExportingPostcard}
-          onExportReel={() => void handleExportReel()}
-          isExportingReel={reelProgress.active}
+          onOpenRenderStudio={handleOpenRenderStudio}
+          isRenderStudioActive={renderStudioOpen}
         />
       )}
 

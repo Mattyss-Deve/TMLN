@@ -13,9 +13,13 @@ import type {
   AppSettings,
   CameraMode,
   CorridorStagingState,
+  DeterministicCameraConfig,
   GraphicsSettings,
+  MapCanvasRenderHandle,
   MapStyleId,
   PlaceVisit,
+  RenderAspectRatio,
+  RenderResolutionTier,
   TelemetryFrame,
   TransportMode,
   Trip,
@@ -483,6 +487,11 @@ interface MapCanvasProps {
   geocodeCache: Record<string, string>;
   cinemaMode: boolean;
   mapInstanceRef?: MutableRefObject<maplibregl.Map | null>;
+  renderHandleRef?: MutableRefObject<MapCanvasRenderHandle | null>;
+  cropGuide?: {
+    aspectRatio: RenderAspectRatio;
+    resolution: RenderResolutionTier;
+  } | null;
   onMapSingleTap?: () => void;
   onMapDoubleTap?: () => void;
   onStagingChange?: (state: CorridorStagingState) => void;
@@ -669,6 +678,8 @@ export function MapCanvas({
   geocodeCache,
   cinemaMode,
   mapInstanceRef,
+  renderHandleRef,
+  cropGuide,
   onMapSingleTap,
   onMapDoubleTap,
   onStagingChange,
@@ -680,6 +691,14 @@ export function MapCanvas({
     mapInstanceRef
   );
   externalMapRef.current = mapInstanceRef;
+  const externalRenderHandleRef = useRef<
+    MutableRefObject<MapCanvasRenderHandle | null> | undefined
+  >(renderHandleRef);
+  externalRenderHandleRef.current = renderHandleRef;
+  const isDeterministicRenderRef = useRef(false);
+  const renderStyleOverrideRef = useRef<MapStyleId | null>(null);
+  const render3DOverrideRef = useRef<boolean | null>(null);
+  const renderBloomOverrideRef = useRef<number | null>(null);
   const cinemaModeRef = useRef<boolean>(cinemaMode);
   cinemaModeRef.current = cinemaMode;
   const onMapSingleTapRef = useRef(onMapSingleTap);
@@ -843,10 +862,18 @@ export function MapCanvas({
       if (!activeSource) return;
 
       const curSettings = settingsRef.current;
-      const speedGraded = !curSettings.enable3D && curSettings.graphics.cartographic2D;
-      const glowScale = clamp(curSettings.graphics.routeGlowIntensity / 100, 0, 1.5);
+      const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
+      const speedGraded = !effectiveEnable3D && curSettings.graphics.cartographic2D;
+      const baseGlowScale = clamp(curSettings.graphics.routeGlowIntensity / 100, 0, 1.5);
+      const glowScale = clamp(
+        renderBloomOverrideRef.current !== null
+          ? renderBloomOverrideRef.current
+          : baseGlowScale,
+        0,
+        2.0
+      );
       const now = performance.now();
-      const key = `${frame.tripId}:${frame.bakedIndex}:${speedGraded ? '2d' : 'm'}:${frame.lng.toFixed(6)}:${frame.lat.toFixed(6)}`;
+      const key = `${frame.tripId}:${frame.bakedIndex}:${speedGraded ? '2d' : 'm'}:${glowScale.toFixed(2)}:${frame.lng.toFixed(6)}:${frame.lat.toFixed(6)}`;
       if (!force) {
         if (key === lastTrailKeyRef.current) return;
         if (now - lastTrailUpdateMsRef.current < 33) return; // Steady 30fps cap
@@ -867,6 +894,18 @@ export function MapCanvas({
 
       // Dynamically swell comet head bloom & core brightness with real-time velocity
       const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
+      if (map.getLayer('chronomap-route-bloom')) {
+        map.setPaintProperty(
+          'chronomap-route-bloom',
+          'line-blur',
+          glowScale > 0 ? Number((9 * Math.max(0.45, glowScale)).toFixed(1)) : 0
+        );
+        map.setPaintProperty(
+          'chronomap-route-bloom',
+          'line-opacity',
+          glowScale > 0 ? Math.min(0.95, Number((0.46 * glowScale).toFixed(2))) : 0
+        );
+      }
       if (map.getLayer('chronomap-comet-bloom')) {
         map.setPaintProperty(
           'chronomap-comet-bloom',
@@ -875,9 +914,14 @@ export function MapCanvas({
         );
         map.setPaintProperty(
           'chronomap-comet-bloom',
+          'line-blur',
+          glowScale > 0 ? Number((10 * Math.max(0.45, glowScale)).toFixed(1)) : 0
+        );
+        map.setPaintProperty(
+          'chronomap-comet-bloom',
           'line-opacity',
           glowScale > 0
-            ? Math.min(0.95, Number(((0.44 + speedNorm * 0.36) * glowScale).toFixed(2)))
+            ? Math.min(0.98, Number(((0.44 + speedNorm * 0.36) * glowScale).toFixed(2)))
             : 0
         );
       }
@@ -982,11 +1026,21 @@ export function MapCanvas({
 
       // 3c. Dedicated Dynamic Day/Night Full-Scene Lighting & Puck Headlamp/Shadow
       const prevSolar = lastSolarUpdateRef.current;
-      const isDynamicMode = curSettings.mapStyle === 'DYNAMIC';
+      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
+      const effectiveGlowScale = clamp(
+        renderBloomOverrideRef.current !== null
+          ? renderBloomOverrideRef.current
+          : curSettings.graphics.routeGlowIntensity / 100,
+        0,
+        2.0
+      );
+      const isDeterministic = isDeterministicRenderRef.current;
+      const isDynamicMode = effectiveStyle === 'DYNAMIC';
 
       if (isDynamicMode) {
         const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
-        const atmo = computeSolarAtmosphere(solar, curSettings.mapStyle);
+        const atmo = computeSolarAtmosphere(solar, effectiveStyle);
 
         if (puckRef.current) {
           const rad = (-frame.bearing * Math.PI) / 180;
@@ -1003,9 +1057,10 @@ export function MapCanvas({
         }
 
         const needsSolarUpdate =
+          isDeterministic ||
           !prevSolar ||
           !prevSolar.enabled ||
-          prevSolar.style !== curSettings.mapStyle ||
+          prevSolar.style !== effectiveStyle ||
           (nowPerf - prevSolar.tsMs >= 180 &&
             (Math.abs(solar.elevationDeg - prevSolar.elev) >= 0.35 ||
               Math.abs(solar.azimuthDeg - prevSolar.az) >= 1.1));
@@ -1016,7 +1071,7 @@ export function MapCanvas({
             elev: solar.elevationDeg,
             az: solar.azimuthDeg,
             enabled: true,
-            style: curSettings.mapStyle,
+            style: effectiveStyle,
           };
           try {
             map.setLight(atmo.light);
@@ -1038,19 +1093,18 @@ export function MapCanvas({
               cachedLabelLayersRef.current
             );
 
-            const glowScale = clamp(
-              curSettings.graphics.routeGlowIntensity / 100,
-              0,
-              1.5
-            );
             if (map.getLayer('chronomap-route-bloom')) {
               map.setPaintProperty(
                 'chronomap-route-bloom',
                 'line-opacity',
-                glowScale > 0
+                effectiveGlowScale > 0
                   ? Math.min(
-                      0.92,
-                      Number((0.46 * glowScale * atmo.routeGlowOpacityBoost).toFixed(2))
+                      0.96,
+                      Number(
+                        (0.46 * effectiveGlowScale * atmo.routeGlowOpacityBoost).toFixed(
+                          2
+                        )
+                      )
                     )
                   : 0
               );
@@ -1060,16 +1114,19 @@ export function MapCanvas({
           }
         }
 
-        // Warm architectural window-light shimmer on tall 3D buildings in dusk/night (~4Hz)
+        // Warm architectural window-light shimmer on tall 3D buildings in dusk/night
         if (
-          curSettings.enable3D &&
+          effectiveEnable3D &&
           curSettings.graphics.scenery3D &&
           map.getLayer('chronomap-3d-window-lights') &&
-          nowPerf - lastWindowShimmerMsRef.current >= 240
+          (isDeterministic || nowPerf - lastWindowShimmerMsRef.current >= 240)
         ) {
           lastWindowShimmerMsRef.current = nowPerf;
           const duskFactor = clamp((6 - solar.elevationDeg) / 14, 0, 1);
-          const shimmer = 0.86 + 0.14 * Math.sin(nowPerf * 0.0022);
+          const shimmerPhase = isDeterministic
+            ? frame.progress * Math.PI * 10
+            : nowPerf * 0.0022;
+          const shimmer = 0.86 + 0.14 * Math.sin(shimmerPhase);
           const windowOpacity = Number((duskFactor * 0.44 * shimmer).toFixed(3));
           try {
             map.setPaintProperty(
@@ -1085,25 +1142,28 @@ export function MapCanvas({
         if (puckRef.current) {
           puckRef.current.shadow.style.opacity = '0';
           puckRef.current.headlamp.style.opacity =
-            curSettings.mapStyle === 'DARK' ? '0.65' : '0';
+            effectiveStyle === 'DARK' ? '0.65' : '0';
           puckRef.current.groundPool.style.opacity =
-            curSettings.mapStyle === 'DARK' ? '0.5' : '0';
+            effectiveStyle === 'DARK' ? '0.5' : '0';
         }
         // Subtle architectural window shimmer in static DARK mode when 3D Scenery is enabled
         if (
-          curSettings.enable3D &&
+          effectiveEnable3D &&
           curSettings.graphics.scenery3D &&
           map.getLayer('chronomap-3d-window-lights') &&
-          nowPerf - lastWindowShimmerMsRef.current >= 280
+          (isDeterministic || nowPerf - lastWindowShimmerMsRef.current >= 280)
         ) {
           lastWindowShimmerMsRef.current = nowPerf;
           const darkBase =
-            curSettings.mapStyle === 'DARK'
+            effectiveStyle === 'DARK'
               ? 0.28
-              : curSettings.mapStyle === 'SATELLITE'
+              : effectiveStyle === 'SATELLITE'
                 ? 0.12
                 : 0;
-          const shimmer = 0.88 + 0.12 * Math.sin(nowPerf * 0.002);
+          const shimmerPhase = isDeterministic
+            ? frame.progress * Math.PI * 8
+            : nowPerf * 0.002;
+          const shimmer = 0.88 + 0.12 * Math.sin(shimmerPhase);
           try {
             map.setPaintProperty(
               'chronomap-3d-window-lights',
@@ -1120,7 +1180,7 @@ export function MapCanvas({
             elev: 0,
             az: 0,
             enabled: false,
-            style: curSettings.mapStyle,
+            style: effectiveStyle,
           };
           try {
             map.setLight({
@@ -1132,17 +1192,12 @@ export function MapCanvas({
             if (map.getLayer('chronomap-solar-veil')) {
               map.setPaintProperty('chronomap-solar-veil', 'background-opacity', 0);
             }
-            const glowScale = clamp(
-              curSettings.graphics.routeGlowIntensity / 100,
-              0,
-              1.5
-            );
             if (map.getLayer('chronomap-route-bloom')) {
               map.setPaintProperty(
                 'chronomap-route-bloom',
                 'line-opacity',
-                glowScale > 0
-                  ? Math.min(0.9, Number((0.46 * glowScale).toFixed(2)))
+                effectiveGlowScale > 0
+                  ? Math.min(0.95, Number((0.46 * effectiveGlowScale).toFixed(2)))
                   : 0
               );
             }
@@ -1153,7 +1208,7 @@ export function MapCanvas({
       }
 
       // 4. Critically Damped Spring-Damper Camera Physics with Look-Ahead & Speed Breathing
-      if (isStagingRef.current) return;
+      if (isStagingRef.current || isDeterministicRenderRef.current) return;
 
       const mode = cameraModeRef.current;
       const inCinemaDirector = cinemaModeRef.current && mode !== 'FREE';
@@ -1298,10 +1353,12 @@ export function MapCanvas({
         });
       }
 
+      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
       const isLightMap =
-        curSettings.mapStyle === 'DAYLIGHT' || curSettings.mapStyle === 'DYNAMIC';
-      const isDarkMap = curSettings.mapStyle === 'DARK';
-      const isSatMap = curSettings.mapStyle === 'SATELLITE';
+        effectiveStyle === 'DAYLIGHT' || effectiveStyle === 'DYNAMIC';
+      const isDarkMap = effectiveStyle === 'DARK';
+      const isSatMap = effectiveStyle === 'SATELLITE';
       const gfx = curSettings.graphics;
 
       // 1a. 2D Swiss Cartographic Road/Bridge Hierarchy Casings & Dashed Rail Lines
@@ -1838,7 +1895,7 @@ export function MapCanvas({
       }
 
       // Enforce true 2D vs 3D + custom graphics visibility across ALL scenery & building layers
-      applySceneryAndBuildingVisibility(map, curSettings.enable3D, curSettings.graphics);
+      applySceneryAndBuildingVisibility(map, effectiveEnable3D, curSettings.graphics);
 
       if (!puckRef.current) {
         const puckEl = createPuckElement();
@@ -2808,6 +2865,308 @@ export function MapCanvas({
     };
   }, []);
 
+  // Expose imperative deterministic frame-stepping handle for Render Studio Engine
+  useEffect(() => {
+    const waitForWebGLPaintFlush = (
+      map: maplibregl.Map,
+      timeoutMs = 110
+    ): Promise<void> =>
+      new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timerId);
+          map.off('render', onRender);
+          resolve();
+        };
+        const onRender = () => {
+          window.requestAnimationFrame(finish);
+        };
+        const timerId = window.setTimeout(finish, timeoutMs);
+        map.once('render', onRender);
+        map.triggerRepaint();
+      });
+
+    const switchStyleIfNeeded = async (
+      map: maplibregl.Map,
+      targetStyle: MapStyleId
+    ): Promise<void> => {
+      if (appliedStyleIdRef.current === targetStyle && styleLoadedRef.current) {
+        return;
+      }
+      appliedStyleIdRef.current = targetStyle;
+      styleLoadedRef.current = false;
+      map.setStyle(getMapStyleSource(targetStyle), { diff: false });
+      await Promise.race([
+        waitForMapEventOrTimeout(map, 'style.load', 2200),
+        waitForMapEventOrTimeout(map, 'idle', 2200),
+      ]);
+      if (!styleLoadedRef.current) {
+        try {
+          syncCustomSourcesAndLayers(map);
+        } catch {
+          // Ignore transient style state
+        }
+      }
+    };
+
+    const handle: MapCanvasRenderHandle = {
+      getCanvas: () => mapRef.current?.getCanvas() ?? null,
+
+      prestageCorridor: async (bounds, options, signal) => {
+        const map = mapRef.current;
+        if (!map) return;
+
+        stagingCleanupRef.current?.();
+        stagingCleanupRef.current = null;
+        isDeterministicRenderRef.current = true;
+        renderStyleOverrideRef.current = options.styleOverride ?? null;
+        render3DOverrideRef.current = options.enable3D;
+        renderBloomOverrideRef.current = options.bloomMultiplier;
+
+        const targetStyle = options.styleOverride ?? settingsRef.current.mapStyle;
+        await switchStyleIfNeeded(map, targetStyle);
+        if (signal?.aborted) return;
+
+        applySceneryAndBuildingVisibility(
+          map,
+          options.enable3D,
+          settingsRef.current.graphics
+        );
+
+        map.fitBounds(bounds, {
+          duration: 0,
+          maxZoom: 15,
+          padding: 36,
+          pitch: options.enable3D ? 42 : 0,
+          bearing: 0,
+        });
+
+        const timeoutMs = options.timeoutMs ?? 2500;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timerId);
+            map.off('idle', done);
+            signal?.removeEventListener('abort', done);
+            resolve();
+          };
+          const timerId = window.setTimeout(done, timeoutMs);
+          map.once('idle', done);
+          signal?.addEventListener('abort', done, { once: true });
+        });
+      },
+
+      seekDeterministicFrame: async (
+        progress: number,
+        cameraConfig: DeterministicCameraConfig,
+        styleOverride?: MapStyleId,
+        bloomMultiplier?: number
+      ): Promise<TelemetryFrame | null> => {
+        const map = mapRef.current;
+        if (!map) return null;
+
+        isDeterministicRenderRef.current = true;
+        renderStyleOverrideRef.current = styleOverride ?? null;
+        render3DOverrideRef.current = cameraConfig.enable3D;
+        renderBloomOverrideRef.current =
+          typeof bloomMultiplier === 'number' ? bloomMultiplier : null;
+
+        const targetStyle = styleOverride ?? settingsRef.current.mapStyle;
+        if (appliedStyleIdRef.current !== targetStyle) {
+          await switchStyleIfNeeded(map, targetStyle);
+        }
+
+        applySceneryAndBuildingVisibility(
+          map,
+          cameraConfig.enable3D,
+          settingsRef.current.graphics
+        );
+
+        const frame = controller.seekDeterministicProgress(progress);
+        if (!frame) return null;
+
+        // Synchronously update route tail, comet head, puck, beacons & solar lighting
+        applyFrameToMap(frame);
+
+        // Deterministic Camera Rig positioning (zero spring inertia drift)
+        const u =
+          cameraConfig.totalFrames > 1
+            ? clamp(cameraConfig.frameIndex / (cameraConfig.totalFrames - 1), 0, 1)
+            : 1;
+        const breathing = computeSpeedBreathingTargets(
+          frame.speedKmh,
+          frame.mode,
+          cameraConfig.enable3D,
+          true
+        );
+        const scaleZoomDelta = (cameraConfig.animationScale - 1) * 4.0;
+        const leadScale = clamp(1 / Math.max(0.65, cameraConfig.animationScale), 0.7, 1.4);
+
+        let targetCenter: [number, number] = [frame.lng, frame.lat];
+        let targetZoom = clamp(breathing.zoom + scaleZoomDelta, 10.5, 18.8);
+        let targetBearing = frame.bearing;
+        let targetPitch: number;
+
+        if (!cameraConfig.enable3D) {
+          targetPitch = 0;
+        } else if (cameraConfig.pitch !== 'AUTO') {
+          targetPitch = cameraConfig.pitch;
+        } else if (cameraConfig.rig === 'TOP_DOWN') {
+          targetPitch = 0;
+        } else if (cameraConfig.rig === 'DIRECTOR_ORBIT') {
+          targetPitch = 58;
+        } else if (cameraConfig.rig === 'CINEMATIC_SWEEP') {
+          const arc = Math.sin(u * Math.PI);
+          targetPitch = 34 + arc * 24;
+        } else {
+          targetPitch = clamp(breathing.pitch, 46, 58);
+        }
+
+        if (cameraConfig.rig === 'DRONE_CHASE') {
+          const leadM =
+            computeLookAheadMeters(
+              frame.speedKmh,
+              frame.mode !== 'STILL' && frame.mode !== 'FLYING'
+            ) *
+            1.1 *
+            leadScale;
+          const leadPos = offsetLatLngMeters(frame.lat, frame.lng, frame.bearing, leadM);
+          targetCenter = [leadPos.lng, leadPos.lat];
+          targetBearing = frame.bearing;
+        } else if (cameraConfig.rig === 'DIRECTOR_ORBIT') {
+          targetCenter = [frame.lng, frame.lat];
+          targetBearing = (frame.bearing + u * 240 + 20) % 360;
+          targetZoom = clamp(breathing.zoom - 0.35 + scaleZoomDelta, 10.5, 18.5);
+        } else if (cameraConfig.rig === 'TOP_DOWN') {
+          const leadM =
+            computeLookAheadMeters(
+              frame.speedKmh,
+              frame.mode !== 'STILL' && frame.mode !== 'FLYING'
+            ) *
+            0.45 *
+            leadScale;
+          const leadPos = offsetLatLngMeters(frame.lat, frame.lng, frame.bearing, leadM);
+          targetCenter = [leadPos.lng, leadPos.lat];
+          targetBearing = 0;
+          targetZoom = clamp(breathing.zoom - 0.65 + scaleZoomDelta, 10.0, 18.4);
+        } else {
+          // CINEMATIC_SWEEP: elevated vista entry -> close sweeping chase -> graceful pull-out
+          const craneDip = Math.sin(u * Math.PI); // 0 at ends, 1 in middle
+          const craneDriftDeg = Math.sin(u * Math.PI * 2.5) * 22;
+          const leadM =
+            computeLookAheadMeters(
+              frame.speedKmh,
+              frame.mode !== 'STILL' && frame.mode !== 'FLYING'
+            ) *
+            (0.6 + craneDip * 0.65) *
+            leadScale;
+          const leadPos = offsetLatLngMeters(frame.lat, frame.lng, frame.bearing, leadM);
+          targetCenter = [leadPos.lng, leadPos.lat];
+          targetBearing = (frame.bearing + craneDriftDeg + 360) % 360;
+          targetZoom = clamp(
+            breathing.zoom - 1.7 + craneDip * 1.85 + scaleZoomDelta,
+            10.2,
+            18.6
+          );
+        }
+
+        map.jumpTo({
+          center: targetCenter,
+          zoom: targetZoom,
+          pitch: targetPitch,
+          bearing: targetBearing,
+        });
+
+        await waitForWebGLPaintFlush(map, 110);
+        return frame;
+      },
+
+      restoreInteractiveState: async (restoreProgress: number) => {
+        isDeterministicRenderRef.current = false;
+        renderStyleOverrideRef.current = null;
+        render3DOverrideRef.current = null;
+        renderBloomOverrideRef.current = null;
+
+        const map = mapRef.current;
+        if (!map) return;
+
+        const curSettings = settingsRef.current;
+        if (appliedStyleIdRef.current !== curSettings.mapStyle) {
+          await switchStyleIfNeeded(map, curSettings.mapStyle);
+        }
+
+        applySceneryAndBuildingVisibility(
+          map,
+          curSettings.enable3D,
+          curSettings.graphics
+        );
+
+        lastSolarUpdateRef.current = null;
+        lastTrailKeyRef.current = '';
+        controller.seekToProgress(restoreProgress);
+        const restoredSnap = controller.getSnapshot();
+        if (restoredSnap) {
+          updateActiveRouteTrail(map, restoredSnap, true);
+          applyFrameToMap(restoredSnap);
+        }
+        if (tripRef.current) {
+          snapToActiveViewpoint(map, tripRef.current, false);
+        }
+      },
+    };
+
+    if (externalRenderHandleRef.current) {
+      externalRenderHandleRef.current.current = handle;
+    }
+
+    return () => {
+      if (externalRenderHandleRef.current?.current === handle) {
+        externalRenderHandleRef.current.current = null;
+      }
+    };
+  }, [
+    controller,
+    applyFrameToMap,
+    syncCustomSourcesAndLayers,
+    updateActiveRouteTrail,
+    snapToActiveViewpoint,
+  ]);
+
+  const cropDimensionsLabel = cropGuide
+    ? cropGuide.resolution === '1080p'
+      ? cropGuide.aspectRatio === '9:16'
+        ? '1080×1920'
+        : cropGuide.aspectRatio === '16:9'
+          ? '1920×1080'
+          : '1080×1080'
+      : cropGuide.aspectRatio === '9:16'
+        ? '720×1280'
+        : cropGuide.aspectRatio === '16:9'
+          ? '1280×720'
+          : '720×720'
+    : '';
+
+  const cropFrameStyle = cropGuide
+    ? cropGuide.aspectRatio === '9:16'
+      ? {
+          width: 'min(calc(82vh * 9 / 16), 86vw)',
+          height: 'min(82vh, calc(86vw * 16 / 9))',
+        }
+      : cropGuide.aspectRatio === '16:9'
+        ? {
+            width: 'min(calc(76vh * 16 / 9), 92vw)',
+            height: 'min(76vh, calc(92vw * 9 / 16))',
+          }
+        : {
+            width: 'min(76vh, 86vw)',
+            height: 'min(76vh, 86vw)',
+          }
+    : undefined;
+
   return (
     <div className="relative w-full h-full bg-[#080B12]">
       <div
@@ -2815,6 +3174,42 @@ export function MapCanvas({
         className="w-full h-full"
         style={{ backgroundColor: '#080B12' }}
       />
+
+      {/* Live Safe-Zone Crop Frame Overlay when Render Studio configuration is open */}
+      {cropGuide && cropFrameStyle && (
+        <div
+          className="absolute inset-0 z-[15] pointer-events-none flex items-center justify-center overflow-hidden"
+          aria-hidden="true"
+        >
+          <div
+            className="relative rounded-lg border border-white/35 transition-all duration-300"
+            style={{
+              ...cropFrameStyle,
+              boxShadow: '0 0 0 9999px rgba(4, 7, 13, 0.56)',
+            }}
+          >
+            {/* Subtle Rule-of-Thirds Viewfinder Hairlines */}
+            <div className="absolute inset-y-0 left-1/3 w-px bg-white/[0.11]" />
+            <div className="absolute inset-y-0 left-2/3 w-px bg-white/[0.11]" />
+            <div className="absolute inset-x-0 top-1/3 h-px bg-white/[0.11]" />
+            <div className="absolute inset-x-0 top-2/3 h-px bg-white/[0.11]" />
+
+            {/* Crisp Corner L-Brackets */}
+            <span className="absolute -top-[1px] -left-[1px] w-4 h-4 border-t-2 border-l-2 border-white/90 rounded-tl-sm" />
+            <span className="absolute -top-[1px] -right-[1px] w-4 h-4 border-t-2 border-r-2 border-white/90 rounded-tr-sm" />
+            <span className="absolute -bottom-[1px] -left-[1px] w-4 h-4 border-b-2 border-l-2 border-white/90 rounded-bl-sm" />
+            <span className="absolute -bottom-[1px] -right-[1px] w-4 h-4 border-b-2 border-r-2 border-white/90 rounded-br-sm" />
+
+            {/* Safe-Zone Framing Badge */}
+            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#070a11]/80 border border-white/15 backdrop-blur-md text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+              <span>
+                SAFE ZONE · {cropGuide.aspectRatio} · {cropDimensionsLabel}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

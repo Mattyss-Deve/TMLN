@@ -6,7 +6,7 @@ import type {
   PixelRatioCap,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v1.8.0';
+export const APP_VERSION = 'v1.9.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;

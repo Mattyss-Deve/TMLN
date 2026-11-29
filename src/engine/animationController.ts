@@ -566,6 +566,27 @@ export class AnimationController {
     this.seekToTime(target);
   }
 
+  /**
+   * Synchronously steps internal timeline cursor to normalized progress `0..1`
+   * and returns the exact TelemetryFrame WITHOUT emitting to React HUD listeners,
+   * eliminating React re-render throttling during deterministic video rendering.
+   */
+  public seekDeterministicProgress(progress: number): TelemetryFrame | null {
+    if (!this.trip) return null;
+    if (this.isPlaying) {
+      this.isPlaying = false;
+      this.stopRaf();
+    }
+    const p = clamp(progress, 0, 1);
+    this.currentTimeMs = clamp(
+      lerp(this.trip.startTimeMs, this.trip.endTimeMs, p),
+      this.trip.startTimeMs,
+      this.trip.endTimeMs
+    );
+    this.hasSmoothed = false;
+    return this.computeFrame(true, 0);
+  }
+
   public stepSegment(delta: -1 | 1): void {
     if (!this.trip || this.trip.segments.length === 0) return;
     const segments = this.trip.segments;
