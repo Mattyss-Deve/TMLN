@@ -76,6 +76,7 @@ export interface AppSettings {
   enable3D: boolean;
   solarSync: boolean;
   hapticsEnabled: boolean;
+  smartPacing: boolean;
   seasonOverride: SeasonOverride;
   seasonalDecorations: boolean;
   graphics: GraphicsSettings;
@@ -335,6 +336,7 @@ export interface Waypoint {
   speedKmh: number;
   bearing: number;
   cumulativeDistanceM: number;
+  stationaryDurationMs?: number;
 }
 
 export interface PlaceVisit {
@@ -468,6 +470,7 @@ export interface PrebakedRoute {
   tripId: string;
   geojson: GeoJSON.FeatureCollection;
   colorStops: PrebakedColorStop[];
+  speedColorStops: PrebakedColorStop[];
   pointCount: number;
   hasGeometry: boolean;
 }
@@ -502,6 +505,7 @@ export interface TelemetryFrame {
   traveledWaypointIndex: number;
   speedPreset: SpeedPreset;
   effectiveMultiplier: number;
+  smartPacing?: boolean;
 }
 
 export type WorkerRequest =

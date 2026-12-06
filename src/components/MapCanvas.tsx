@@ -6,8 +6,8 @@ import {
   computeSpeedBreathingTargets,
   createSpringCameraState,
   offsetLatLngMeters,
-  stepAngleSpring,
-  stepCriticalSpring,
+  stepAngleSpringInPlace,
+  stepCriticalSpringInPlace,
 } from '../engine/springCamera';
 import type {
   AppSettings,
@@ -32,6 +32,7 @@ import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
 import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
+import { buildCometGradientExpression } from '../utils/lineGradient';
 import {
   blendHexColor,
   buildSeasonalMicroPropsGeoJson,
@@ -105,6 +106,8 @@ const EMPTY_FC: GeoJSON.FeatureCollection = {
 };
 
 const STAGING_TIMEOUT_MS = 1500;
+const CORRIDOR_PREWARM_CAP_MS = 2200;
+const CORRIDOR_PREWARM_ZOOM = 13.5;
 
 function waitForMapEventOrTimeout(
   map: maplibregl.Map,
@@ -1051,8 +1054,8 @@ export function MapCanvas({
   const lastStagedTripIdRef = useRef<string | null>(null);
   const styleSwitchSeqRef = useRef(0);
 
-  const lastTrailUpdateMsRef = useRef<number>(0);
-  const lastTrailKeyRef = useRef<string>('');
+  const lastTrailProgressRef = useRef<number>(-1);
+  const lastTrailMetaRef = useRef<string>('');
   const lastWindowShimmerMsRef = useRef<number>(0);
   const cachedRoadLayersRef = useRef<CachedRoadLayer[]>([]);
   const cachedWaterLayersRef = useRef<CachedWaterLayer[]>([]);
@@ -1229,16 +1232,18 @@ export function MapCanvas({
   );
 
   /**
-   * Updates the 3-layered kinetic traveled trajectory AND high-energy trailing
-   * comet head (last ~120 baked points) at a steady 30fps (immediate on scrub/seek),
-   * scaling comet bloom radius & brightness dynamically with real-time velocity.
+   * Zero-Worker GPU `line-gradient` Tail Shader (v2.3.0):
+   * Runs at native 120Hz with ZERO `GeoJSONSource.setData()` calls during playback.
+   * Modulates `line-gradient` directly on `chronomap-route-bloom`, `chronomap-route-mid`,
+   * and `chronomap-route-core` using normalized `frame.lineProgress` with strictly
+   * ascending stops `0 < tailStart < p < p + 0.001 < 1`.
    */
   const updateActiveRouteTrail = useCallback(
     (map: maplibregl.Map, frame: TelemetryFrame, force = false) => {
-      const activeSource = map.getSource('active-route') as
-        | maplibregl.GeoJSONSource
-        | undefined;
-      if (!activeSource) return;
+      const prebaked = controller.getPrebakedRoute();
+      if (!prebaked || !prebaked.hasGeometry || prebaked.tripId !== frame.tripId) {
+        return;
+      }
 
       const curSettings = settingsRef.current;
       const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
@@ -1251,79 +1256,117 @@ export function MapCanvas({
         0,
         2.0
       );
-      const now = performance.now();
-      const key = `${frame.tripId}:${frame.bakedIndex}:${speedGraded ? '2d' : 'm'}:${glowScale.toFixed(2)}:${frame.lng.toFixed(6)}:${frame.lat.toFixed(6)}`;
-      if (!force) {
-        if (key === lastTrailKeyRef.current) return;
-        if (now - lastTrailUpdateMsRef.current < 33) return; // Steady 30fps cap
+
+      const metaKey = `${frame.tripId}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}`;
+      if (
+        !force &&
+        metaKey === lastTrailMetaRef.current &&
+        Math.abs(frame.lineProgress - lastTrailProgressRef.current) < 0.00004
+      ) {
+        return;
       }
 
-      lastTrailUpdateMsRef.current = now;
-      lastTrailKeyRef.current = key;
-      activeSource.setData(
-        controller.buildTraveledGeoJson(frame, { speedGraded })
-      );
+      lastTrailProgressRef.current = frame.lineProgress;
+      lastTrailMetaRef.current = metaKey;
 
-      const cometSource = map.getSource('active-comet') as
-        | maplibregl.GeoJSONSource
-        | undefined;
-      if (cometSource) {
-        cometSource.setData(controller.buildCometHeadGeoJson(frame, 120));
-      }
+      const accent = ACCENT_THEMES[curSettings.accentTheme];
+      const activeModeColor =
+        MODE_COLORS[frame.mode === 'STILL' ? 'WALKING' : frame.mode];
+      const themeColor =
+        curSettings.accentTheme === 'CYAN' ? activeModeColor : accent.primary;
+      const colorStops = speedGraded
+        ? prebaked.speedColorStops
+        : prebaked.colorStops;
 
-      // Dynamically swell comet head bloom & core brightness with real-time velocity
       const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
-      if (map.getLayer('chronomap-route-bloom')) {
-        map.setPaintProperty(
-          'chronomap-route-bloom',
-          'line-blur',
-          glowScale > 0 ? Number((9 * Math.max(0.45, glowScale)).toFixed(1)) : 0
-        );
-        map.setPaintProperty(
-          'chronomap-route-bloom',
-          'line-opacity',
-          glowScale > 0 ? Math.min(0.95, Number((0.46 * glowScale).toFixed(2))) : 0
-        );
-      }
-      if (map.getLayer('chronomap-comet-bloom')) {
-        map.setPaintProperty(
-          'chronomap-comet-bloom',
-          'line-width',
-          curSettings.routeWidth * (2.6 + speedNorm * 2.2)
-        );
-        map.setPaintProperty(
-          'chronomap-comet-bloom',
-          'line-blur',
-          glowScale > 0 ? Number((10 * Math.max(0.45, glowScale)).toFixed(1)) : 0
-        );
-        map.setPaintProperty(
-          'chronomap-comet-bloom',
-          'line-opacity',
-          glowScale > 0
-            ? Math.min(0.98, Number(((0.44 + speedNorm * 0.36) * glowScale).toFixed(2)))
-            : 0
-        );
-      }
-      if (map.getLayer('chronomap-comet-core')) {
-        map.setPaintProperty(
-          'chronomap-comet-core',
-          'line-width',
-          Math.max(1.6, curSettings.routeWidth * (0.48 + speedNorm * 0.32))
-        );
-        map.setPaintProperty(
-          'chronomap-comet-core',
-          'line-opacity',
-          Number((0.76 + speedNorm * 0.24).toFixed(2))
-        );
+      const tailSpan = clamp(0.038 + speedNorm * 0.082, 0.038, 0.12);
+
+      try {
+        if (map.getLayer('chronomap-route-bloom')) {
+          map.setPaintProperty(
+            'chronomap-route-bloom',
+            'line-gradient',
+            buildCometGradientExpression({
+              progress: frame.lineProgress,
+              tailSpan,
+              colorStops,
+              layer: 'bloom',
+              themeColor,
+            }) as maplibregl.ExpressionSpecification
+          );
+          map.setPaintProperty(
+            'chronomap-route-bloom',
+            'line-width',
+            curSettings.routeWidth * (2.8 + speedNorm * 1.6)
+          );
+          map.setPaintProperty(
+            'chronomap-route-bloom',
+            'line-blur',
+            glowScale > 0 ? Number((9 * Math.max(0.45, glowScale)).toFixed(1)) : 0
+          );
+          map.setPaintProperty(
+            'chronomap-route-bloom',
+            'line-opacity',
+            glowScale > 0
+              ? Math.min(0.96, Number(((0.44 + speedNorm * 0.24) * glowScale).toFixed(2)))
+              : 0
+          );
+        }
+
+        if (map.getLayer('chronomap-route-mid')) {
+          map.setPaintProperty(
+            'chronomap-route-mid',
+            'line-gradient',
+            buildCometGradientExpression({
+              progress: frame.lineProgress,
+              tailSpan,
+              colorStops,
+              layer: 'mid',
+              themeColor,
+              upcomingColor: 'rgba(255, 255, 255, 0.14)',
+            }) as maplibregl.ExpressionSpecification
+          );
+          map.setPaintProperty(
+            'chronomap-route-mid',
+            'line-width',
+            curSettings.routeWidth * 1.12
+          );
+        }
+
+        if (map.getLayer('chronomap-route-core')) {
+          map.setPaintProperty(
+            'chronomap-route-core',
+            'line-gradient',
+            buildCometGradientExpression({
+              progress: frame.lineProgress,
+              tailSpan: tailSpan * 0.85,
+              colorStops,
+              layer: 'core',
+              themeColor,
+            }) as maplibregl.ExpressionSpecification
+          );
+          map.setPaintProperty(
+            'chronomap-route-core',
+            'line-width',
+            Math.max(1.4, curSettings.routeWidth * (0.38 + speedNorm * 0.28))
+          );
+          map.setPaintProperty(
+            'chronomap-route-core',
+            'line-opacity',
+            Number((0.78 + speedNorm * 0.22).toFixed(2))
+          );
+        }
+      } catch {
+        // Ignore transient style-not-ready errors during style transitions
       }
     },
     [controller]
   );
 
   /**
-   * 60fps animation frame handler: updates 3D banking chevron puck & sonar rings
-   * at 60fps, comet-tail energy ribbon at 30fps, Dynamic lighting, proximity beacons,
-   * and critically damped spring-damper camera physics with look-ahead lead.
+   * Uncapped 120Hz animation frame handler: updates GPU line-gradient tail shader,
+   * hardware-composited 3D banking chevron puck & sonar rings, Dynamic lighting,
+   * proximity beacons, and zero-allocation critically damped spring-damper camera.
    */
   const applyFrameToMap = useCallback(
     (frame: TelemetryFrame) => {
@@ -1336,10 +1379,10 @@ export function MapCanvas({
       const curSettings = settingsRef.current;
       const nowPerf = performance.now();
 
-      // 1. Kinetic comet-tail route update (30fps during playback, immediate when scrubbing)
+      // 1. Zero-worker GPU line-gradient comet-tail update (full uncapped refresh rate)
       updateActiveRouteTrail(map, frame, !frame.isPlaying);
 
-      // 2. Direct 60fps 3D perspective chevron positioning, turn banking (±14°) & stop sonar
+      // 2. Direct 120Hz 3D perspective chevron positioning, turn banking (±14°) & stop sonar
       const puck = puckRef.current;
       if (puck) {
         puck.marker.setLngLat([frame.lng, frame.lat]);
@@ -1358,7 +1401,7 @@ export function MapCanvas({
         puck.bankDeg += (targetBank - puck.bankDeg) * Math.min(1, dtPuckSec * 12);
 
         const tiltX = curSettings.enable3D ? 24 : 8;
-        puck.chevronWrap.style.transform = `perspective(220px) rotateX(${tiltX}deg) rotateY(${(
+        puck.chevronWrap.style.transform = `translate3d(0, 0, 0) perspective(220px) rotateX(${tiltX}deg) rotateY(${(
           puck.bankDeg * 1.15
         ).toFixed(1)}deg) rotateZ(${(puck.bankDeg * 0.45).toFixed(1)}deg)`;
 
@@ -1686,7 +1729,8 @@ export function MapCanvas({
           frame.speedKmh,
           frame.mode,
           curSettings.enable3D,
-          isDrone
+          isDrone,
+          frame.effectiveMultiplier
         );
 
         let targetZoom = breathing.zoom;
@@ -1701,20 +1745,19 @@ export function MapCanvas({
           targetBearing = (baseHeading + driftDeg + 360) % 360;
           if (curSettings.enable3D) {
             if (frame.mode === 'STILL' || frame.mode === 'WALKING' || frame.speedKmh < 8) {
-              targetPitch = 58;
-              targetZoom = Math.min(18.0, targetZoom + 0.35);
-            } else if (frame.speedKmh >= 25) {
-              targetPitch = 46;
+              targetPitch = Math.max(targetPitch, 56);
+              targetZoom = Math.min(18.0, targetZoom + 0.3);
             }
           } else {
             targetPitch = 0;
           }
         }
 
-        // Velocity-scaled look-ahead lead (15m..65m forward along smoothed heading)
+        // Velocity-scaled look-ahead lead inversely scaled by playback multiplier (15m..50m at 1x -> 0m at 60x/300x)
         const leadMeters = computeLookAheadMeters(
           frame.speedKmh,
-          frame.mode !== 'STILL' && frame.mode !== 'FLYING'
+          frame.mode !== 'STILL' && frame.mode !== 'FLYING',
+          frame.effectiveMultiplier
         );
         const leadCenter = offsetLatLngMeters(
           frame.lat,
@@ -1724,24 +1767,29 @@ export function MapCanvas({
         );
 
         if (!cam.initialized) {
-          cam.lng = { value: leadCenter.lng, velocity: 0 };
-          cam.lat = { value: leadCenter.lat, velocity: 0 };
-          cam.bearing = { value: targetBearing, velocity: 0 };
-          cam.zoom = { value: targetZoom, velocity: 0 };
-          cam.pitch = { value: targetPitch, velocity: 0 };
+          cam.lng.value = leadCenter.lng;
+          cam.lng.velocity = 0;
+          cam.lat.value = leadCenter.lat;
+          cam.lat.velocity = 0;
+          cam.bearing.value = targetBearing;
+          cam.bearing.velocity = 0;
+          cam.zoom.value = targetZoom;
+          cam.zoom.velocity = 0;
+          cam.pitch.value = targetPitch;
+          cam.pitch.velocity = 0;
           cam.lastTimestampMs = nowPerf;
           cam.initialized = true;
         } else {
-          // Clamped dt <= 0.05s guarantees zero overshoot on frame spikes
+          // Clamped dt <= 0.05s guarantees zero overshoot on frame spikes (zero heap allocations)
           const dtSec = clamp((nowPerf - cam.lastTimestampMs) / 1000, 0.004, 0.05);
           cam.lastTimestampMs = nowPerf;
 
-          cam.lng = stepCriticalSpring(cam.lng, leadCenter.lng, 0.24, dtSec);
-          cam.lat = stepCriticalSpring(cam.lat, leadCenter.lat, 0.24, dtSec);
-          cam.zoom = stepCriticalSpring(cam.zoom, targetZoom, 0.55, dtSec);
-          cam.pitch = stepCriticalSpring(cam.pitch, targetPitch, 0.48, dtSec);
+          stepCriticalSpringInPlace(cam.lng, leadCenter.lng, 0.24, dtSec);
+          stepCriticalSpringInPlace(cam.lat, leadCenter.lat, 0.24, dtSec);
+          stepCriticalSpringInPlace(cam.zoom, targetZoom, 0.52, dtSec);
+          stepCriticalSpringInPlace(cam.pitch, targetPitch, 0.46, dtSec);
           if (frame.mode !== 'STILL' || inCinemaDirector) {
-            cam.bearing = stepAngleSpring(
+            stepAngleSpringInPlace(
               cam.bearing,
               targetBearing,
               inCinemaDirector ? 0.65 : isDrone ? 0.38 : 0.45,
@@ -2351,34 +2399,28 @@ export function MapCanvas({
         });
       }
 
-      // 4. Three-Layered Kinetic Comet-Tail Energy Ribbon (Bloom + Mid + White-Hot Core)
+      // 4. Zero-Worker GPU `line-gradient` Comet-Tail Energy Ribbon (Bloom + Mid + Core)
+      // Full trip LineString is uploaded ONCE with `lineMetrics: true` (zero per-frame setData!).
       const speedGraded = !curSettings.enable3D && curSettings.graphics.cartographic2D;
       const glowScale = clamp(curSettings.graphics.routeGlowIntensity / 100, 0, 1.5);
-      const initialTraveled = snap
-        ? controller.buildTraveledGeoJson(snap, { speedGraded })
-        : EMPTY_FC;
       if (!map.getSource('active-route')) {
         map.addSource('active-route', {
           type: 'geojson',
-          data: initialTraveled,
+          lineMetrics: true,
+          data: prebaked?.geojson ?? EMPTY_FC,
         });
       }
 
-      const initialComet = snap ? controller.buildCometHeadGeoJson(snap, 120) : EMPTY_FC;
-      if (!map.getSource('active-comet')) {
-        map.addSource('active-comet', {
-          type: 'geojson',
-          data: initialComet,
-        });
-      }
-
-      const routeColorExpr = [
-        'coalesce',
-        ['get', 'color'],
-        '#22d3ee',
-      ] as maplibregl.ExpressionSpecification;
-      const glowColorValue =
-        curSettings.accentTheme === 'CYAN' ? routeColorExpr : accent.primary;
+      const initialProgress = snap ? snap.lineProgress : 0.002;
+      const initialStops = prebaked
+        ? speedGraded
+          ? prebaked.speedColorStops
+          : prebaked.colorStops
+        : [];
+      const initialThemeColor =
+        curSettings.accentTheme === 'CYAN'
+          ? MODE_COLORS[snap && snap.mode !== 'STILL' ? snap.mode : 'WALKING']
+          : accent.primary;
 
       if (!map.getLayer('chronomap-route-bloom')) {
         map.addLayer({
@@ -2387,8 +2429,13 @@ export function MapCanvas({
           source: 'active-route',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
-            'line-color': glowColorValue,
-            'line-width': curSettings.routeWidth * 3.4,
+            'line-gradient': buildCometGradientExpression({
+              progress: initialProgress,
+              colorStops: initialStops,
+              layer: 'bloom',
+              themeColor: initialThemeColor,
+            }) as maplibregl.ExpressionSpecification,
+            'line-width': curSettings.routeWidth * 3.0,
             'line-blur': glowScale > 0 ? Number((9 * Math.max(0.5, glowScale)).toFixed(1)) : 0,
             'line-opacity': glowScale > 0 ? Math.min(0.92, Number((0.46 * glowScale).toFixed(2))) : 0,
           },
@@ -2402,7 +2449,13 @@ export function MapCanvas({
           source: 'active-route',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
-            'line-color': routeColorExpr,
+            'line-gradient': buildCometGradientExpression({
+              progress: initialProgress,
+              colorStops: initialStops,
+              layer: 'mid',
+              themeColor: initialThemeColor,
+              upcomingColor: 'rgba(255, 255, 255, 0.14)',
+            }) as maplibregl.ExpressionSpecification,
             'line-width': curSettings.routeWidth * 1.12,
             'line-opacity': 0.96,
           },
@@ -2416,39 +2469,14 @@ export function MapCanvas({
           source: 'active-route',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
           paint: {
-            'line-color': '#ffffff',
-            'line-width': Math.max(1.2, curSettings.routeWidth * 0.34),
-            'line-opacity': 0.82,
-          },
-        });
-      }
-
-      // High-energy trailing comet head (~120 pts behind puck, velocity-scaled bloom)
-      if (!map.getLayer('chronomap-comet-bloom')) {
-        map.addLayer({
-          id: 'chronomap-comet-bloom',
-          type: 'line',
-          source: 'active-comet',
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': glowColorValue,
-            'line-width': curSettings.routeWidth * 3.2,
-            'line-blur': glowScale > 0 ? Number((10 * Math.max(0.5, glowScale)).toFixed(1)) : 0,
-            'line-opacity': glowScale > 0 ? Math.min(0.95, Number((0.56 * glowScale).toFixed(2))) : 0,
-          },
-        });
-      }
-
-      if (!map.getLayer('chronomap-comet-core')) {
-        map.addLayer({
-          id: 'chronomap-comet-core',
-          type: 'line',
-          source: 'active-comet',
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': '#ffffff',
-            'line-width': Math.max(1.6, curSettings.routeWidth * 0.55),
-            'line-opacity': 0.92,
+            'line-gradient': buildCometGradientExpression({
+              progress: initialProgress,
+              colorStops: initialStops,
+              layer: 'core',
+              themeColor: initialThemeColor,
+            }) as maplibregl.ExpressionSpecification,
+            'line-width': Math.max(1.4, curSettings.routeWidth * 0.42),
+            'line-opacity': 0.86,
           },
         });
       }
@@ -2497,8 +2525,8 @@ export function MapCanvas({
         };
       }
 
-      lastTrailUpdateMsRef.current = 0;
-      lastTrailKeyRef.current = '';
+      lastTrailProgressRef.current = -1;
+      lastTrailMetaRef.current = '';
       lastSolarUpdateRef.current = null;
       styleLoadedRef.current = true;
       setStyleRevision((r) => r + 1);
@@ -2536,7 +2564,8 @@ export function MapCanvas({
           snap.speedKmh,
           snap.mode,
           settingsRef.current.enable3D,
-          isDrone
+          isDrone,
+          snap.effectiveMultiplier
         );
         const targetZoom = breathing.zoom;
         const targetPitch = breathing.pitch;
@@ -2597,7 +2626,6 @@ export function MapCanvas({
       const resumePlayback = shouldAutoPlay || wasPlaying;
 
       let cancelled = false;
-      let progressTimerId: number | null = null;
       let dismissTimerId: number | null = null;
       let flyInDoneTimerId: number | null = null;
       let pulseRafId: number | null = null;
@@ -2629,10 +2657,6 @@ export function MapCanvas({
       stagingCleanupRef.current = () => {
         cancelled = true;
         isStagingRef.current = false;
-        if (progressTimerId !== null) {
-          window.clearInterval(progressTimerId);
-          progressTimerId = null;
-        }
         if (dismissTimerId !== null) {
           window.clearTimeout(dismissTimerId);
           dismissTimerId = null;
@@ -2656,7 +2680,7 @@ export function MapCanvas({
             label: stageLabel,
           });
 
-          // Stage 1: Upload pre-baked spline GeoJSON once (0% -> 40%)
+          // Stage 1: Upload full pre-baked spline GeoJSON ONCE to ghost & active-route (0% -> 30%)
           const prebaked = controller.getPrebakedRoute();
           const routeGeoJson = prebaked?.geojson ?? EMPTY_FC;
 
@@ -2665,48 +2689,93 @@ export function MapCanvas({
             | undefined;
           ghostSource?.setData(routeGeoJson);
 
+          const activeSource = map.getSource('active-route') as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          activeSource?.setData(routeGeoJson);
+
           const snap = controller.getSnapshot();
           if (snap) {
             updateActiveRouteTrail(map, snap, true);
-          } else {
-            const activeSource = map.getSource('active-route') as
-              | maplibregl.GeoJSONSource
-              | undefined;
-            activeSource?.setData(EMPTY_FC);
           }
 
           onStagingChangeRef.current?.({
             active: true,
-            percent: 40,
-            label: 'Pre-loading corridor tiles...',
+            percent: 32,
+            label: 'Pre-warming corridor tiles...',
           });
 
-          // Stage 2: Frame corridor instantaneously to warm GPU tile cache (1500ms hard cap)
-          map.fitBounds(targetTrip.bounds, {
-            duration: 0,
-            maxZoom: 15,
-            padding: {
-              top: 84,
-              bottom: 132,
-              left: sidebarOpenRef.current ? 350 : 48,
-              right: 240,
-            },
-            pitch: settingsRef.current.enable3D ? 42 : 0,
-            bearing: 0,
-          });
+          // Stage 2: Multi-Checkpoint Corridor Tile Pre-Warming (5 evenly spaced stops @ ~13.5z, hard 2.2s cap)
+          const prewarmStartMs = performance.now();
+          const prewarmDeadlineMs = prewarmStartMs + CORRIDOR_PREWARM_CAP_MS;
+          const checkpoints: [number, number][] = [];
+          const wps = targetTrip.waypoints;
+          if (wps.length >= 2) {
+            for (let k = 0; k < 5; k++) {
+              const wIdx = Math.min(
+                wps.length - 1,
+                Math.round((k / 4) * (wps.length - 1))
+              );
+              checkpoints.push([wps[wIdx].lng, wps[wIdx].lat]);
+            }
+          } else {
+            const [[west, south], [east, north]] = targetTrip.bounds;
+            for (let k = 0; k < 5; k++) {
+              const t = k / 4;
+              checkpoints.push([west + (east - west) * t, south + (north - south) * t]);
+            }
+          }
 
-          let currentPercent = 44;
-          progressTimerId = window.setInterval(() => {
+          const prewarmPitch = settingsRef.current.enable3D ? 42 : 0;
+          for (let c = 0; c < checkpoints.length; c++) {
             if (cancelled || seq !== stagingSeqRef.current) return;
-            currentPercent = Math.min(93, currentPercent + 8);
+            const remainingMs = prewarmDeadlineMs - performance.now();
+            if (remainingMs <= 40) break;
+
+            const pct = Math.min(92, 36 + c * 13);
             onStagingChangeRef.current?.({
               active: true,
-              percent: currentPercent,
-              label: 'Pre-loading corridor tiles...',
+              percent: pct,
+              label: `Pre-warming corridor (${c + 1}/5)...`,
             });
-          }, 130);
 
-          await waitForMapEventOrTimeout(map, 'idle', STAGING_TIMEOUT_MS);
+            map.jumpTo({
+              center: checkpoints[c],
+              zoom: CORRIDOR_PREWARM_ZOOM,
+              pitch: prewarmPitch,
+              bearing: 0,
+            });
+
+            const perCheckpointBudget = Math.min(
+              380,
+              Math.max(40, Math.floor(remainingMs / (checkpoints.length - c)))
+            );
+            await waitForMapEventOrTimeout(map, 'idle', perCheckpointBudget);
+          }
+
+          if (cancelled || seq !== stagingSeqRef.current) return;
+
+          // Final overview pass if budget remains inside the 2.2s hard cap
+          const tailRemainingMs = prewarmDeadlineMs - performance.now();
+          if (tailRemainingMs > 80) {
+            map.fitBounds(targetTrip.bounds, {
+              duration: 0,
+              maxZoom: 14.5,
+              padding: {
+                top: 84,
+                bottom: 132,
+                left: sidebarOpenRef.current ? 350 : 48,
+                right: 240,
+              },
+              pitch: prewarmPitch,
+              bearing: 0,
+            });
+            await waitForMapEventOrTimeout(
+              map,
+              'idle',
+              Math.min(350, tailRemainingMs)
+            );
+          }
 
           if (cancelled || seq !== stagingSeqRef.current) return;
 
@@ -2723,10 +2792,6 @@ export function MapCanvas({
             applyFrameToMap(latestSnap);
           }
         } finally {
-          if (progressTimerId !== null) {
-            window.clearInterval(progressTimerId);
-            progressTimerId = null;
-          }
           isStagingRef.current = false;
 
           if (!cancelled && seq === stagingSeqRef.current) {
@@ -2750,7 +2815,8 @@ export function MapCanvas({
                   snap.speedKmh,
                   snap.mode,
                   curSettings.enable3D,
-                  isDrone
+                  isDrone,
+                  snap.effectiveMultiplier
                 );
                 const targetZoom = breathing.zoom;
                 const targetPitch = breathing.pitch;
@@ -2890,7 +2956,8 @@ export function MapCanvas({
         window.devicePixelRatio || 1,
         settingsRef.current.graphics.pixelRatioCap
       ),
-      maxTileCacheSize: 450,
+      cancelPendingTileRequestsWhileZooming: false,
+      maxTileCacheSize: 600,
       preserveDrawingBuffer: true,
       attributionControl: false,
     });
@@ -3082,12 +3149,6 @@ export function MapCanvas({
     if (!map || !styleLoadedRef.current) return;
     const accent = ACCENT_THEMES[settings.accentTheme];
     const glowScale = clamp(settings.graphics.routeGlowIntensity / 100, 0, 1.5);
-    const routeColorExpr = [
-      'coalesce',
-      ['get', 'color'],
-      '#22d3ee',
-    ] as maplibregl.ExpressionSpecification;
-    const glowColor = settings.accentTheme === 'CYAN' ? routeColorExpr : accent.primary;
 
     if (map.getLayer('chronomap-route-mid')) {
       map.setPaintProperty('chronomap-route-mid', 'line-width', settings.routeWidth * 1.12);
@@ -3096,15 +3157,14 @@ export function MapCanvas({
       map.setPaintProperty(
         'chronomap-route-core',
         'line-width',
-        Math.max(1.2, settings.routeWidth * 0.34)
+        Math.max(1.4, settings.routeWidth * 0.42)
       );
     }
     if (map.getLayer('chronomap-route-bloom')) {
-      map.setPaintProperty('chronomap-route-bloom', 'line-color', glowColor);
       map.setPaintProperty(
         'chronomap-route-bloom',
         'line-width',
-        settings.routeWidth * 3.4
+        settings.routeWidth * 3.0
       );
       map.setPaintProperty(
         'chronomap-route-bloom',
@@ -3115,19 +3175,6 @@ export function MapCanvas({
         'chronomap-route-bloom',
         'line-opacity',
         glowScale > 0 ? Math.min(0.92, Number((0.46 * glowScale).toFixed(2))) : 0
-      );
-    }
-    if (map.getLayer('chronomap-comet-bloom')) {
-      map.setPaintProperty('chronomap-comet-bloom', 'line-color', glowColor);
-      map.setPaintProperty(
-        'chronomap-comet-bloom',
-        'line-blur',
-        glowScale > 0 ? Number((10 * Math.max(0.5, glowScale)).toFixed(1)) : 0
-      );
-      map.setPaintProperty(
-        'chronomap-comet-bloom',
-        'line-opacity',
-        glowScale > 0 ? Math.min(0.95, Number((0.56 * glowScale).toFixed(2))) : 0
       );
     }
     if (map.getLayer('ghost-route-line')) {
@@ -3212,11 +3259,6 @@ export function MapCanvas({
         | maplibregl.GeoJSONSource
         | undefined;
       activeSource?.setData(EMPTY_FC);
-
-      const cometSource = map.getSource('active-comet') as
-        | maplibregl.GeoJSONSource
-        | undefined;
-      cometSource?.setData(EMPTY_FC);
 
       if (puckRef.current) {
         puckRef.current.marker.getElement().style.display = 'none';
@@ -3331,6 +3373,11 @@ export function MapCanvas({
         | maplibregl.GeoJSONSource
         | undefined;
       ghostSource?.setData(routeGeoJson);
+
+      const activeSource = map.getSource('active-route') as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      activeSource?.setData(routeGeoJson);
 
       lastSolarUpdateRef.current = null;
       const latestSnap = controller.getSnapshot();
@@ -3870,7 +3917,8 @@ export function MapCanvas({
         );
 
         lastSolarUpdateRef.current = null;
-        lastTrailKeyRef.current = '';
+        lastTrailProgressRef.current = -1;
+        lastTrailMetaRef.current = '';
         controller.seekToProgress(restoreProgress);
         const restoredSnap = controller.getSnapshot();
         if (restoredSnap) {

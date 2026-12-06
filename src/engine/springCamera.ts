@@ -53,6 +53,26 @@ export function stepCriticalSpring(
 }
 
 /**
+ * In-place zero-allocation critically damped spring step for 120Hz RAF loops.
+ */
+export function stepCriticalSpringInPlace(
+  state: SpringScalarState,
+  target: number,
+  smoothTimeSec: number,
+  rawDtSec: number
+): void {
+  const dt = clamp(rawDtSec, 0.001, 0.05);
+  const omega = 2 / Math.max(0.02, smoothTimeSec);
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+
+  const change = state.value - target;
+  const temp = (state.velocity + omega * change) * dt;
+  state.velocity = (state.velocity - omega * temp) * exp;
+  state.value = target + (change + temp) * exp;
+}
+
+/**
  * Circular critically damped spring step for compass angles (0..360°),
  * always following the shortest angular arc across 0°/360°.
  */
@@ -71,15 +91,44 @@ export function stepAngleSpring(
 }
 
 /**
- * Computes velocity-scaled look-ahead lead in meters (15m..65m) along the
- * smoothed tangent heading so the 3D chevron swings into turns before the
- * camera banks and settles behind it.
+ * In-place zero-allocation circular angle spring step for 120Hz RAF loops.
  */
-export function computeLookAheadMeters(speedKmh: number, isMoving: boolean): number {
+export function stepAngleSpringInPlace(
+  state: SpringScalarState,
+  targetDeg: number,
+  smoothTimeSec: number,
+  rawDtSec: number
+): void {
+  let diff = ((targetDeg - state.value + 540) % 360) - 180;
+  if (diff < -180) diff += 360;
+  const unwrappedTarget = state.value + diff;
+  stepCriticalSpringInPlace(state, unwrappedTarget, smoothTimeSec, rawDtSec);
+  state.value = ((state.value % 360) + 360) % 360;
+}
+
+/**
+ * Computes velocity-scaled look-ahead lead in meters (`15m..50m` at `1x`),
+ * tapering smoothly inversely with `playbackMultiplier` down to `0m` at `60x`
+ * and `300x` so the camera and chevron never overshoot turns during fast-forward.
+ */
+export function computeLookAheadMeters(
+  speedKmh: number,
+  isMoving: boolean,
+  playbackMultiplier = 1
+): number {
   if (!isMoving || speedKmh < 1.2) return 0;
-  // Scale smoothly from 15m (walking ~5km/h) up to 65m (fast driving/transit >= 85km/h)
+  const safeMult = Math.max(1, Number.isFinite(playbackMultiplier) ? playbackMultiplier : 1);
+  if (safeMult >= 60) return 0;
+
+  // Logarithmic inverse taper: 1.0 at 1x -> ~0.44 at 10x -> 0.0 at 60x+
+  const multTaper = clamp(
+    1 - Math.log10(safeMult) / Math.log10(60),
+    0,
+    1
+  );
   const speedRatio = clamp((speedKmh - 3) / 82, 0, 1);
-  return 15 + speedRatio * 50;
+  const baseLeadM = 15 + speedRatio * 35; // 15m..50m at 1x
+  return Number((baseLeadM * multTaper).toFixed(2));
 }
 
 /**
@@ -100,37 +149,60 @@ export function offsetLatLngMeters(
 }
 
 /**
- * Speed-coupled zoom & pitch breathing for 3D Chase / Drone modes:
- * - Fast transit/highway (>= 70 km/h): pulls higher & flatter (pitch ~46°)
- * - Walking / approaching a stop (<= 6 km/h): swoops lower & steeper (pitch ~58°)
+ * Speed-Altitude Camera Coupling (v2.3.0) for `Drone Chase` & `Cinematic Chase`:
+ * Uses effective visual ground speed (`realSpeedKmh * playbackMultiplier`) so
+ * the camera dynamically pulls higher during fast-forwards, preventing grey
+ * half-loaded tiles and popping 3D buildings:
+ * - Low effective speed (`< 40 km/h`): zoom ~16.2, pitch ~56° (street-level 3D)
+ * - Medium fast-forward (`40–400 km/h`): zoom 13.8–14.8, pitch ~48°
+ * - High fast-forward (`> 400 km/h`, e.g. 300x transit): zoom 11.6–12.6, pitch ~38°
  * - Flat 2D mode (`enable3D === false`): pitch remains 0°
  */
 export function computeSpeedBreathingTargets(
   speedKmh: number,
   mode: 'WALKING' | 'DRIVING' | 'CYCLING' | 'TRANSIT' | 'FLYING' | 'STILL',
   enable3D: boolean,
-  isDrone: boolean
+  isDrone: boolean,
+  playbackMultiplier = 1
 ): { zoom: number; pitch: number } {
   if (mode === 'FLYING' || speedKmh > 220) {
     return {
       zoom: isDrone ? 8.6 : 7.8,
-      pitch: enable3D ? 42 : 0,
+      pitch: enable3D ? 38 : 0,
     };
   }
 
-  // Normalize ground speed from walking (~4km/h) to highway (~95km/h)
-  const fastRatio = clamp((speedKmh - 4) / 86, 0, 1);
-  const baseZoom = 16.3 - fastRatio * 3.1; // 16.3 (walk/stop) -> 13.2 (highway/rail)
-  const zoom = clamp(isDrone ? baseZoom + 0.75 : baseZoom, 11.6, 17.8);
+  const safeSpeed = Math.max(0, Number.isFinite(speedKmh) ? speedKmh : 0);
+  const safeMult = Math.max(1, Number.isFinite(playbackMultiplier) ? playbackMultiplier : 1);
+  const effectiveSpeedKmh = mode === 'STILL' ? 0 : safeSpeed * safeMult;
 
+  let baseZoom: number;
+  let basePitch: number;
+
+  if (effectiveSpeedKmh < 40) {
+    // Walking / low effective speed (< 40 km/h): street-level 3D detail (~16.2z, 56°)
+    const t = clamp(effectiveSpeedKmh / 40, 0, 1);
+    baseZoom = 16.25 - t * 0.55; // 16.25 -> 15.7
+    basePitch = 56 - t * 2.5; // 56° -> 53.5°
+  } else if (effectiveSpeedKmh <= 400) {
+    // Medium fast-forward (40..400 km/h): pull up to 13.8..14.8z, pitch ~48°
+    const t = clamp((effectiveSpeedKmh - 40) / 360, 0, 1);
+    baseZoom = 14.8 - t * 1.0; // 14.8 -> 13.8
+    basePitch = 49 - t * 2.0; // 49° -> 47° (centered at 48°)
+  } else {
+    // High fast-forward (> 400 km/h): regional corridor overview 11.6..12.6z, pitch ~38°
+    const t = clamp(Math.log10(effectiveSpeedKmh / 400) / Math.log10(15), 0, 1);
+    baseZoom = 12.6 - t * 1.0; // 12.6 -> 11.6
+    basePitch = 40 - t * 2.0; // 40° -> 38°
+  }
+
+  const zoom = clamp(isDrone ? baseZoom + 0.35 : baseZoom, 11.6, 17.2);
   if (!enable3D) {
     return { zoom, pitch: 0 };
   }
 
-  // Pitch breathes smoothly from 58° (walk/stop) to 46° (fast transit/highway)
-  const pitch = 58 - fastRatio * 12;
   return {
     zoom,
-    pitch: isDrone ? clamp(pitch + 1.5, 46, 60) : pitch,
+    pitch: isDrone ? clamp(basePitch + 1.5, 38, 58) : basePitch,
   };
 }

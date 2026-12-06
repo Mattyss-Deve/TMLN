@@ -6,6 +6,7 @@ import {
   APP_VERSION,
   buildGraphicsPreset,
   DEFAULT_GRAPHICS,
+  DEFAULT_SETTINGS,
   detectGraphicsPreset,
   GRAPHICS_PRESETS,
 } from '../settings';
@@ -29,8 +30,9 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v2.2.0', () => {
-    expect(APP_VERSION).toBe('v2.2.0');
+  it('exports semantic APP_VERSION matching v2.3.0 and defaults smartPacing to true', () => {
+    expect(APP_VERSION).toBe('v2.3.0');
+    expect(DEFAULT_SETTINGS.smartPacing).toBe(true);
   });
 
   it('toggles starred trip IDs idempotently and prepends newly starred items', () => {

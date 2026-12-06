@@ -2,8 +2,18 @@ import type { PrebakedColorStop } from '../types/timeline';
 import { clamp } from './geo';
 
 const TRANSPARENT = 'rgba(0, 0, 0, 0)';
+const UPCOMING_PREVIEW_COLOR = 'rgba(255, 255, 255, 0.14)';
 const MIN_STEP = 0.00001;
 const CUTOFF_FEATHER = 0.0004;
+
+export interface CometGradientOptions {
+  progress: number;
+  tailSpan?: number;
+  colorStops: PrebakedColorStop[];
+  layer: 'bloom' | 'mid' | 'core';
+  themeColor: string;
+  upcomingColor?: string;
+}
 
 /**
  * Builds a strictly ascending MapLibre `line-gradient` expression
@@ -106,6 +116,102 @@ export function buildLineGradientExpression(
   const expr: unknown[] = ['interpolate', ['linear'], ['line-progress']];
   for (const [p, color] of stops) {
     expr.push(p, color);
+  }
+  return expr;
+}
+
+/**
+ * Zero-Worker GPU `line-gradient` Tail Shader expression builder (v2.3.0):
+ * Drives `chronomap-route-bloom`, `chronomap-route-mid`, and `chronomap-route-core`
+ * directly on the GPU without ever invoking `GeoJSONSource.setData()` during playback.
+ *
+ * Strictly enforces `0 < tailStart < p < p + 0.001 < 1` with `p` clamped to `[0.002, 0.998]`
+ * so MapLibre GL JS never encounters duplicate or out-of-order gradient stops.
+ */
+export function buildCometGradientExpression({
+  progress,
+  tailSpan = 0.065,
+  colorStops,
+  layer,
+  themeColor,
+  upcomingColor = UPCOMING_PREVIEW_COLOR,
+}: CometGradientOptions): unknown[] {
+  const p = clamp(Number.isFinite(progress) ? progress : 0, 0.002, 0.998);
+  const clampedSpan = clamp(tailSpan, 0.008, 0.18);
+  const tailStart = clamp(p - clampedSpan, 0.0008, p - 0.0006);
+  const headEnd = Math.min(0.9995, p + 0.001);
+
+  if (layer === 'core') {
+    return [
+      'interpolate',
+      ['linear'],
+      ['line-progress'],
+      0,
+      'rgba(255, 255, 255, 0.42)',
+      tailStart,
+      'rgba(255, 255, 255, 0.56)',
+      p,
+      'rgba(255, 255, 255, 1)',
+      headEnd,
+      TRANSPARENT,
+      1,
+      TRANSPARENT,
+    ];
+  }
+
+  if (layer === 'bloom') {
+    return [
+      'interpolate',
+      ['linear'],
+      ['line-progress'],
+      0,
+      themeColor,
+      tailStart,
+      themeColor,
+      p,
+      '#ffffff',
+      headEnd,
+      TRANSPARENT,
+      1,
+      TRANSPARENT,
+    ];
+  }
+
+  // layer === 'mid': multi-modal / themed traveled ribbon -> white-hot comet head -> faint upcoming preview
+  const stops: [number, string][] = [];
+  const pushStop = (pos: number, color: string) => {
+    const safePos = clamp(pos, 0, 1);
+    if (stops.length === 0) {
+      stops.push([safePos, color]);
+      return;
+    }
+    const prev = stops[stops.length - 1][0];
+    if (safePos <= prev + MIN_STEP) return;
+    stops.push([safePos, color]);
+  };
+
+  let activeColor = colorStops.length > 0 ? colorStops[0].color : themeColor;
+  pushStop(0, activeColor);
+
+  const maxModeStop = tailStart - 0.0002;
+  for (let i = 0; i < colorStops.length; i++) {
+    const s = colorStops[i];
+    if (s.progress <= maxModeStop) {
+      activeColor = s.color;
+      pushStop(s.progress, s.color);
+    } else {
+      break;
+    }
+  }
+
+  pushStop(tailStart, activeColor);
+  pushStop(p, '#ffffff');
+  pushStop(headEnd, upcomingColor);
+  pushStop(1, upcomingColor);
+
+  const expr: unknown[] = ['interpolate', ['linear'], ['line-progress']];
+  for (const [pos, col] of stops) {
+    expr.push(pos, col);
   }
   return expr;
 }

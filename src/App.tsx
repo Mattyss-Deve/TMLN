@@ -274,6 +274,10 @@ export default function App() {
   }, [controller, effectiveSettings.graphics.frameRate]);
 
   useEffect(() => {
+    controller.setSmartPacing(settings.smartPacing);
+  }, [controller, settings.smartPacing]);
+
+  useEffect(() => {
     setSoundSettings(effectiveSettings.sounds);
   }, [effectiveSettings.sounds]);
 
@@ -2154,6 +2158,10 @@ export default function App() {
           onStepSegment={handleStepSegment}
           onStepTrip={handleStepTrip}
           onSelectSpeed={handleSelectSpeed}
+          smartPacing={settings.smartPacing}
+          onToggleSmartPacing={() =>
+            handleUpdateSettings({ smartPacing: !settings.smartPacing })
+          }
           onToggleLoop={handleToggleLoop}
           onExportPostcard={() => void handleExportPostcard()}
           isExportingPostcard={isExportingPostcard}

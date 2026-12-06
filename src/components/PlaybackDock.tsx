@@ -10,6 +10,7 @@ import {
   Repeat,
   SkipBack,
   SkipForward,
+  Sparkles,
 } from 'lucide-react';
 import { SPEED_PRESETS } from '../engine/animationController';
 import type {
@@ -51,6 +52,8 @@ interface PlaybackDockProps {
   onStepSegment: (delta: -1 | 1) => void;
   onStepTrip?: (delta: -1 | 1) => void;
   onSelectSpeed: (preset: SpeedPreset) => void;
+  smartPacing: boolean;
+  onToggleSmartPacing: () => void;
   onToggleLoop: () => void;
   onExportPostcard: () => void;
   isExportingPostcard: boolean;
@@ -147,6 +150,8 @@ export function PlaybackDock({
   onStepSegment,
   onStepTrip,
   onSelectSpeed,
+  smartPacing,
+  onToggleSmartPacing,
   onToggleLoop,
   onExportPostcard,
   isExportingPostcard,
@@ -665,6 +670,30 @@ export function PlaybackDock({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {/* Logarithmic Smart Pacing toggle pill (compresses >2m dwells & eases turns) */}
+              <button
+                type="button"
+                onClick={onToggleSmartPacing}
+                aria-pressed={smartPacing}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border"
+                style={{
+                  backgroundColor: smartPacing
+                    ? accent.softBg
+                    : 'rgba(255,255,255,0.03)',
+                  borderColor: smartPacing
+                    ? accent.border
+                    : 'rgba(255,255,255,0.08)',
+                  color: smartPacing ? accent.text : '#94a3b8',
+                }}
+                title="Smart Pace: compresses long stops (>2 min) into 1.2s scenic pauses and eases around sharp turns"
+              >
+                <Sparkles
+                  className="w-3 h-3 shrink-0"
+                  style={{ color: smartPacing ? accent.primary : '#64748b' }}
+                />
+                <span>Smart Pace</span>
+              </button>
+
               <div className="flex items-center p-0.5 rounded-lg instrument-inset">
                 {multiplierPresets.map((preset) => {
                   const active = isSamePreset(frame.speedPreset, preset);

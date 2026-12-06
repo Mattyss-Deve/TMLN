@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.2.0';
+export const APP_VERSION = 'v2.3.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -166,6 +166,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enable3D: false,
   solarSync: true,
   hapticsEnabled: true,
+  smartPacing: true,
   seasonOverride: 'auto',
   seasonalDecorations: true,
   graphics: DEFAULT_GRAPHICS,
@@ -379,6 +380,10 @@ export function loadSettings(): AppSettings {
       typeof parsed.hapticsEnabled === 'boolean'
         ? parsed.hapticsEnabled
         : DEFAULT_SETTINGS.hapticsEnabled;
+    const smartPacing =
+      typeof parsed.smartPacing === 'boolean'
+        ? parsed.smartPacing
+        : DEFAULT_SETTINGS.smartPacing;
     const seasonOverride: SeasonOverride =
       parsed.seasonOverride === 'auto' ||
       parsed.seasonOverride === 'spring' ||
@@ -401,6 +406,7 @@ export function loadSettings(): AppSettings {
       enable3D,
       solarSync,
       hapticsEnabled,
+      smartPacing,
       seasonOverride,
       seasonalDecorations,
       graphics,

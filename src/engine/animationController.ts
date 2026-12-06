@@ -1,6 +1,5 @@
 import type {
   FrameRateCap,
-  PlaceVisit,
   PrebakedColorStop,
   PrebakedRoute,
   SpeedPreset,
@@ -8,8 +7,17 @@ import type {
   TransportMode,
   Trip,
   TripSegment,
+  Waypoint,
 } from '../types/timeline';
-import { clamp, computeBearing, lerp, lerpAngle, MODE_COLORS } from '../utils/geo';
+import {
+  clamp,
+  computeBearing,
+  haversineMeters,
+  lerp,
+  lerpAngle,
+  MODE_COLORS,
+} from '../utils/geo';
+import { collapseStationaryClusters } from '../workers/timelineParser';
 
 export const SPEED_PRESETS: SpeedPreset[] = [
   { kind: 'MULTIPLIER', multiplier: 1, label: '1x' },
@@ -23,8 +31,22 @@ export const SPEED_PRESETS: SpeedPreset[] = [
 
 export const DEFAULT_SPEED_PRESET: SpeedPreset = SPEED_PRESETS[5]; // Fit 30s
 
-// Throttle React HUD & scrubber updates to ~12fps (80ms) to keep WebGL 60fps smooth
-const HUD_THROTTLE_MS = 80;
+// Throttle React HUD & scrubber updates to 20Hz (50ms) while WebGL runs at native 120Hz
+const HUD_THROTTLE_MS = 50;
+
+// Anti-jitter uniform arc-length spline & angular velocity constants (v2.3.0)
+const STATIONARY_COLLAPSE_RADIUS_M = 12;
+const TARGET_ARC_STEP_M = 5;
+const MAX_SPLINE_VERTICES_BUDGET = 4000;
+const MAX_ANGULAR_VELOCITY_DEG_PER_SEC = 150;
+
+// Logarithmic Smart Pacing constants
+const SMART_DWELL_THRESHOLD_MS = 120_000; // > 2 min stationary dwell
+const SMART_DWELL_PLAYBACK_MS = 1_200; // 1.2s scenic pause
+const SMART_TURN_THRESHOLD_DEG = 35; // sharp turn threshold
+const SMART_TURN_SPEED_FACTOR = 0.65; // -35% speed around sharp turns
+const SMART_STRAIGHT_MAX_CURVATURE_DEG = 12;
+const SMART_STRAIGHT_MIN_SPEED_KMH = 35;
 
 const MODE_LIST: TransportMode[] = [
   'WALKING',
@@ -73,6 +95,10 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
+function shortestAngleDiffDeg(fromDeg: number, toDeg: number): number {
+  return ((toDeg - fromDeg + 540) % 360) - 180;
+}
+
 /**
  * Web Mercator projection helpers matching MapLibre's internal `line-progress`
  * geometric distance metric so shader gradient cutoff aligns to the exact pixel
@@ -88,29 +114,108 @@ function mercatorY(lat: number): number {
   return 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
 }
 
-interface BakedTimeline {
+function buildStrictColorStops(
+  coordCount: number,
+  coordMercDist: number[],
+  totalMercLen: number,
+  colors: string[]
+): PrebakedColorStop[] {
+  const stops: PrebakedColorStop[] = [];
+  if (coordCount < 2 || totalMercLen <= 0 || colors.length === 0) {
+    return stops;
+  }
+
+  const firstColor = colors[0];
+  stops.push({ progress: 0, color: firstColor });
+  let prevColor = firstColor;
+  let lastStopP = 0;
+
+  for (let i = 1; i < coordCount; i++) {
+    const col = colors[i];
+    if (col !== prevColor) {
+      const p = coordMercDist[i - 1] / totalMercLen;
+      const holdP = Math.max(lastStopP + 0.00002, p);
+      const stepP = Math.min(1, holdP + 0.00005);
+      if (holdP < 0.9999) {
+        stops.push({ progress: holdP, color: prevColor });
+        stops.push({ progress: stepP, color: col });
+        lastStopP = stepP;
+        prevColor = col;
+      }
+    }
+  }
+
+  if (lastStopP < 1) {
+    stops.push({ progress: 1, color: prevColor });
+  }
+  return stops;
+}
+
+export interface BakedTimeline {
   count: number;
   times: Float64Array;
   lats: Float64Array;
   lngs: Float64Array;
-  coordPairs: [number, number][]; // Pre-allocated [lng, lat] pairs for zero-churn trail slicing
+  coordPairs: [number, number][]; // Pre-allocated [lng, lat] pairs
   bearings: Float64Array;
+  curvatures: Float64Array; // Local turn angle (0..180 deg) for Smart Pacing
   speeds: Float64Array;
   cumDistM: Float64Array;
   lineProgress: Float64Array;
+  dwellTotalMs: Float64Array; // > 120_000 for vertices inside long stationary dwells
+  smartVirtualMs: Float64Array; // Monotonic piecewise time-warp lookup table
+  smartPaceFactors: Float64Array; // Per-vertex active travel pacing multiplier
+  smartTotalActiveWeightedMs: number;
+  smartLongDwellCount: number;
+  arcStepM: number;
   modeIndices: Uint8Array;
   sourceWpIndices: Int32Array;
   route: PrebakedRoute;
 }
 
 /**
- * Pre-bakes a Trip into a flat, spline-smoothed Float64Array lookup table and
- * a single static GeoJSON LineString + strictly ascending color stops once on
- * trip load so requestAnimationFrame performs zero allocations or spline math.
+ * Pre-bakes a Trip into flat, zero-allocation Float64Array buffers with:
+ * 1. 12m stationary GPS jitter collapse into rock-solid centroids
+ * 2. Uniform 5m arc-length Catmull-Rom spline resampling (bounded cleanly on mega-trips)
+ * 3. Per-vertex curvature and monotonic Smart Pacing time-warp lookup tables
+ * 4. Single static GeoJSON LineString + strictly ascending mode & speed color stops
  */
 export function prebakeTripTimeline(trip: Trip): BakedTimeline {
-  const waypoints = trip.waypoints;
-  const n = waypoints.length;
+  const rawWaypoints = trip.waypoints;
+  const cleanedWaypoints: Waypoint[] = collapseStationaryClusters(
+    rawWaypoints,
+    STATIONARY_COLLAPSE_RADIUS_M
+  );
+  const n = cleanedWaypoints.length;
+
+  // Map each cleaned waypoint back to the nearest original waypoint index
+  const cleanedToRawIdx = new Int32Array(n);
+  let rawCursor = 0;
+  for (let i = 0; i < n; i++) {
+    const ts = cleanedWaypoints[i].timestampMs;
+    while (
+      rawCursor + 1 < rawWaypoints.length &&
+      rawWaypoints[rawCursor + 1].timestampMs <= ts
+    ) {
+      rawCursor++;
+    }
+    cleanedToRawIdx[i] = rawCursor;
+  }
+
+  // Compute total moving distance to keep vertex budget smooth on mobile GPUs
+  // while using exact 5m uniform arc-length steps on city/day trips (<= 20 km).
+  let totalMovingDistM = 0;
+  for (let i = 0; i + 1 < n; i++) {
+    const w0 = cleanedWaypoints[i];
+    const w1 = cleanedWaypoints[i + 1];
+    if (w0.mode !== 'STILL') {
+      totalMovingDistM += haversineMeters(w0.lat, w0.lng, w1.lat, w1.lng);
+    }
+  }
+  const arcStepM =
+    totalMovingDistM > TARGET_ARC_STEP_M * MAX_SPLINE_VERTICES_BUDGET
+      ? totalMovingDistM / MAX_SPLINE_VERTICES_BUDGET
+      : TARGET_ARC_STEP_M;
 
   const timesList: number[] = [];
   const latsList: number[] = [];
@@ -121,85 +226,139 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
   const modeList: number[] = [];
   const srcWpList: number[] = [];
 
-  // Keep total baked vertices bounded (~2,500 max) for crisp mobile GPU rendering
-  const maxSubstepsPerSpan = n > 1200 ? 1 : n > 400 ? 2 : 4;
-
   for (let i = 0; i < n; i++) {
-    const w0 = waypoints[i];
+    const w0 = cleanedWaypoints[i];
 
     if (i === n - 1) {
       timesList.push(w0.timestampMs);
       latsList.push(w0.lat);
       lngsList.push(w0.lng);
       bearingsList.push(w0.bearing);
-      speedsList.push(w0.speedKmh);
+      speedsList.push(w0.mode === 'STILL' ? 0 : w0.speedKmh);
       cumDistList.push(w0.cumulativeDistanceM);
       modeList.push(MODE_TO_INDEX[w0.mode]);
-      srcWpList.push(i);
+      srcWpList.push(cleanedToRawIdx[i]);
       break;
     }
 
-    const w1 = waypoints[i + 1];
-    const spanMs = w1.timestampMs - w0.timestampMs;
+    const w1 = cleanedWaypoints[i + 1];
+    const spanMs = Math.max(0, w1.timestampMs - w0.timestampMs);
+    const segDistM = haversineMeters(w0.lat, w0.lng, w1.lat, w1.lng);
     const dLat = Math.abs(w1.lat - w0.lat);
     const dLng = Math.abs(w1.lng - w0.lng);
 
+    // Stationary / zero-distance span: emit clean anchor without spline substeps
+    if (segDistM < 0.25 || (w0.mode === 'STILL' && w1.mode === 'STILL')) {
+      timesList.push(w0.timestampMs);
+      latsList.push(w0.lat);
+      lngsList.push(w0.lng);
+      bearingsList.push(w0.bearing);
+      speedsList.push(0);
+      cumDistList.push(w0.cumulativeDistanceM);
+      modeList.push(MODE_TO_INDEX[w0.mode]);
+      srcWpList.push(cleanedToRawIdx[i]);
+      continue;
+    }
+
+    const spanMode = w0.mode === 'STILL' ? w1.mode : w0.mode;
+    const spanStartSpeed = w0.mode === 'STILL' ? w1.speedKmh : w0.speedKmh;
+
     const canSpline =
-      maxSubstepsPerSpan > 1 &&
-      w0.mode !== 'STILL' &&
       w0.mode === w1.mode &&
       spanMs > 0 &&
       spanMs <= 5 * 60_000 &&
       dLat < 0.15 &&
       dLng < 0.15 &&
-      (dLat > 1e-6 || dLng > 1e-6);
+      segDistM >= arcStepM * 0.6;
 
-    const substeps = canSpline ? maxSubstepsPerSpan : 1;
     const wPrev =
-      canSpline && i > 0 && waypoints[i - 1].mode === w0.mode ? waypoints[i - 1] : w0;
+      canSpline &&
+      i > 0 &&
+      cleanedWaypoints[i - 1].mode === w0.mode &&
+      haversineMeters(cleanedWaypoints[i - 1].lat, cleanedWaypoints[i - 1].lng, w0.lat, w0.lng) >= 0.5
+        ? cleanedWaypoints[i - 1]
+        : w0;
     const wNext =
-      canSpline && i + 2 < n && waypoints[i + 2].mode === w1.mode ? waypoints[i + 2] : w1;
+      canSpline &&
+      i + 2 < n &&
+      cleanedWaypoints[i + 2].mode === w1.mode &&
+      haversineMeters(w1.lat, w1.lng, cleanedWaypoints[i + 2].lat, cleanedWaypoints[i + 2].lng) >= 0.5
+        ? cleanedWaypoints[i + 2]
+        : w1;
 
-    const padLat = Math.max(0.0001, dLat * 0.25);
-    const padLng = Math.max(0.0001, dLng * 0.25);
+    const padLat = Math.max(0.00008, dLat * 0.25);
+    const padLng = Math.max(0.00008, dLng * 0.25);
     const minLat = Math.min(w0.lat, w1.lat) - padLat;
     const maxLat = Math.max(w0.lat, w1.lat) + padLat;
     const minLng = Math.min(w0.lng, w1.lng) - padLng;
     const maxLng = Math.max(w0.lng, w1.lng) + padLng;
 
-    for (let s = 0; s < substeps; s++) {
-      const t = s / substeps;
-      let lat: number;
-      let lng: number;
-      let bearing: number;
+    // Oversample the spline chord to build an accurate arc-length table s(t)
+    const desiredSteps = Math.max(1, Math.round(segDistM / arcStepM));
+    const fineSamples = canSpline
+      ? clamp(desiredSteps * 2, 4, 48)
+      : 1;
 
-      if (canSpline && s > 0) {
-        lat = clamp(catmullRom(wPrev.lat, w0.lat, w1.lat, wNext.lat, t), minLat, maxLat);
-        lng = clamp(catmullRom(wPrev.lng, w0.lng, w1.lng, wNext.lng, t), minLng, maxLng);
-        const tA = Math.max(0, t - 0.04);
-        const tB = Math.min(1, t + 0.04);
-        const latA = catmullRom(wPrev.lat, w0.lat, w1.lat, wNext.lat, tA);
-        const lngA = catmullRom(wPrev.lng, w0.lng, w1.lng, wNext.lng, tA);
-        const latB = catmullRom(wPrev.lat, w0.lat, w1.lat, wNext.lat, tB);
-        const lngB = catmullRom(wPrev.lng, w0.lng, w1.lng, wNext.lng, tB);
-        bearing =
-          Math.abs(latB - latA) > 1e-7 || Math.abs(lngB - lngA) > 1e-7
-            ? computeBearing(latA, lngA, latB, lngB)
-            : lerpAngle(w0.bearing, w1.bearing, t);
-      } else {
-        lat = lerp(w0.lat, w1.lat, t);
-        lng = lerp(w0.lng, w1.lng, t);
-        bearing = w0.mode === 'STILL' ? w0.bearing : lerpAngle(w0.bearing, w1.bearing, t);
+    const fineLats = new Float64Array(fineSamples + 1);
+    const fineLngs = new Float64Array(fineSamples + 1);
+    const fineArc = new Float64Array(fineSamples + 1);
+
+    fineLats[0] = w0.lat;
+    fineLngs[0] = w0.lng;
+    fineArc[0] = 0;
+
+    for (let f = 1; f <= fineSamples; f++) {
+      const t = f / fineSamples;
+      const lat =
+        canSpline && f < fineSamples
+          ? clamp(catmullRom(wPrev.lat, w0.lat, w1.lat, wNext.lat, t), minLat, maxLat)
+          : lerp(w0.lat, w1.lat, t);
+      const lng =
+        canSpline && f < fineSamples
+          ? clamp(catmullRom(wPrev.lng, w0.lng, w1.lng, wNext.lng, t), minLng, maxLng)
+          : lerp(w0.lng, w1.lng, t);
+      fineLats[f] = lat;
+      fineLngs[f] = lng;
+      fineArc[f] =
+        fineArc[f - 1] +
+        haversineMeters(fineLats[f - 1], fineLngs[f - 1], lat, lng);
+    }
+
+    const totalCurveLen = fineArc[fineSamples];
+    const uniformSteps = Math.max(1, Math.round(totalCurveLen / arcStepM));
+    let fineCursor = 0;
+
+    for (let s = 0; s < uniformSteps; s++) {
+      const frac = s / uniformSteps;
+      const targetS = frac * totalCurveLen;
+
+      while (
+        fineCursor + 1 < fineSamples &&
+        fineArc[fineCursor + 1] < targetS
+      ) {
+        fineCursor++;
       }
 
-      timesList.push(lerp(w0.timestampMs, w1.timestampMs, t));
+      let lat: number;
+      let lng: number;
+      if (s === 0 || totalCurveLen <= 1e-6) {
+        lat = w0.lat;
+        lng = w0.lng;
+      } else {
+        const arcSpan = fineArc[fineCursor + 1] - fineArc[fineCursor];
+        const alpha = arcSpan > 1e-6 ? clamp((targetS - fineArc[fineCursor]) / arcSpan, 0, 1) : 0;
+        lat = lerp(fineLats[fineCursor], fineLats[fineCursor + 1], alpha);
+        lng = lerp(fineLngs[fineCursor], fineLngs[fineCursor + 1], alpha);
+      }
+
+      timesList.push(lerp(w0.timestampMs, w1.timestampMs, frac));
       latsList.push(lat);
       lngsList.push(lng);
-      bearingsList.push(bearing);
-      speedsList.push(w0.mode === 'STILL' ? 0 : lerp(w0.speedKmh, w1.speedKmh, t));
-      cumDistList.push(lerp(w0.cumulativeDistanceM, w1.cumulativeDistanceM, t));
-      modeList.push(MODE_TO_INDEX[w0.mode]);
-      srcWpList.push(i);
+      bearingsList.push(lerpAngle(w0.bearing, w1.bearing, frac));
+      speedsList.push(lerp(spanStartSpeed, w1.speedKmh, frac));
+      cumDistList.push(lerp(w0.cumulativeDistanceM, w1.cumulativeDistanceM, frac));
+      modeList.push(MODE_TO_INDEX[spanMode]);
+      srcWpList.push(cleanedToRawIdx[i]);
     }
   }
 
@@ -212,16 +371,133 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     coordPairs[i] = [lngs[i], lats[i]];
   }
   const bearings = new Float64Array(bearingsList);
+  const curvatures = new Float64Array(count);
   const speeds = new Float64Array(speedsList);
   const cumDistM = new Float64Array(cumDistList);
   const modeIndices = new Uint8Array(modeList);
   const sourceWpIndices = new Int32Array(srcWpList);
 
+  // Recompute clean tangent bearings along resampled moving vertices
+  let lastValidBearing = count > 0 ? bearings[0] : 0;
+  for (let i = 0; i < count; i++) {
+    if (modeIndices[i] === MODE_TO_INDEX.STILL) {
+      bearings[i] = lastValidBearing;
+      continue;
+    }
+    if (i + 1 < count) {
+      const d = haversineMeters(lats[i], lngs[i], lats[i + 1], lngs[i + 1]);
+      if (d >= 0.5) {
+        const b = computeBearing(lats[i], lngs[i], lats[i + 1], lngs[i + 1]);
+        bearings[i] = b;
+        lastValidBearing = b;
+        continue;
+      }
+    }
+    bearings[i] = lastValidBearing;
+  }
+
+  // Compute local curvature (turn angle 0..180 deg) for Smart Pacing corner easing
+  for (let i = 1; i + 1 < count; i++) {
+    if (modeIndices[i] === MODE_TO_INDEX.STILL) {
+      curvatures[i] = 0;
+      continue;
+    }
+    // Look ~10-15m backward and forward along the same mode to measure clean turn angle
+    let p = i - 1;
+    while (
+      p > 0 &&
+      modeIndices[p] === modeIndices[i] &&
+      haversineMeters(lats[p], lngs[p], lats[i], lngs[i]) < 12
+    ) {
+      p--;
+    }
+    let q = i + 1;
+    while (
+      q + 1 < count &&
+      modeIndices[q] === modeIndices[i] &&
+      haversineMeters(lats[i], lngs[i], lats[q], lngs[q]) < 12
+    ) {
+      q++;
+    }
+
+    const dIn = haversineMeters(lats[p], lngs[p], lats[i], lngs[i]);
+    const dOut = haversineMeters(lats[i], lngs[i], lats[q], lngs[q]);
+    if (dIn >= 1 && dOut >= 1) {
+      const bIn = computeBearing(lats[p], lngs[p], lats[i], lngs[i]);
+      const bOut = computeBearing(lats[i], lngs[i], lats[q], lngs[q]);
+      curvatures[i] = Math.abs(shortestAngleDiffDeg(bIn, bOut));
+    }
+  }
+
+  // Detect contiguous stationary dwells (> 2 min) & build monotonic Smart Pacing lookup table
+  const dwellTotalMs = new Float64Array(count);
+  const smartPaceFactors = new Float64Array(count);
+  const smartVirtualMs = new Float64Array(count);
+  let smartLongDwellCount = 0;
+  let smartTotalActiveWeightedMs = 0;
+
+  let idx = 0;
+  while (idx + 1 < count) {
+    const isStaticStep = (k: number) =>
+      haversineMeters(lats[k], lngs[k], lats[k + 1], lngs[k + 1]) < 1.0;
+
+    if (isStaticStep(idx)) {
+      const runStart = idx;
+      while (idx + 1 < count && isStaticStep(idx)) {
+        idx++;
+      }
+      const runDurationMs = Math.max(0, times[idx] - times[runStart]);
+      if (runDurationMs > SMART_DWELL_THRESHOLD_MS) {
+        smartLongDwellCount++;
+        for (let k = runStart; k < idx; k++) {
+          dwellTotalMs[k] = runDurationMs;
+        }
+      }
+    } else {
+      idx++;
+    }
+  }
+
+  for (let i = 0; i < count; i++) {
+    if (dwellTotalMs[i] > SMART_DWELL_THRESHOLD_MS) {
+      smartPaceFactors[i] = 1;
+    } else if (curvatures[i] > SMART_TURN_THRESHOLD_DEG) {
+      // Gently ease playback speed down by 35% around sharp turns (> 35 deg)
+      smartPaceFactors[i] = SMART_TURN_SPEED_FACTOR;
+    } else if (
+      curvatures[i] < SMART_STRAIGHT_MAX_CURVATURE_DEG &&
+      speeds[i] >= SMART_STRAIGHT_MIN_SPEED_KMH
+    ) {
+      // Logarithmic acceleration on straight highway/rail segments
+      const boost = Math.min(0.45, 0.18 * Math.log2(speeds[i] / 25));
+      smartPaceFactors[i] = 1 + Math.max(0.08, boost);
+    } else {
+      smartPaceFactors[i] = 1;
+    }
+  }
+
+  if (count > 0) {
+    smartVirtualMs[0] = 0;
+    for (let i = 0; i + 1 < count; i++) {
+      const dt = Math.max(0, times[i + 1] - times[i]);
+      if (dwellTotalMs[i] > SMART_DWELL_THRESHOLD_MS) {
+        const dwellSlice =
+          dwellTotalMs[i] > 0 ? (dt / dwellTotalMs[i]) * SMART_DWELL_PLAYBACK_MS : 0;
+        smartVirtualMs[i + 1] = smartVirtualMs[i] + dwellSlice;
+      } else {
+        const weighted = dt / Math.max(0.25, smartPaceFactors[i]);
+        smartTotalActiveWeightedMs += weighted;
+        smartVirtualMs[i + 1] = smartVirtualMs[i] + weighted;
+      }
+    }
+  }
+
   // Build deduplicated static GeoJSON coordinates + Mercator line-progress table
   const lineProgress = new Float64Array(count);
   const mercCum = new Float64Array(count);
   const coords: [number, number][] = [];
-  const coordModes: TransportMode[] = [];
+  const coordModeColors: string[] = [];
+  const coordSpeedColors: string[] = [];
   const coordMercDist: number[] = [];
 
   let totalMercLen = 0;
@@ -229,8 +505,10 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
   let prevMy = count > 0 ? mercatorY(lats[0]) : 0;
 
   if (count > 0) {
+    const mode0 = MODE_LIST[modeIndices[0]];
     coords.push([lngs[0], lats[0]]);
-    coordModes.push(MODE_LIST[modeIndices[0]]);
+    coordModeColors.push(MODE_COLORS[mode0]);
+    coordSpeedColors.push(getSpeedGradeColor(speeds[0], mode0));
     coordMercDist.push(0);
   }
 
@@ -242,8 +520,10 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     mercCum[i] = totalMercLen;
 
     if (segLen > 1e-10) {
+      const modeI = MODE_LIST[modeIndices[i]];
       coords.push([lngs[i], lats[i]]);
-      coordModes.push(MODE_LIST[modeIndices[i]]);
+      coordModeColors.push(MODE_COLORS[modeI]);
+      coordSpeedColors.push(getSpeedGradeColor(speeds[i], modeI));
       coordMercDist.push(totalMercLen);
       prevMx = mx;
       prevMy = my;
@@ -256,33 +536,18 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     }
   }
 
-  // Build strictly ascending color stops matching transport mode transitions
-  const colorStops: PrebakedColorStop[] = [];
-  if (coords.length >= 2 && totalMercLen > 0) {
-    const firstColor = MODE_COLORS[coordModes[0]];
-    colorStops.push({ progress: 0, color: firstColor });
-    let prevColor = firstColor;
-    let lastStopP = 0;
-
-    for (let i = 1; i < coords.length; i++) {
-      const modeColor = MODE_COLORS[coordModes[i]];
-      if (modeColor !== prevColor) {
-        const p = coordMercDist[i - 1] / totalMercLen;
-        const holdP = Math.max(lastStopP + 0.00002, p);
-        const stepP = Math.min(1, holdP + 0.00005);
-        if (holdP < 0.9999) {
-          colorStops.push({ progress: holdP, color: prevColor });
-          colorStops.push({ progress: stepP, color: modeColor });
-          lastStopP = stepP;
-          prevColor = modeColor;
-        }
-      }
-    }
-
-    if (lastStopP < 1) {
-      colorStops.push({ progress: 1, color: prevColor });
-    }
-  }
+  const colorStops = buildStrictColorStops(
+    coords.length,
+    coordMercDist,
+    totalMercLen,
+    coordModeColors
+  );
+  const speedColorStops = buildStrictColorStops(
+    coords.length,
+    coordMercDist,
+    totalMercLen,
+    coordSpeedColors
+  );
 
   const hasGeometry = coords.length >= 2 && totalMercLen > 0;
   const geojson: GeoJSON.FeatureCollection = hasGeometry
@@ -308,15 +573,23 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     lngs,
     coordPairs,
     bearings,
+    curvatures,
     speeds,
     cumDistM,
     lineProgress,
+    dwellTotalMs,
+    smartVirtualMs,
+    smartPaceFactors,
+    smartTotalActiveWeightedMs,
+    smartLongDwellCount,
+    arcStepM,
     modeIndices,
     sourceWpIndices,
     route: {
       tripId: trip.id,
       geojson,
       colorStops,
+      speedColorStops,
       pointCount: coords.length,
       hasGeometry,
     },
@@ -328,6 +601,7 @@ export class AnimationController {
   private baked: BakedTimeline | null = null;
   private isPlaying = false;
   private loop = false;
+  private smartPacing = true;
   private currentTimeMs = 0;
   private speedPreset: SpeedPreset = DEFAULT_SPEED_PRESET;
 
@@ -340,6 +614,35 @@ export class AnimationController {
   private smoothedBearing = 0;
   private smoothedSpeedKmh = 0;
   private hasSmoothed = false;
+  private lastEffectiveMultiplier = 1;
+
+  // Pre-allocated mutable frame state reused in-place on every 120Hz RAF tick (zero GC churn)
+  private readonly frameState: TelemetryFrame = {
+    tripId: '',
+    isPlaying: false,
+    loop: false,
+    currentTimeMs: 0,
+    startTimeMs: 0,
+    endTimeMs: 0,
+    progress: 0,
+    lineProgress: 0,
+    bakedIndex: 0,
+    lat: 0,
+    lng: 0,
+    bearing: 0,
+    speedKmh: 0,
+    mode: 'STILL',
+    cumulativeDistanceM: 0,
+    totalDistanceM: 0,
+    activeSegmentIndex: -1,
+    activeSegment: null,
+    activeVisit: null,
+    activeVisitProgress: 0,
+    traveledWaypointIndex: 0,
+    speedPreset: DEFAULT_SPEED_PRESET,
+    effectiveMultiplier: 1,
+    smartPacing: true,
+  };
 
   private frameListeners = new Set<FrameListener>();
   private hudListeners = new Set<FrameListener>();
@@ -371,7 +674,7 @@ export class AnimationController {
 
     if (trip) {
       this.currentTimeMs = trip.startTimeMs;
-      const frame = this.computeFrame(true, 0);
+      const frame = this.computeFrameInPlace(true, 0);
       if (frame) {
         this.emitAll(frame, true);
       }
@@ -387,13 +690,14 @@ export class AnimationController {
     return this.baked?.route ?? null;
   }
 
+  public getBakedTimeline(): BakedTimeline | null {
+    return this.baked;
+  }
+
   /**
    * Builds a multi-colored GeoJSON FeatureCollection of the exact traveled route
    * from vertex 0 up to `frame.bakedIndex` plus the exact current interpolated
-   * `[frame.lng, frame.lat]` tip. Reuses pre-allocated `[lng, lat]` tuples so
-   * 30fps route-tail updates are fast, never vanish, and stay 100% locked to the puck.
-   * When `options.speedGraded` is enabled (2D Swiss Cartographic mode), colors
-   * segments smoothly by real-time velocity band.
+   * `[frame.lng, frame.lat]` tip. Retained for backward compatibility and tests.
    */
   public buildTraveledGeoJson(
     frame: TelemetryFrame,
@@ -426,7 +730,6 @@ export class AnimationController {
       const pt = b.coordPairs[i];
 
       if (nextStyle.color !== runStyle.color) {
-        // Connect cleanly to transition vertex before starting new color run
         const prevPt = runCoords[runCoords.length - 1];
         if (prevPt[0] !== pt[0] || prevPt[1] !== pt[1]) {
           runCoords.push(pt);
@@ -451,7 +754,6 @@ export class AnimationController {
       }
     }
 
-    // Always append exact interpolated tip [frame.lng, frame.lat] so tail locks 100% to puck
     const tip: [number, number] = [frame.lng, frame.lat];
     const lastPt = runCoords[runCoords.length - 1];
     if (
@@ -476,9 +778,8 @@ export class AnimationController {
   }
 
   /**
-   * Builds a high-energy trailing comet head GeoJSON covering the last ~120
-   * pre-baked spline points behind the puck up to the exact interpolated tip
-   * `[frame.lng, frame.lat]`.
+   * Builds a trailing comet head GeoJSON covering the last ~120 pre-baked spline
+   * points behind the puck up to `[frame.lng, frame.lat]`.
    */
   public buildCometHeadGeoJson(
     frame: TelemetryFrame,
@@ -571,8 +872,8 @@ export class AnimationController {
 
   /**
    * Synchronously steps internal timeline cursor to normalized progress `0..1`
-   * and returns the exact TelemetryFrame WITHOUT emitting to React HUD listeners,
-   * eliminating React re-render throttling during deterministic video rendering.
+   * and returns an immutable TelemetryFrame snapshot WITHOUT emitting to React
+   * HUD listeners.
    */
   public seekDeterministicProgress(progress: number): TelemetryFrame | null {
     if (!this.trip) return null;
@@ -587,7 +888,8 @@ export class AnimationController {
       this.trip.endTimeMs
     );
     this.hasSmoothed = false;
-    return this.computeFrame(true, 0);
+    const frame = this.computeFrameInPlace(true, 0);
+    return frame ? { ...frame } : null;
   }
 
   public stepSegment(delta: -1 | 1): void {
@@ -624,6 +926,16 @@ export class AnimationController {
     this.emitCurrent(false, true);
   }
 
+  public setSmartPacing(enabled: boolean): void {
+    if (this.smartPacing === enabled) return;
+    this.smartPacing = enabled;
+    this.emitCurrent(false, true);
+  }
+
+  public isSmartPacing(): boolean {
+    return this.smartPacing;
+  }
+
   public setFrameRateCap(cap: FrameRateCap): void {
     this.targetFps = cap;
     this.lastRenderEmitTimeMs = null;
@@ -633,7 +945,7 @@ export class AnimationController {
     return this.targetFps;
   }
 
-  public getEffectiveMultiplier(): number {
+  private getBaseMultiplier(): number {
     if (this.speedPreset.kind === 'MULTIPLIER') {
       return this.speedPreset.multiplier;
     }
@@ -641,8 +953,56 @@ export class AnimationController {
     return Math.max(1, this.trip.durationMs / (this.speedPreset.seconds * 1000));
   }
 
+  private computePacedMultiplierAt(bakedIdx: number): number {
+    if (!this.smartPacing || !this.baked || this.baked.count === 0) {
+      return this.getBaseMultiplier();
+    }
+
+    const b = this.baked;
+    const i = clamp(bakedIdx, 0, b.count - 1);
+    const dwellMs = b.dwellTotalMs[i];
+
+    if (this.speedPreset.kind === 'FIT_DURATION') {
+      const targetMs = this.speedPreset.seconds * 1000;
+      const dwellBudget =
+        b.smartLongDwellCount > 0
+          ? Math.min(targetMs * 0.35, b.smartLongDwellCount * SMART_DWELL_PLAYBACK_MS)
+          : 0;
+      const perDwellMs =
+        b.smartLongDwellCount > 0
+          ? dwellBudget / b.smartLongDwellCount
+          : SMART_DWELL_PLAYBACK_MS;
+
+      if (dwellMs > SMART_DWELL_THRESHOLD_MS) {
+        return Math.max(1, dwellMs / Math.max(250, perDwellMs));
+      }
+
+      const activeBudget = Math.max(1000, targetMs - dwellBudget);
+      const activeBase =
+        b.smartTotalActiveWeightedMs > 0
+          ? Math.max(1, b.smartTotalActiveWeightedMs / activeBudget)
+          : this.getBaseMultiplier();
+      return activeBase * b.smartPaceFactors[i];
+    }
+
+    const base = this.speedPreset.multiplier;
+    if (dwellMs > SMART_DWELL_THRESHOLD_MS) {
+      return Math.max(base, dwellMs / SMART_DWELL_PLAYBACK_MS);
+    }
+    return base * b.smartPaceFactors[i];
+  }
+
+  public getEffectiveMultiplier(): number {
+    if (!this.baked || this.baked.count === 0) {
+      return this.getBaseMultiplier();
+    }
+    const idx = this.findBakedIndex(this.currentTimeMs);
+    return this.computePacedMultiplierAt(idx);
+  }
+
   public getSnapshot(): TelemetryFrame | null {
-    return this.computeFrame(true, 0);
+    const frame = this.computeFrameInPlace(true, 0);
+    return frame ? { ...frame } : null;
   }
 
   public destroy(): void {
@@ -651,6 +1011,22 @@ export class AnimationController {
     this.hudListeners.clear();
     this.trip = null;
     this.baked = null;
+  }
+
+  private findBakedIndex(tMs: number): number {
+    const b = this.baked;
+    if (!b || b.count === 0) return 0;
+    let lo = 0;
+    let hi = b.count - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (b.times[mid] <= tMs) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
   }
 
   private startRaf(): void {
@@ -677,8 +1053,37 @@ export class AnimationController {
         this.lastRafTimeMs === null ? 16.67 : clamp(nowMs - this.lastRafTimeMs, 0, 100);
       this.lastRafTimeMs = nowMs;
 
-      const multiplier = this.getEffectiveMultiplier();
-      this.currentTimeMs += dtRealMs * multiplier;
+      const b = this.baked;
+      if (b && b.count > 1 && this.smartPacing) {
+        // Sub-step cleanly at dwell boundaries so a compressed 1.2s pause never overshoots into active travel
+        let remainingRealMs = dtRealMs;
+        let lastMult = this.lastEffectiveMultiplier;
+        for (let step = 0; step < 3 && remainingRealMs > 0.01; step++) {
+          const curIdx = this.findBakedIndex(this.currentTimeMs);
+          const mult = this.computePacedMultiplierAt(curIdx);
+          lastMult = mult;
+          const stepAdvanceMs = remainingRealMs * mult;
+          const inDwell = b.dwellTotalMs[curIdx] > SMART_DWELL_THRESHOLD_MS;
+
+          if (inDwell && curIdx + 1 < b.count) {
+            const nextBoundaryMs = b.times[curIdx + 1];
+            const distToBoundary = Math.max(0, nextBoundaryMs - this.currentTimeMs);
+            if (stepAdvanceMs > distToBoundary && distToBoundary > 0) {
+              this.currentTimeMs = nextBoundaryMs;
+              remainingRealMs -= distToBoundary / Math.max(1e-6, mult);
+              continue;
+            }
+          }
+
+          this.currentTimeMs += stepAdvanceMs;
+          remainingRealMs = 0;
+        }
+        this.lastEffectiveMultiplier = lastMult;
+      } else {
+        const multiplier = this.getBaseMultiplier();
+        this.lastEffectiveMultiplier = multiplier;
+        this.currentTimeMs += dtRealMs * multiplier;
+      }
 
       let reachedEnd = false;
       if (this.currentTimeMs >= this.trip.endTimeMs) {
@@ -694,7 +1099,7 @@ export class AnimationController {
         }
       }
 
-      const frame = this.computeFrame(reachedEnd, dtRealMs / 1000);
+      const frame = this.computeFrameInPlace(false, dtRealMs / 1000);
       if (frame) {
         const shouldEmitHud =
           reachedEnd || nowMs - this.lastHudEmitTimeMs >= HUD_THROTTLE_MS;
@@ -724,19 +1129,22 @@ export class AnimationController {
   }
 
   private emitCurrent(snapSmoothing: boolean, emitHud: boolean): void {
-    const frame = this.computeFrame(snapSmoothing, 0);
+    const frame = this.computeFrameInPlace(snapSmoothing, 0);
     if (frame) {
       this.emitAll(frame, emitHud);
     }
   }
 
   private emitAll(frame: TelemetryFrame, emitHud: boolean): void {
+    // Zero-allocation hot path for 120Hz WebGL & camera listeners
     for (const listener of this.frameListeners) {
       listener(frame);
     }
-    if (emitHud) {
+    // 20Hz throttled shallow copy so React HUD & PlaybackDock re-render cleanly
+    if (emitHud && this.hudListeners.size > 0) {
+      const hudSnapshot: TelemetryFrame = { ...frame };
       for (const listener of this.hudListeners) {
-        listener(frame);
+        listener(hudSnapshot);
       }
     }
   }
@@ -757,26 +1165,28 @@ export class AnimationController {
     return 0;
   }
 
-  private findActiveVisit(timeMs: number): {
-    visit: PlaceVisit | null;
-    progress: number;
-  } {
+  private updateActiveVisitInPlace(timeMs: number): void {
+    const f = this.frameState;
     if (!this.trip || this.trip.visits.length === 0) {
-      return { visit: null, progress: 0 };
+      f.activeVisit = null;
+      f.activeVisitProgress = 0;
+      return;
     }
-    for (const visit of this.trip.visits) {
+    const visits = this.trip.visits;
+    for (let i = 0; i < visits.length; i++) {
+      const visit = visits[i];
       if (timeMs >= visit.startTimeMs && timeMs <= visit.endTimeMs) {
         const dur = Math.max(1, visit.endTimeMs - visit.startTimeMs);
-        return {
-          visit,
-          progress: clamp((timeMs - visit.startTimeMs) / dur, 0, 1),
-        };
+        f.activeVisit = visit;
+        f.activeVisitProgress = clamp((timeMs - visit.startTimeMs) / dur, 0, 1);
+        return;
       }
     }
-    return { visit: null, progress: 0 };
+    f.activeVisit = null;
+    f.activeVisitProgress = 0;
   }
 
-  private computeFrame(
+  private computeFrameInPlace(
     snapSmoothing: boolean,
     dtRealSec: number
   ): TelemetryFrame | null {
@@ -787,19 +1197,7 @@ export class AnimationController {
     const tMs = clamp(this.currentTimeMs, this.trip.startTimeMs, this.trip.endTimeMs);
     const progress = clamp((tMs - this.trip.startTimeMs) / totalDuration, 0, 1);
 
-    // O(log N) binary search over pre-baked Float64Array timestamps (zero allocations)
-    let lo = 0;
-    let hi = b.count - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >>> 1;
-      if (b.times[mid] <= tMs) {
-        lo = mid;
-      } else {
-        hi = mid - 1;
-      }
-    }
-
-    const i0 = lo;
+    const i0 = this.findBakedIndex(tMs);
     const i1 = i0 + 1 < b.count ? i0 + 1 : i0;
     const spanMs = b.times[i1] - b.times[i0];
     const localT = spanMs > 0 ? clamp((tMs - b.times[i0]) / spanMs, 0, 1) : 0;
@@ -816,10 +1214,9 @@ export class AnimationController {
     const activeSegmentIndex = this.findSegmentIndex(tMs);
     const activeSegment: TripSegment | null =
       activeSegmentIndex >= 0 ? this.trip.segments[activeSegmentIndex] : null;
-    const { visit: activeVisit, progress: activeVisitProgress } =
-      this.findActiveVisit(tMs);
+    this.updateActiveVisitInPlace(tMs);
 
-    const mode: TransportMode = activeVisit
+    const mode: TransportMode = this.frameState.activeVisit
       ? 'STILL'
       : activeSegment?.mode ?? MODE_LIST[b.modeIndices[i0]];
 
@@ -835,15 +1232,15 @@ export class AnimationController {
       this.smoothedSpeedKmh = rawSpeedKmh;
       this.hasSmoothed = true;
     } else {
-      const alphaBearing = 1 - Math.exp(-dtRealSec * 9);
-      const alphaSpeed = 1 - Math.exp(-dtRealSec * 7);
+      // Shortest-angle wraparound [-180°, +180°] with strict 150°/sec real-time turn-rate clamp
       if (mode !== 'STILL') {
-        this.smoothedBearing = lerpAngle(
-          this.smoothedBearing,
-          rawBearing,
-          alphaBearing
-        );
+        const diff = shortestAngleDiffDeg(this.smoothedBearing, rawBearing);
+        const alphaBearing = 1 - Math.exp(-dtRealSec * 10);
+        const maxTurnDeg = MAX_ANGULAR_VELOCITY_DEG_PER_SEC * dtRealSec;
+        const stepDeg = clamp(diff * alphaBearing, -maxTurnDeg, maxTurnDeg);
+        this.smoothedBearing = (this.smoothedBearing + stepDeg + 360) % 360;
       }
+      const alphaSpeed = 1 - Math.exp(-dtRealSec * 7);
       this.smoothedSpeedKmh = lerp(
         this.smoothedSpeedKmh,
         rawSpeedKmh,
@@ -851,30 +1248,34 @@ export class AnimationController {
       );
     }
 
-    return {
-      tripId: this.trip.id,
-      isPlaying: this.isPlaying,
-      loop: this.loop,
-      currentTimeMs: tMs,
-      startTimeMs: this.trip.startTimeMs,
-      endTimeMs: this.trip.endTimeMs,
-      progress,
-      lineProgress,
-      bakedIndex: i0,
-      lat,
-      lng,
-      bearing: this.smoothedBearing,
-      speedKmh: mode === 'STILL' ? 0 : this.smoothedSpeedKmh,
-      mode,
-      cumulativeDistanceM,
-      totalDistanceM: this.trip.distanceM,
-      activeSegmentIndex,
-      activeSegment,
-      activeVisit,
-      activeVisitProgress,
-      traveledWaypointIndex: b.sourceWpIndices[i0],
-      speedPreset: this.speedPreset,
-      effectiveMultiplier: this.getEffectiveMultiplier(),
-    };
+    const effectiveMultiplier = this.computePacedMultiplierAt(i0);
+    this.lastEffectiveMultiplier = effectiveMultiplier;
+
+    // Mutate pre-allocated frameState in-place (zero per-frame heap allocations)
+    const f = this.frameState;
+    f.tripId = this.trip.id;
+    f.isPlaying = this.isPlaying;
+    f.loop = this.loop;
+    f.currentTimeMs = tMs;
+    f.startTimeMs = this.trip.startTimeMs;
+    f.endTimeMs = this.trip.endTimeMs;
+    f.progress = progress;
+    f.lineProgress = lineProgress;
+    f.bakedIndex = i0;
+    f.lat = lat;
+    f.lng = lng;
+    f.bearing = this.smoothedBearing;
+    f.speedKmh = mode === 'STILL' ? 0 : this.smoothedSpeedKmh;
+    f.mode = mode;
+    f.cumulativeDistanceM = cumulativeDistanceM;
+    f.totalDistanceM = this.trip.distanceM;
+    f.activeSegmentIndex = activeSegmentIndex;
+    f.activeSegment = activeSegment;
+    f.traveledWaypointIndex = b.sourceWpIndices[i0];
+    f.speedPreset = this.speedPreset;
+    f.effectiveMultiplier = effectiveMultiplier;
+    f.smartPacing = this.smartPacing;
+
+    return f;
   }
 }

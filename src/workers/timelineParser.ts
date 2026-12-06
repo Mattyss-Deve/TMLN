@@ -34,6 +34,7 @@ export class TimelineParseError extends Error {
 export type ProgressCallback = (percent: number, stage: string) => void;
 
 const MAX_GROUND_SPEED_KMH = 1200;
+const STATIONARY_CLUSTER_RADIUS_M = 12;
 const JOURNEY_GAP_THRESHOLD_MS = 45 * 60 * 1000; // 45 minutes
 const JOURNEY_VISIT_SPLIT_MS = 45 * 60 * 1000; // 45 minutes
 const DAY_CROSS_GAP_MS = 15 * 60 * 1000; // 15 minutes
@@ -404,6 +405,109 @@ function filterGpsSpikes(
   }
 
   return { cleaned, filteredSpikes };
+}
+
+/**
+ * Collapses consecutive GPS samples drifting within `radiusM` (default 12m)
+ * during stationary stops or low-speed drift into a single rock-solid centroid
+ * coordinate with `stationaryDurationMs` metadata so the arrow never vibrates
+ * in place during playback.
+ */
+export function collapseStationaryClusters(
+  waypoints: Waypoint[],
+  radiusM = STATIONARY_CLUSTER_RADIUS_M
+): Waypoint[] {
+  const n = waypoints.length;
+  if (n <= 1) {
+    return waypoints.map((w) => ({ ...w }));
+  }
+
+  const out: Waypoint[] = [];
+  let i = 0;
+
+  while (i < n) {
+    const start = waypoints[i];
+    let j = i;
+    let sumLat = start.lat;
+    let sumLng = start.lng;
+    let count = 1;
+
+    while (j + 1 < n) {
+      const next = waypoints[j + 1];
+      if (next.mode !== start.mode) break;
+      const distFromAnchor = haversineMeters(start.lat, start.lng, next.lat, next.lng);
+      if (distFromAnchor > radiusM) break;
+      const centroidLat = sumLat / count;
+      const centroidLng = sumLng / count;
+      if (haversineMeters(centroidLat, centroidLng, next.lat, next.lng) > radiusM) {
+        break;
+      }
+      j++;
+      sumLat += next.lat;
+      sumLng += next.lng;
+      count++;
+    }
+
+    const end = waypoints[j];
+    const dwellMs = Math.max(0, end.timestampMs - start.timestampMs);
+    const netDispM = haversineMeters(start.lat, start.lng, end.lat, end.lng);
+    const avgSpeedKmh =
+      dwellMs > 0 ? (netDispM / 1000) / (dwellMs / 3_600_000) : 0;
+
+    const shouldCollapse =
+      count >= 2 &&
+      (start.mode === 'STILL' ||
+        (count >= 3 &&
+          (netDispM < radiusM * 0.75 ||
+            avgSpeedKmh < 2.0 ||
+            dwellMs >= 20_000)) ||
+        (count === 2 && netDispM < 1.5 && dwellMs >= 15_000));
+
+    if (shouldCollapse) {
+      const cLat = sumLat / count;
+      const cLng = sumLng / count;
+      const stableBearing =
+        out.length > 0 ? out[out.length - 1].bearing : start.bearing;
+      const cumDist = start.cumulativeDistanceM;
+      const totalStationaryMs = Math.max(
+        dwellMs,
+        start.stationaryDurationMs ?? 0,
+        end.stationaryDurationMs ?? 0
+      );
+
+      out.push({
+        lat: cLat,
+        lng: cLng,
+        timestampMs: start.timestampMs,
+        mode: start.mode,
+        speedKmh: 0,
+        bearing: stableBearing,
+        cumulativeDistanceM: cumDist,
+        stationaryDurationMs: totalStationaryMs,
+      });
+
+      if (end.timestampMs > start.timestampMs) {
+        out.push({
+          lat: cLat,
+          lng: cLng,
+          timestampMs: end.timestampMs,
+          mode: end.mode,
+          speedKmh: 0,
+          bearing: stableBearing,
+          cumulativeDistanceM: cumDist,
+          stationaryDurationMs: totalStationaryMs,
+        });
+      }
+
+      i = j + 1;
+      continue;
+    }
+
+    out.push({ ...start });
+    i++;
+  }
+
+  return out;
 }
 
 /**
@@ -1565,6 +1669,14 @@ function buildTripFromDrafts(
         bearing,
         cumulativeDistanceM: cumDist,
       });
+    }
+
+    if (waypoints.length - segStartWpIdx >= 2) {
+      const segSlice = waypoints.slice(segStartWpIdx);
+      const collapsed = collapseStationaryClusters(segSlice, STATIONARY_CLUSTER_RADIUS_M);
+      if (collapsed.length < segSlice.length) {
+        waypoints.splice(segStartWpIdx, segSlice.length, ...collapsed);
+      }
     }
 
     const segEndWpIdx = waypoints.length - 1;
