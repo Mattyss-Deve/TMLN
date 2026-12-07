@@ -30,9 +30,16 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v2.4.0 and defaults smartPacing to true', () => {
-    expect(APP_VERSION).toBe('v2.4.0');
+  it('exports semantic APP_VERSION matching v2.4.1 with fast defaults (smartPacing ON, cockpitHud OFF, Low/Med mist OFF)', () => {
+    expect(APP_VERSION).toBe('v2.4.1');
     expect(DEFAULT_SETTINGS.smartPacing).toBe(true);
+    expect(DEFAULT_GRAPHICS.cockpitHud).toBe(false);
+    expect(GRAPHICS_PRESETS.LOW.values.cockpitHud).toBe(false);
+    expect(GRAPHICS_PRESETS.MEDIUM.values.cockpitHud).toBe(false);
+    expect(GRAPHICS_PRESETS.HIGH.values.cockpitHud).toBe(false);
+    expect(GRAPHICS_PRESETS.VERY_HIGH.values.cockpitHud).toBe(false);
+    expect(GRAPHICS_PRESETS.LOW.values.volumetricMist).toBe(false);
+    expect(GRAPHICS_PRESETS.MEDIUM.values.volumetricMist).toBe(false);
   });
 
   it('toggles starred trip IDs idempotently and prepends newly starred items', () => {

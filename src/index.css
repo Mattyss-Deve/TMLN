@@ -269,6 +269,58 @@
   animation: lidar-scan-pulse 2.2s cubic-bezier(0.16, 1, 0.3, 1) 1.1s infinite;
 }
 
+/* Pure GPU-composited drifting cloud shadows & valley mist wisps (translate3d only, zero mix-blend-mode) */
+@keyframes atmo-cloud-drift-a {
+  0% {
+    transform: translate3d(-12%, -6%, 0);
+  }
+  50% {
+    transform: translate3d(8%, 4%, 0);
+  }
+  100% {
+    transform: translate3d(-12%, -6%, 0);
+  }
+}
+
+@keyframes atmo-cloud-drift-b {
+  0% {
+    transform: translate3d(10%, 5%, 0);
+  }
+  50% {
+    transform: translate3d(-10%, -5%, 0);
+  }
+  100% {
+    transform: translate3d(10%, 5%, 0);
+  }
+}
+
+@keyframes atmo-mist-wisp {
+  0% {
+    transform: translate3d(-6%, 0, 0);
+  }
+  50% {
+    transform: translate3d(6%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-6%, 0, 0);
+  }
+}
+
+.atmo-cloud-layer-a {
+  will-change: transform;
+  animation: atmo-cloud-drift-a 34s ease-in-out infinite;
+}
+
+.atmo-cloud-layer-b {
+  will-change: transform;
+  animation: atmo-cloud-drift-b 46s ease-in-out infinite;
+}
+
+.atmo-mist-layer {
+  will-change: transform;
+  animation: atmo-mist-wisp 28s ease-in-out infinite;
+}
+
 .visit-pulse-ring {
   animation: visit-pulse 2s ease-in-out infinite;
 }

@@ -33,10 +33,6 @@ import type {
   Trip,
 } from '../types/timeline';
 import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
-import {
-  hydrateElevationsFromTerrarium,
-  TERRARIUM_TILE_URL,
-} from '../utils/elevationSampler';
 import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
@@ -158,35 +154,44 @@ function getMapStyleSource(
   }
 }
 
-function shouldEnableTerrain3D(
-  enable3D: boolean,
-  graphics: GraphicsSettings
-): boolean {
-  if (!enable3D) return false;
-  if (graphics.preset === 'LOW') return false;
-  if (
-    graphics.preset === 'CUSTOM' &&
-    !graphics.scenery3D &&
-    graphics.pixelRatioCap <= 1
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function applyTerrainState(
-  map: maplibregl.Map,
-  enable3D: boolean,
-  graphics: GraphicsSettings
-): void {
+function ensureFlatTerrain(map: maplibregl.Map): void {
   try {
-    if (shouldEnableTerrain3D(enable3D, graphics) && map.getSource('chronomap-terrain-dem')) {
-      map.setTerrain({ source: 'chronomap-terrain-dem', exaggeration: 1.35 });
-    } else if (typeof map.setTerrain === 'function') {
+    if (typeof map.setTerrain === 'function') {
       map.setTerrain(null);
     }
   } catch {
-    // Ignore transient terrain errors before DEM tiles resolve
+    // Ignore transient terrain reset errors
+  }
+}
+
+function syncFlightArcLayer(
+  map: maplibregl.Map,
+  trip: Trip | null,
+  controller: AnimationController,
+  flightArcLayer: FlightArcWebGLLayer
+): void {
+  const arcs = controller.getFlightArcs();
+  const hasFlyingSegment =
+    Boolean(trip && trip.modes.includes('FLYING')) && arcs.length > 0;
+
+  if (hasFlyingSegment) {
+    if (!map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+      try {
+        map.addLayer(flightArcLayer);
+      } catch {
+        // Ignore headless WebGL context errors
+      }
+    }
+    flightArcLayer.setArcs(arcs, controller.getElevationProfile());
+  } else {
+    flightArcLayer.setArcs([]);
+    if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+      try {
+        map.removeLayer(FLIGHT_ARC_LAYER_ID);
+      } catch {
+        // Ignore transient style removal errors
+      }
+    }
   }
 }
 
@@ -217,7 +222,7 @@ function applySceneryAndBuildingVisibility(
   const isLidar = mapStyle === 'lidar';
   const showSeasonal = seasonalDecorations && !isClay && !isLidar;
 
-  applyTerrainState(map, enable3D, graphics);
+  ensureFlatTerrain(map);
 
   const setVis = (id: string, visible: boolean) => {
     try {
@@ -229,8 +234,8 @@ function applySceneryAndBuildingVisibility(
 
   for (const layer of layers) {
     const id = layer.id;
-    if (id === 'chronomap-terrain-hillshade') {
-      setVis(id, shouldEnableTerrain3D(enable3D, graphics) || isClay || isLidar);
+    if (id === 'chronomap-lidar-road-centerlines') {
+      setVis(id, isLidar);
     } else if (id === 'chronomap-3d-building-shadows') {
       setVis(id, enable3D && (graphics.buildingShadows || isClay));
     } else if (id === 'chronomap-3d-snow-roofs') {
@@ -262,11 +267,13 @@ function applySceneryAndBuildingVisibility(
 
 /**
  * Transforms base map layers, 3D buildings, ground shadows, roof rims, and
- * terrain hillshading into curated architectural styles:
- * - `'clay'`: Museum warm-alabaster plaster maquette (`#EAE5DC` ground, `#DFD8CC` terrain,
- *   `#CBD5E1` porcelain water, `#F7F4EE` ivory buildings, `#1C1917` AO shadows at 0.38)
- * - `'lidar'`: Obsidian telemetry scan (`#04070E` ground, dark slate terrain with `#06B6D4`
- *   cyan hillshade contours, translucent dark-glass buildings, `#22D3EE` bright cyan roof rims)
+ * street networks into unmistakable museum/telemetry city modes at zoom 12–17:
+ * - `'clay'`: Architectural plaster model (`#EDE8DF` ground, `#DFD8CC` parks,
+ *   `#CBD5E1` water, `#E2DBD0`/`#CFC6B8` roads, matte warm alabaster `#FAF7F2`
+ *   3D buildings with crisp rims and deep `#1C1917` AO shadows at `0.42`)
+ * - `'lidar'`: Obsidian telemetry grid (`#03060C` ground, `#06101F` water,
+ *   `#0E293D` roads + `#06B6D4` centerlines, translucent dark-glass `#081826`
+ *   3D buildings at `0.72` with neon `#22D3EE` `1.5px` roof-rim outlines)
  */
 function applyArchitecturalStyleTransform(
   map: maplibregl.Map,
@@ -287,7 +294,7 @@ function applyArchitecturalStyleTransform(
       id.startsWith('alltime-') ||
       id === FLIGHT_ARC_LAYER_ID ||
       id === 'chronomap-solar-veil' ||
-      id === 'chronomap-terrain-hillshade'
+      id === 'chronomap-lidar-road-centerlines'
     ) {
       continue;
     }
@@ -295,20 +302,20 @@ function applyArchitecturalStyleTransform(
     const lower = id.toLowerCase();
     try {
       if (layer.type === 'background') {
-        map.setPaintProperty(id, 'background-color', isClay ? '#EAE5DC' : '#04070E');
+        map.setPaintProperty(id, 'background-color', isClay ? '#EDE8DF' : '#03060C');
       } else if (layer.type === 'fill') {
         if (id === 'chronomap-3d-building-shadows') {
           map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.38 : 0.44);
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.42 : 0.48);
           map.setPaintProperty(id, 'fill-translate', isClay ? [5, 6] : [3, 4]);
         } else if (id === 'chronomap-2d-building-shadows') {
           map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.34 : 0.38);
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.36 : 0.4);
         } else if (id === 'chronomap-2d-building-footprints') {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#F7F4EE' : '#0B1626');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.92 : 0.65);
+          map.setPaintProperty(id, 'fill-color', isClay ? '#FAF7F2' : '#081826');
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.94 : 0.72);
         } else if (lower.includes('water') || lower.includes('ocean') || lower.includes('river')) {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#CBD5E1' : '#061324');
+          map.setPaintProperty(id, 'fill-color', isClay ? '#CBD5E1' : '#06101F');
         } else if (
           lower.includes('park') ||
           lower.includes('wood') ||
@@ -318,30 +325,33 @@ function applyArchitecturalStyleTransform(
           lower.includes('landuse') ||
           lower.includes('green')
         ) {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#DFD8CC' : '#08111F');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.88 : 0.86);
+          map.setPaintProperty(id, 'fill-color', isClay ? '#DFD8CC' : '#050B16');
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.9 : 0.88);
         } else if (lower.includes('building')) {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#F2EEE6' : '#0A1525');
+          map.setPaintProperty(id, 'fill-color', isClay ? '#F4EFE6' : '#081826');
         } else {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#EAE5DC' : '#060B16');
+          map.setPaintProperty(id, 'fill-color', isClay ? '#EDE8DF' : '#03060C');
         }
       } else if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(id)) {
-        map.setPaintProperty(id, 'fill-extrusion-color', isClay ? '#F7F4EE' : '#0B1626');
-        map.setPaintProperty(id, 'fill-extrusion-opacity', isClay ? 0.94 : 0.56);
+        map.setPaintProperty(id, 'fill-extrusion-color', isClay ? '#FAF7F2' : '#081826');
+        map.setPaintProperty(id, 'fill-extrusion-opacity', isClay ? 0.96 : 0.72);
         map.setPaintProperty(id, 'fill-extrusion-vertical-gradient', true);
       } else if (id === 'chronomap-3d-roof-rim') {
-        map.setPaintProperty(id, 'line-color', isClay ? '#D6CFC2' : '#22D3EE');
-        map.setPaintProperty(id, 'line-width', isClay ? 0.9 : 1.35);
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.42 : 0.86);
+        map.setPaintProperty(id, 'line-color', isClay ? '#D6CEC0' : '#22D3EE');
+        map.setPaintProperty(id, 'line-width', isClay ? 1.15 : 1.5);
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.68 : 0.92);
       } else if (id === 'chronomap-2d-building-outlines') {
-        map.setPaintProperty(id, 'line-color', isClay ? '#C7BFB1' : '#22D3EE');
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.65 : 0.62);
+        map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#22D3EE');
+        map.setPaintProperty(id, 'line-width', isClay ? 0.85 : 1.2);
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.72 : 0.78);
       } else if (layer.type === 'line' && (lower.includes('casing') || lower.includes('outline'))) {
-        map.setPaintProperty(id, 'line-color', isClay ? '#C2B9AA' : '#083344');
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.52 : 0.55);
+        map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#0A2233');
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.78 : 0.65);
+      } else if (layer.type === 'line' && (lower.includes('waterway') || lower.includes('river'))) {
+        map.setPaintProperty(id, 'line-color', isClay ? '#CBD5E1' : '#06101F');
       } else if (layer.type === 'line' && (lower.includes('boundary') || lower.includes('contour'))) {
-        map.setPaintProperty(id, 'line-color', isClay ? '#C9C0B2' : '#06B6D4');
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.4 : 0.45);
+        map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#06B6D4');
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.42 : 0.45);
       }
     } catch {
       // Skip incompatible paint properties
@@ -351,7 +361,7 @@ function applyArchitecturalStyleTransform(
   for (const w of water) {
     if (!map.getLayer(w.id)) continue;
     try {
-      map.setPaintProperty(w.id, 'fill-color', isClay ? '#CBD5E1' : '#061324');
+      map.setPaintProperty(w.id, 'fill-color', isClay ? '#CBD5E1' : '#06101F');
     } catch {
       // Ignore
     }
@@ -363,18 +373,12 @@ function applyArchitecturalStyleTransform(
       map.setPaintProperty(
         road.id,
         'line-color',
-        isClay
-          ? road.isArterial
-            ? '#CFC8BC'
-            : '#DDD7CC'
-          : road.isArterial
-            ? '#0E7490'
-            : '#164E63'
+        isClay ? '#E2DBD0' : '#0E293D'
       );
       map.setPaintProperty(
         road.id,
         'line-opacity',
-        isClay ? (road.isArterial ? 0.85 : 0.65) : road.isArterial ? 0.68 : 0.44
+        isClay ? (road.isArterial ? 0.94 : 0.78) : road.isArterial ? 0.88 : 0.68
       );
     } catch {
       // Ignore
@@ -385,7 +389,7 @@ function applyArchitecturalStyleTransform(
     if (!map.getLayer(lbl.id)) continue;
     try {
       map.setPaintProperty(lbl.id, 'text-color', isClay ? '#78716C' : '#67E8F9');
-      map.setPaintProperty(lbl.id, 'text-halo-color', isClay ? '#F5F2EB' : '#020617');
+      map.setPaintProperty(lbl.id, 'text-halo-color', isClay ? '#F7F3EC' : '#03060C');
     } catch {
       // Ignore
     }
@@ -395,18 +399,18 @@ function applyArchitecturalStyleTransform(
     if (isClay) {
       map.setLight({
         anchor: 'map',
-        color: '#FFFBF2',
-        intensity: 0.72,
+        color: '#FFFDF8',
+        intensity: 0.76,
         position: [1.4, 215, 36],
       });
       if (typeof map.setSky === 'function') {
         map.setSky({
-          'sky-color': '#EAE5DC',
+          'sky-color': '#EDE8DF',
           'sky-horizon-blend': 0.55,
-          'horizon-color': '#F5F0E6',
-          'horizon-fog-blend': 0.5,
-          'fog-color': '#EAE5DC',
-          'fog-ground-blend': 0.38,
+          'horizon-color': '#F6F2EA',
+          'horizon-fog-blend': 0.48,
+          'fog-color': '#EDE8DF',
+          'fog-ground-blend': 0.36,
           'atmosphere-blend': 0.55,
         });
       }
@@ -414,16 +418,16 @@ function applyArchitecturalStyleTransform(
       map.setLight({
         anchor: 'viewport',
         color: '#22D3EE',
-        intensity: 0.45,
+        intensity: 0.48,
         position: [1.2, 200, 32],
       });
       if (typeof map.setSky === 'function') {
         map.setSky({
-          'sky-color': '#020617',
+          'sky-color': '#03060C',
           'sky-horizon-blend': 0.52,
           'horizon-color': '#083344',
           'horizon-fog-blend': 0.48,
-          'fog-color': '#04070E',
+          'fog-color': '#03060C',
           'fog-ground-blend': 0.42,
           'atmosphere-blend': 0.65,
         });
@@ -1349,7 +1353,6 @@ export function MapCanvas({
   } | null>(null);
 
   const flightArcLayerRef = useRef<FlightArcWebGLLayer>(new FlightArcWebGLLayer());
-  const elevationAbortRef = useRef<AbortController | null>(null);
 
   const visitHandlesRef = useRef<VisitMarkerHandle[]>([]);
   const photoHandlesRef = useRef<PhotoMarkerHandle[]>([]);
@@ -1515,7 +1518,9 @@ export function MapCanvas({
         2.0
       );
 
-      const metaKey = `${frame.tripId}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}`;
+      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const isClayRibbon = effectiveStyle === 'clay';
+      const metaKey = `${frame.tripId}:${effectiveStyle}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}`;
       if (
         !force &&
         metaKey === lastTrailMetaRef.current &&
@@ -1539,12 +1544,14 @@ export function MapCanvas({
       const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
       const tailSpan = clamp(0.038 + speedNorm * 0.082, 0.038, 0.12);
 
-      // Update 3D parabolic flight arc custom WebGL layer (zero heap allocations)
-      flightArcLayerRef.current.setProgress(
-        frame.lineProgress,
-        themeColor,
-        effectiveEnable3D || frame.isFlightArc
-      );
+      // Zero-worker custom layer guard: only update WebGL flight arc layer when actually attached
+      if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        flightArcLayerRef.current.setProgress(
+          frame.lineProgress,
+          themeColor,
+          effectiveEnable3D || frame.isFlightArc
+        );
+      }
 
       try {
         if (map.getLayer('chronomap-route-bloom')) {
@@ -1562,7 +1569,7 @@ export function MapCanvas({
           map.setPaintProperty(
             'chronomap-route-bloom',
             'line-width',
-            curSettings.routeWidth * (2.8 + speedNorm * 1.6)
+            curSettings.routeWidth * (isClayRibbon ? 3.2 + speedNorm * 1.6 : 2.8 + speedNorm * 1.6)
           );
           map.setPaintProperty(
             'chronomap-route-bloom',
@@ -1573,7 +1580,12 @@ export function MapCanvas({
             'chronomap-route-bloom',
             'line-opacity',
             glowScale > 0
-              ? Math.min(0.96, Number(((0.44 + speedNorm * 0.24) * glowScale).toFixed(2)))
+              ? Math.min(
+                  0.98,
+                  Number(
+                    (((isClayRibbon ? 0.62 : 0.44) + speedNorm * 0.24) * glowScale).toFixed(2)
+                  )
+                )
               : 0
           );
         }
@@ -1588,13 +1600,15 @@ export function MapCanvas({
               colorStops,
               layer: 'mid',
               themeColor,
-              upcomingColor: 'rgba(255, 255, 255, 0.14)',
+              upcomingColor: isClayRibbon
+                ? 'rgba(28, 25, 23, 0.22)'
+                : 'rgba(255, 255, 255, 0.14)',
             }) as maplibregl.ExpressionSpecification
           );
           map.setPaintProperty(
             'chronomap-route-mid',
             'line-width',
-            curSettings.routeWidth * 1.12
+            curSettings.routeWidth * (isClayRibbon ? 1.28 : 1.12)
           );
         }
 
@@ -2218,72 +2232,16 @@ export function MapCanvas({
         }
       }
 
-      // 0b. True 3D Terrain Elevation DEM (`terrarium`) & subtle sculpted hillshading
-      if (!map.getSource('chronomap-terrain-dem')) {
-        map.addSource('chronomap-terrain-dem', {
-          type: 'raster-dem',
-          encoding: 'terrarium',
-          tiles: [TERRARIUM_TILE_URL],
-          tileSize: 256,
-          maxzoom: 15,
-        });
-      }
+      // Always keep terrain flat (`null`) to reserve 100% of GPU & network sockets for fast tiles
+      ensureFlatTerrain(map);
 
       const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
       const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
       const gfx = curSettings.graphics;
-      const isClayMap = effectiveStyle === 'clay';
       const isLidarMap = effectiveStyle === 'lidar';
 
-      if (!map.getLayer('chronomap-terrain-hillshade')) {
-        const hillshadeSpec: maplibregl.HillshadeLayerSpecification = {
-          id: 'chronomap-terrain-hillshade',
-          type: 'hillshade',
-          source: 'chronomap-terrain-dem',
-          layout: {
-            visibility:
-              shouldEnableTerrain3D(effectiveEnable3D, gfx) || isClayMap || isLidarMap
-                ? 'visible'
-                : 'none',
-          },
-          paint: {
-            'hillshade-highlight-color': isLidarMap
-              ? '#06B6D4'
-              : isClayMap
-                ? '#FAF7F0'
-                : effectiveStyle === 'DARK'
-                  ? '#334155'
-                  : '#ffffff',
-            'hillshade-shadow-color': isLidarMap
-              ? '#020617'
-              : isClayMap
-                ? '#B8AFA1'
-                : effectiveStyle === 'DARK'
-                  ? '#020617'
-                  : '#475569',
-            'hillshade-accent-color': isLidarMap
-              ? '#22D3EE'
-              : isClayMap
-                ? '#D6CEC1'
-                : '#64748b',
-            'hillshade-exaggeration': isLidarMap
-              ? 0.72
-              : isClayMap
-                ? 0.46
-                : 0.34,
-          },
-        };
-        try {
-          map.addLayer(hillshadeSpec, firstOverlayLayerId);
-        } catch {
-          map.addLayer(hillshadeSpec);
-        }
-      }
-
-      applyTerrainState(map, effectiveEnable3D, gfx);
-
       // 1. OpenFreeMap Planet vector source: 3D Canopy, Shadows, Architectural Buildings,
-      //    Rooftop Rim-Lights, Dusk/Night Window Shimmer + 2D Swiss Cartographic Layers
+      //    Rooftop Rim-Lights, LiDAR Centerlines, Dusk/Night Window Shimmer + 2D Swiss Layers
       if (!map.getSource('openfreemap-3d')) {
         map.addSource('openfreemap-3d', {
           type: 'vector',
@@ -2295,8 +2253,44 @@ export function MapCanvas({
         effectiveStyle === 'DAYLIGHT' ||
         effectiveStyle === 'DYNAMIC' ||
         effectiveStyle === 'clay';
-      const isDarkMap = effectiveStyle === 'DARK' || effectiveStyle === 'lidar';
+      const isDarkMap = effectiveStyle === 'DARK' || isLidarMap;
       const isSatMap = effectiveStyle === 'SATELLITE';
+
+      // 1a-0. LiDAR Scan Crisp Cyan Street Centerlines (visible exclusively in `'lidar'` mode)
+      if (!map.getLayer('chronomap-lidar-road-centerlines')) {
+        map.addLayer({
+          id: 'chronomap-lidar-road-centerlines',
+          type: 'line',
+          source: 'openfreemap-3d',
+          'source-layer': 'transportation',
+          minzoom: 11,
+          filter: [
+            'in',
+            ['get', 'class'],
+            ['literal', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service']],
+          ],
+          layout: {
+            visibility: isLidarMap ? 'visible' : 'none',
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': '#06B6D4',
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              11,
+              0.45,
+              14,
+              0.85,
+              17,
+              1.35,
+            ],
+            'line-opacity': 0.34,
+          },
+        });
+      }
 
       // 1a. 2D Swiss Cartographic Road/Bridge Hierarchy Casings & Dashed Rail Lines
       if (!map.getLayer('chronomap-2d-road-casings')) {
@@ -2559,31 +2553,38 @@ export function MapCanvas({
           type: 'fill',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 13.5,
+          minzoom: 12,
           layout: {
             visibility:
-              effectiveEnable3D && gfx.buildingShadows ? 'visible' : 'none',
+              effectiveEnable3D && (gfx.buildingShadows || effectiveStyle === 'clay')
+                ? 'visible'
+                : 'none',
           },
           paint: {
-            'fill-color': '#020409',
-            'fill-opacity': 0.32,
-            'fill-translate': [4, 5],
+            'fill-color': effectiveStyle === 'clay' ? '#1C1917' : '#020409',
+            'fill-opacity': effectiveStyle === 'clay' ? 0.42 : 0.32,
+            'fill-translate': effectiveStyle === 'clay' ? [5, 6] : [4, 5],
           },
         });
       }
 
       if (!map.getLayer('chronomap-3d-buildings')) {
-        const buildingColor = isLightMap
-          ? '#E5DEC9'
-          : isSatMap
-            ? '#1e293b'
-            : '#162235';
+        const buildingColor =
+          effectiveStyle === 'clay'
+            ? '#FAF7F2'
+            : isLidarMap
+              ? '#081826'
+              : isLightMap
+                ? '#E5DEC9'
+                : isSatMap
+                  ? '#1e293b'
+                  : '#162235';
         map.addLayer({
           id: 'chronomap-3d-buildings',
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 13.5,
+          minzoom: 12,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
           },
@@ -2594,21 +2595,28 @@ export function MapCanvas({
               'interpolate',
               ['linear'],
               ['zoom'],
-              13.5,
+              12,
               0,
-              14.5,
+              13.4,
               ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
             ],
             'fill-extrusion-base': [
               'interpolate',
               ['linear'],
               ['zoom'],
-              13.5,
+              12,
               0,
-              14.5,
+              13.4,
               ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
             ],
-            'fill-extrusion-opacity': isSatMap ? 0.58 : 0.78,
+            'fill-extrusion-opacity':
+              effectiveStyle === 'clay'
+                ? 0.96
+                : isLidarMap
+                  ? 0.72
+                  : isSatMap
+                    ? 0.58
+                    : 0.78,
           },
         });
       }
@@ -2716,26 +2724,39 @@ export function MapCanvas({
         });
       }
 
-      // 1f. 3D Rooftop Rim-Light Outlines (offset toward roof contour)
+      // 1f. 3D Rooftop Rim-Light Outlines (offset toward roof contour; visible across zoom 12–17)
       if (!map.getLayer('chronomap-3d-roof-rim')) {
         map.addLayer({
           id: 'chronomap-3d-roof-rim',
           type: 'line',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 14,
+          minzoom: 12,
           layout: {
             visibility:
-              curSettings.enable3D && gfx.scenery3D ? 'visible' : 'none',
+              effectiveEnable3D &&
+              (gfx.scenery3D || isLidarMap || effectiveStyle === 'clay')
+                ? 'visible'
+                : 'none',
           },
           paint: {
-            'line-color': isDarkMap
-              ? '#38bdf8'
-              : isLightMap
-                ? '#f8fafc'
-                : '#94a3b8',
-            'line-width': 0.95,
-            'line-opacity': isDarkMap ? 0.36 : 0.28,
+            'line-color': isLidarMap
+              ? '#22D3EE'
+              : effectiveStyle === 'clay'
+                ? '#D6CEC0'
+                : isDarkMap
+                  ? '#38bdf8'
+                  : isLightMap
+                    ? '#f8fafc'
+                    : '#94a3b8',
+            'line-width': isLidarMap ? 1.5 : effectiveStyle === 'clay' ? 1.15 : 0.95,
+            'line-opacity': isLidarMap
+              ? 0.92
+              : effectiveStyle === 'clay'
+                ? 0.68
+                : isDarkMap
+                  ? 0.36
+                  : 0.28,
             'line-translate': [0, -4],
           },
         });
@@ -2908,23 +2929,15 @@ export function MapCanvas({
         });
       }
 
-      // 5. Custom 3D Parabolic Flight Arc WebGL Layer (`id: 'chronomap-3d-flight-arc'`)
-      if (!map.getLayer(FLIGHT_ARC_LAYER_ID)) {
-        try {
-          map.addLayer(flightArcLayerRef.current);
-        } catch {
-          // Ignore WebGL custom layer attach errors on headless contexts
-        }
+      // 5. Conditional Custom 3D Parabolic Flight Arc WebGL Layer (ONLY on trips with FLYING segments)
+      syncFlightArcLayer(map, tripRef.current, controller, flightArcLayerRef.current);
+      if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        flightArcLayerRef.current.setProgress(
+          initialProgress,
+          initialThemeColor,
+          effectiveEnable3D || Boolean(snap?.isFlightArc)
+        );
       }
-      flightArcLayerRef.current.setArcs(
-        controller.getFlightArcs(),
-        controller.getElevationProfile()
-      );
-      flightArcLayerRef.current.setProgress(
-        initialProgress,
-        initialThemeColor,
-        effectiveEnable3D || Boolean(snap?.isFlightArc)
-      );
 
       // Apply curated architectural style transforms for Clay Maquette & LiDAR Scan
       applyArchitecturalStyleTransform(map, effectiveStyle, roads, water, labels);
@@ -3401,13 +3414,13 @@ export function MapCanvas({
       pitch: settingsRef.current.enable3D ? 52 : 0,
       bearing: 0,
       maxPitch: 68,
-      fadeDuration: 0,
+      fadeDuration: 120,
       pixelRatio: Math.min(
         window.devicePixelRatio || 1,
         settingsRef.current.graphics.pixelRatioCap
       ),
       cancelPendingTileRequestsWhileZooming: false,
-      maxTileCacheSize: 600,
+      maxTileCacheSize: 800,
       preserveDrawingBuffer: true,
       attributionControl: false,
     });
@@ -3458,8 +3471,6 @@ export function MapCanvas({
     });
 
     return () => {
-      elevationAbortRef.current?.abort();
-      elevationAbortRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
       styleLoadedRef.current = false;
@@ -3702,9 +3713,7 @@ export function MapCanvas({
     visitHandlesRef.current = [];
 
     if (!trip) {
-      elevationAbortRef.current?.abort();
-      elevationAbortRef.current = null;
-      flightArcLayerRef.current.setArcs([]);
+      syncFlightArcLayer(map, null, controller, flightArcLayerRef.current);
       lastStagedTripIdRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
@@ -3815,33 +3824,8 @@ export function MapCanvas({
 
     visitHandlesRef.current = newHandles;
 
-    // Sync 3D parabolic flight arcs & asynchronously hydrate Terrarium elevation Float32Array
-    flightArcLayerRef.current.setArcs(
-      controller.getFlightArcs(),
-      controller.getElevationProfile()
-    );
-    elevationAbortRef.current?.abort();
-    const baked = controller.getBakedTimeline();
-    if (baked && baked.count > 0) {
-      const abortCtrl = new AbortController();
-      elevationAbortRef.current = abortCtrl;
-      void hydrateElevationsFromTerrarium(
-        baked.lats,
-        baked.lngs,
-        baked.elevations,
-        {
-          map,
-          signal: abortCtrl.signal,
-          onUpdated: () => {
-            flightArcLayerRef.current.setArcs(
-              controller.getFlightArcs(),
-              controller.getElevationProfile()
-            );
-            controller.notifyElevationsUpdated();
-          },
-        }
-      );
-    }
+    // Register custom 3D flight arc WebGL layer ONLY if active trip contains a FLYING segment
+    syncFlightArcLayer(map, trip, controller, flightArcLayerRef.current);
 
     // Only run blocking Corridor Pre-Staging when loading a genuinely NEW trip/day;
     // style switches on the active trip re-attach sources & solar lighting instantaneously.

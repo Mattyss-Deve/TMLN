@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Trip, Waypoint } from '../../types/timeline';
 import {
-  decodeTerrariumRgb,
+  computeAnalyticalElevationM,
   estimateFallbackElevationM,
-  lngLatToTerrariumTilePixel,
+  seedElevationBufferInPlace,
 } from '../../utils/elevationSampler';
 import {
   computeValleyMistFactor,
@@ -78,29 +78,23 @@ function makeFlightTrip(mode: 'FLYING' | 'TRANSIT'): Trip {
   };
 }
 
-describe('Terrarium Elevation Decoding & Pre-Sampled Float32Array Buffer', () => {
-  it('decodes Terrarium RGB triplets accurately across sea level, alpine peaks, and basins', () => {
-    expect(decodeTerrariumRgb(128, 0, 0)).toBeCloseTo(0, 5); // sea level
-    expect(decodeTerrariumRgb(131, 232, 0)).toBeCloseTo(1000, 5); // 1,000m
-    expect(decodeTerrariumRgb(162, 144, 128)).toBeCloseTo(8848.5, 4); // Everest
-    expect(decodeTerrariumRgb(127, 156, 0)).toBeCloseTo(-100, 5); // below sea level
-  });
+describe('Zero-Network Analytical Elevation Sampler & Float32Array Buffer', () => {
+  it('computes deterministic, smooth local elevations analytically with zero network I/O', () => {
+    const pragueElev = computeAnalyticalElevationM(50.0875, 14.4207);
+    const sameElev = estimateFallbackElevationM(50.0875, 14.4207);
+    expect(Number.isFinite(pragueElev)).toBe(true);
+    expect(pragueElev).toBeGreaterThan(0);
+    expect(pragueElev).toBe(sameElev);
 
-  it('maps WGS84 coordinates to valid 256x256 slippy tile pixel indices', () => {
-    const tp = lngLatToTerrariumTilePixel(14.4207, 50.0875, 11);
-    expect(tp.z).toBe(11);
-    expect(tp.x).toBeGreaterThanOrEqual(0);
-    expect(tp.x).toBeLessThan(2048);
-    expect(tp.y).toBeGreaterThanOrEqual(0);
-    expect(tp.y).toBeLessThan(2048);
-    expect(tp.px).toBeGreaterThanOrEqual(0);
-    expect(tp.px).toBeLessThan(256);
-    expect(tp.py).toBeGreaterThanOrEqual(0);
-    expect(tp.py).toBeLessThan(256);
+    const lats = new Float64Array([50.087, 50.088, 50.089, 50.09, 50.091]);
+    const lngs = new Float64Array([14.42, 14.421, 14.422, 14.423, 14.424]);
+    const target = new Float32Array(lats.length);
+    seedElevationBufferInPlace(lats, lngs, target);
 
-    const fallback = estimateFallbackElevationM(50.0875, 14.4207);
-    expect(Number.isFinite(fallback)).toBe(true);
-    expect(fallback).toBeGreaterThan(0);
+    for (let i = 0; i < target.length; i++) {
+      expect(Number.isFinite(target[i])).toBe(true);
+      expect(target[i]).toBeGreaterThan(0);
+    }
   });
 });
 
@@ -133,7 +127,7 @@ describe('3D Parabolic Flight Arcs & Avionics Telemetry', () => {
     expect(bakedFlying.flightArcs[0].peakAltitudeM).toBeGreaterThan(8000);
     expect(bakedFlying.flightArcs[0].peakAltitudeM).toBeLessThanOrEqual(12_000);
 
-    // Long >20km leap even if tagged TRANSIT still triggers a 3D parabolic flight arc
+    // Long >20km leap even if tagged TRANSIT still produces parabolic telemetry
     const leapTrip = makeFlightTrip('TRANSIT');
     const bakedLeap = prebakeTripTimeline(leapTrip);
     expect(bakedLeap.flightArcs.length).toBe(1);

@@ -10,7 +10,8 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.4.0';
+export const APP_VERSION = 'v2.4.1';
+export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -112,8 +113,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       nightIntensity: 100,
       pixelRatioCap: 1.25,
       cockpitHud: false,
-      volumetricMist: true,
-      mistIntensity: 55,
+      volumetricMist: false,
+      mistIntensity: 0,
     },
   },
   HIGH: {
@@ -129,9 +130,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       particleDensity: 100,
       nightIntensity: 100,
       pixelRatioCap: 1.5,
-      cockpitHud: true,
+      cockpitHud: false,
       volumetricMist: true,
-      mistIntensity: 75,
+      mistIntensity: 65,
     },
   },
   VERY_HIGH: {
@@ -147,9 +148,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       particleDensity: 140,
       nightIntensity: 115,
       pixelRatioCap: 2,
-      cockpitHud: true,
+      cockpitHud: false,
       volumetricMist: true,
-      mistIntensity: 100,
+      mistIntensity: 90,
     },
   },
 };

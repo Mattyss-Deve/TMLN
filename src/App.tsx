@@ -1901,7 +1901,7 @@ export default function App() {
                       }
                       handleUpdateSettings({ mapStyle: s.id });
                     }}
-                    className="relative w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
+                    className="relative h-7 px-1.5 sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
                     style={{
                       backgroundColor: active ? accent.softBg : 'transparent',
                       borderColor: active ? accent.border : 'transparent',
@@ -1911,13 +1911,13 @@ export default function App() {
                     aria-label={locked ? `${s.title} (Pro)` : s.title}
                   >
                     {s.icon}
-                    <span className="hidden xl:inline">{s.label}</span>
+                    <span className="hidden md:inline">{s.label}</span>
                     {locked && (
                       <span
-                        className="absolute top-0.5 right-0.5 xl:static w-1.5 h-1.5 xl:w-auto xl:h-auto xl:px-1 xl:py-0.5 rounded-full xl:rounded bg-amber-400 xl:bg-amber-400/20 xl:border xl:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
+                        className="absolute top-0.5 right-0.5 md:static w-1.5 h-1.5 md:w-auto md:h-auto md:px-1 md:py-0.5 rounded-full md:rounded bg-amber-400 md:bg-amber-400/20 md:border md:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
                         aria-hidden="true"
                       >
-                        <span className="hidden xl:inline">PRO</span>
+                        <span className="hidden md:inline">PRO</span>
                       </span>
                     )}
                   </button>
