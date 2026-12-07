@@ -1,4 +1,5 @@
 import type {
+  FlightArcSegment,
   FrameRateCap,
   PrebakedColorStop,
   PrebakedRoute,
@@ -9,6 +10,7 @@ import type {
   TripSegment,
   Waypoint,
 } from '../types/timeline';
+import { seedElevationBufferInPlace } from '../utils/elevationSampler';
 import {
   clamp,
   computeBearing,
@@ -18,6 +20,12 @@ import {
   MODE_COLORS,
 } from '../utils/geo';
 import { collapseStationaryClusters } from '../workers/timelineParser';
+import {
+  computeParabolicAltitudeM,
+  computeParabolicClimbRateMs,
+  detectFlightArcs,
+  FLIGHT_LEAP_THRESHOLD_M,
+} from './flightArcLayer';
 
 export const SPEED_PRESETS: SpeedPreset[] = [
   { kind: 'MULTIPLIER', multiplier: 1, label: '1x' },
@@ -162,6 +170,8 @@ export interface BakedTimeline {
   speeds: Float64Array;
   cumDistM: Float64Array;
   lineProgress: Float64Array;
+  elevations: Float32Array; // Pre-sampled ground elevation (meters, zero-alloc RAF reads)
+  flightArcs: FlightArcSegment[]; // Detected 3D parabolic flight & long-leap arcs
   dwellTotalMs: Float64Array; // > 120_000 for vertices inside long stationary dwells
   smartVirtualMs: Float64Array; // Monotonic piecewise time-warp lookup table
   smartPaceFactors: Float64Array; // Per-vertex active travel pacing multiplier
@@ -224,6 +234,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
   const speedsList: number[] = [];
   const cumDistList: number[] = [];
   const modeList: number[] = [];
+  const aerialList: number[] = [];
   const srcWpList: number[] = [];
 
   for (let i = 0; i < n; i++) {
@@ -237,6 +248,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
       speedsList.push(w0.mode === 'STILL' ? 0 : w0.speedKmh);
       cumDistList.push(w0.cumulativeDistanceM);
       modeList.push(MODE_TO_INDEX[w0.mode]);
+      aerialList.push(w0.mode === 'FLYING' ? 1 : 0);
       srcWpList.push(cleanedToRawIdx[i]);
       break;
     }
@@ -256,11 +268,14 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
       speedsList.push(0);
       cumDistList.push(w0.cumulativeDistanceM);
       modeList.push(MODE_TO_INDEX[w0.mode]);
+      aerialList.push(0);
       srcWpList.push(cleanedToRawIdx[i]);
       continue;
     }
 
     const spanMode = w0.mode === 'STILL' ? w1.mode : w0.mode;
+    const spanIsAerial =
+      spanMode === 'FLYING' || segDistM > FLIGHT_LEAP_THRESHOLD_M ? 1 : 0;
     const spanStartSpeed = w0.mode === 'STILL' ? w1.speedKmh : w0.speedKmh;
 
     const canSpline =
@@ -358,6 +373,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
       speedsList.push(lerp(spanStartSpeed, w1.speedKmh, frac));
       cumDistList.push(lerp(w0.cumulativeDistanceM, w1.cumulativeDistanceM, frac));
       modeList.push(MODE_TO_INDEX[spanMode]);
+      aerialList.push(spanIsAerial);
       srcWpList.push(cleanedToRawIdx[i]);
     }
   }
@@ -375,6 +391,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
   const speeds = new Float64Array(speedsList);
   const cumDistM = new Float64Array(cumDistList);
   const modeIndices = new Uint8Array(modeList);
+  const aerialFlags = new Uint8Array(aerialList);
   const sourceWpIndices = new Int32Array(srcWpList);
 
   // Recompute clean tangent bearings along resampled moving vertices
@@ -549,6 +566,20 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     coordSpeedColors
   );
 
+  // Pre-allocate Float32Array ground elevations & detect 3D parabolic flight arcs
+  const elevations = new Float32Array(count);
+  seedElevationBufferInPlace(lats, lngs, elevations);
+  const flightArcs = detectFlightArcs(
+    lats,
+    lngs,
+    times,
+    modeIndices,
+    lineProgress,
+    count,
+    MODE_TO_INDEX.FLYING,
+    aerialFlags
+  );
+
   const hasGeometry = coords.length >= 2 && totalMercLen > 0;
   const geojson: GeoJSON.FeatureCollection = hasGeometry
     ? {
@@ -577,6 +608,8 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     speeds,
     cumDistM,
     lineProgress,
+    elevations,
+    flightArcs,
     dwellTotalMs,
     smartVirtualMs,
     smartPaceFactors,
@@ -613,6 +646,8 @@ export class AnimationController {
 
   private smoothedBearing = 0;
   private smoothedSpeedKmh = 0;
+  private smoothedClimbRateMs = 0;
+  private smoothedLateralG = 0;
   private hasSmoothed = false;
   private lastEffectiveMultiplier = 1;
 
@@ -642,6 +677,14 @@ export class AnimationController {
     speedPreset: DEFAULT_SPEED_PRESET,
     effectiveMultiplier: 1,
     smartPacing: true,
+    altitudeM: 0,
+    groundElevationM: 0,
+    flightAltitudeAglM: 0,
+    climbRateMs: 0,
+    lateralG: 0,
+    isFlightArc: false,
+    flightArcProgress: 0,
+    flightArcIndex: -1,
   };
 
   private frameListeners = new Set<FrameListener>();
@@ -692,6 +735,18 @@ export class AnimationController {
 
   public getBakedTimeline(): BakedTimeline | null {
     return this.baked;
+  }
+
+  public getElevationProfile(): Float32Array | null {
+    return this.baked?.elevations ?? null;
+  }
+
+  public getFlightArcs(): FlightArcSegment[] {
+    return this.baked?.flightArcs ?? [];
+  }
+
+  public notifyElevationsUpdated(): void {
+    this.emitCurrent(false, true);
   }
 
   /**
@@ -1227,9 +1282,48 @@ export class AnimationController {
     const rawSpeedKmh =
       mode === 'STILL' ? 0 : lerp(b.speeds[i0], b.speeds[i1], localT);
 
+    // Zero-allocation ground elevation & 3D parabolic flight arc altitude lookup
+    const groundElevationM = lerp(b.elevations[i0], b.elevations[i1], localT);
+    let flightArcIndex = -1;
+    let isFlightArc = false;
+    let flightArcProgress = 0;
+    let flightAltitudeAglM = 0;
+    let rawClimbRateMs = 0;
+
+    const arcs = b.flightArcs;
+    for (let k = 0; k < arcs.length; k++) {
+      const arc = arcs[k];
+      if (tMs >= arc.startTimeMs && tMs <= arc.endTimeMs) {
+        flightArcIndex = k;
+        isFlightArc = true;
+        const arcSpan = Math.max(1, arc.endTimeMs - arc.startTimeMs);
+        flightArcProgress = clamp((tMs - arc.startTimeMs) / arcSpan, 0, 1);
+        flightAltitudeAglM = computeParabolicAltitudeM(
+          flightArcProgress,
+          arc.peakAltitudeM
+        );
+        rawClimbRateMs = computeParabolicClimbRateMs(
+          flightArcProgress,
+          arc.peakAltitudeM,
+          arcSpan
+        );
+        break;
+      }
+    }
+
+    if (!isFlightArc && mode !== 'STILL' && spanMs > 0) {
+      const dElevM = b.elevations[i1] - b.elevations[i0];
+      rawClimbRateMs = clamp(dElevM / (spanMs / 1000), -18, 18);
+    }
+
+    const altitudeM = groundElevationM + flightAltitudeAglM;
+    const prevBearingForG = this.smoothedBearing;
+
     if (snapSmoothing || !this.hasSmoothed || dtRealSec <= 0) {
       this.smoothedBearing = rawBearing;
       this.smoothedSpeedKmh = rawSpeedKmh;
+      this.smoothedClimbRateMs = rawClimbRateMs;
+      this.smoothedLateralG = 0;
       this.hasSmoothed = true;
     } else {
       // Shortest-angle wraparound [-180°, +180°] with strict 150°/sec real-time turn-rate clamp
@@ -1245,6 +1339,37 @@ export class AnimationController {
         this.smoothedSpeedKmh,
         rawSpeedKmh,
         alphaSpeed
+      );
+      this.smoothedClimbRateMs = lerp(
+        this.smoothedClimbRateMs,
+        rawClimbRateMs,
+        1 - Math.exp(-dtRealSec * 6)
+      );
+
+      // Centripetal lateral cornering G: a_c = v * omega / g (using curvature + live turn rate)
+      let rawLateralG = 0;
+      if (mode !== 'STILL' && this.smoothedSpeedKmh > 2) {
+        const speedMs = this.smoothedSpeedKmh / 3.6;
+        const deltaHeadingDeg = Math.abs(
+          shortestAngleDiffDeg(prevBearingForG, this.smoothedBearing)
+        );
+        const simDtSec = Math.max(
+          0.016,
+          dtRealSec * Math.max(1, this.lastEffectiveMultiplier)
+        );
+        const omegaFromMotion = (deltaHeadingDeg * Math.PI) / 180 / simDtSec;
+        const curvDeg = b.curvatures[i0];
+        const omegaFromCurvature =
+          curvDeg > 3
+            ? ((curvDeg * Math.PI) / 180) * (speedMs / Math.max(12, b.arcStepM * 2.4))
+            : 0;
+        const omegaRadSec = Math.max(omegaFromMotion, omegaFromCurvature);
+        rawLateralG = clamp((speedMs * omegaRadSec) / 9.80665, 0, 2.2);
+      }
+      this.smoothedLateralG = lerp(
+        this.smoothedLateralG,
+        rawLateralG,
+        1 - Math.exp(-dtRealSec * 8)
       );
     }
 
@@ -1266,7 +1391,7 @@ export class AnimationController {
     f.lng = lng;
     f.bearing = this.smoothedBearing;
     f.speedKmh = mode === 'STILL' ? 0 : this.smoothedSpeedKmh;
-    f.mode = mode;
+    f.mode = isFlightArc ? 'FLYING' : mode;
     f.cumulativeDistanceM = cumulativeDistanceM;
     f.totalDistanceM = this.trip.distanceM;
     f.activeSegmentIndex = activeSegmentIndex;
@@ -1275,6 +1400,14 @@ export class AnimationController {
     f.speedPreset = this.speedPreset;
     f.effectiveMultiplier = effectiveMultiplier;
     f.smartPacing = this.smartPacing;
+    f.altitudeM = altitudeM;
+    f.groundElevationM = groundElevationM;
+    f.flightAltitudeAglM = flightAltitudeAglM;
+    f.climbRateMs = mode === 'STILL' && !isFlightArc ? 0 : this.smoothedClimbRateMs;
+    f.lateralG = mode === 'STILL' ? 0 : this.smoothedLateralG;
+    f.isFlightArc = isFlightArc;
+    f.flightArcProgress = flightArcProgress;
+    f.flightArcIndex = flightArcIndex;
 
     return f;
   }

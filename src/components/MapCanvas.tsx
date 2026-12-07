@@ -2,12 +2,17 @@ import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 
 import maplibregl from 'maplibre-gl';
 import type { AnimationController } from '../engine/animationController';
 import {
+  FLIGHT_ARC_LAYER_ID,
+  FlightArcWebGLLayer,
+} from '../engine/flightArcLayer';
+import {
   computeLookAheadMeters,
   computeSpeedBreathingTargets,
   createSpringCameraState,
   offsetLatLngMeters,
   stepAngleSpringInPlace,
   stepCriticalSpringInPlace,
+  type FlightCameraContext,
 } from '../engine/springCamera';
 import type {
   AppSettings,
@@ -28,6 +33,10 @@ import type {
   Trip,
 } from '../types/timeline';
 import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
+import {
+  hydrateElevationsFromTerrarium,
+  TERRARIUM_TILE_URL,
+} from '../utils/elevationSampler';
 import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
@@ -45,6 +54,7 @@ import { playArrivalChime } from '../utils/soundEngine';
 import {
   computeSolarAtmosphere,
   computeSolarState,
+  computeValleyMistFactor,
   resolveEffectiveMapStyle,
   type SolarAtmosphere,
 } from '../utils/solar';
@@ -139,10 +149,44 @@ function getMapStyleSource(
       return SATELLITE_HYBRID_STYLE;
     case 'DAYLIGHT':
     case 'DYNAMIC':
+    case 'clay':
       return DAYLIGHT_3D_STYLE;
+    case 'lidar':
     case 'DARK':
     default:
       return CARTO_DARK_STYLE;
+  }
+}
+
+function shouldEnableTerrain3D(
+  enable3D: boolean,
+  graphics: GraphicsSettings
+): boolean {
+  if (!enable3D) return false;
+  if (graphics.preset === 'LOW') return false;
+  if (
+    graphics.preset === 'CUSTOM' &&
+    !graphics.scenery3D &&
+    graphics.pixelRatioCap <= 1
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function applyTerrainState(
+  map: maplibregl.Map,
+  enable3D: boolean,
+  graphics: GraphicsSettings
+): void {
+  try {
+    if (shouldEnableTerrain3D(enable3D, graphics) && map.getSource('chronomap-terrain-dem')) {
+      map.setTerrain({ source: 'chronomap-terrain-dem', exaggeration: 1.35 });
+    } else if (typeof map.setTerrain === 'function') {
+      map.setTerrain(null);
+    }
+  } catch {
+    // Ignore transient terrain errors before DEM tiles resolve
   }
 }
 
@@ -163,10 +207,17 @@ function applySceneryAndBuildingVisibility(
   enable3D: boolean,
   graphics: GraphicsSettings,
   seasonalDecorations = true,
-  activeSeason: SeasonId = 'summer'
+  activeSeason: SeasonId = 'summer',
+  mapStyle: MapStyleId = 'DARK'
 ): void {
   const layers = map.getStyle()?.layers;
   if (!layers) return;
+
+  const isClay = mapStyle === 'clay';
+  const isLidar = mapStyle === 'lidar';
+  const showSeasonal = seasonalDecorations && !isClay && !isLidar;
+
+  applyTerrainState(map, enable3D, graphics);
 
   const setVis = (id: string, visible: boolean) => {
     try {
@@ -178,23 +229,24 @@ function applySceneryAndBuildingVisibility(
 
   for (const layer of layers) {
     const id = layer.id;
-    if (id === 'chronomap-3d-building-shadows') {
-      setVis(id, enable3D && graphics.buildingShadows);
+    if (id === 'chronomap-terrain-hillshade') {
+      setVis(id, shouldEnableTerrain3D(enable3D, graphics) || isClay || isLidar);
+    } else if (id === 'chronomap-3d-building-shadows') {
+      setVis(id, enable3D && (graphics.buildingShadows || isClay));
     } else if (id === 'chronomap-3d-snow-roofs') {
-      setVis(id, enable3D && seasonalDecorations && activeSeason === 'winter');
+      setVis(id, enable3D && showSeasonal && activeSeason === 'winter');
     } else if (
       id === 'chronomap-3d-foliage' ||
       id === 'chronomap-3d-parks' ||
       id === 'chronomap-3d-seasonal-props'
     ) {
-      setVis(id, enable3D && graphics.scenery3D && seasonalDecorations);
-    } else if (
-      id === 'chronomap-3d-roof-rim' ||
-      id === 'chronomap-3d-window-lights'
-    ) {
-      setVis(id, enable3D && graphics.scenery3D);
+      setVis(id, enable3D && graphics.scenery3D && showSeasonal);
+    } else if (id === 'chronomap-3d-roof-rim') {
+      setVis(id, enable3D && (graphics.scenery3D || isLidar || isClay));
+    } else if (id === 'chronomap-3d-window-lights') {
+      setVis(id, enable3D && graphics.scenery3D && !isClay && !isLidar);
     } else if (id === 'chronomap-2d-building-shadows') {
-      setVis(id, !enable3D && graphics.cartographic2D && graphics.buildingShadows);
+      setVis(id, !enable3D && graphics.cartographic2D && (graphics.buildingShadows || isClay));
     } else if (
       id === 'chronomap-2d-building-footprints' ||
       id === 'chronomap-2d-building-outlines' ||
@@ -205,6 +257,180 @@ function applySceneryAndBuildingVisibility(
     } else if (layer.type === 'fill-extrusion') {
       setVis(id, enable3D);
     }
+  }
+}
+
+/**
+ * Transforms base map layers, 3D buildings, ground shadows, roof rims, and
+ * terrain hillshading into curated architectural styles:
+ * - `'clay'`: Museum warm-alabaster plaster maquette (`#EAE5DC` ground, `#DFD8CC` terrain,
+ *   `#CBD5E1` porcelain water, `#F7F4EE` ivory buildings, `#1C1917` AO shadows at 0.38)
+ * - `'lidar'`: Obsidian telemetry scan (`#04070E` ground, dark slate terrain with `#06B6D4`
+ *   cyan hillshade contours, translucent dark-glass buildings, `#22D3EE` bright cyan roof rims)
+ */
+function applyArchitecturalStyleTransform(
+  map: maplibregl.Map,
+  styleId: MapStyleId,
+  roads: CachedRoadLayer[],
+  water: CachedWaterLayer[],
+  labels: CachedLabelLayer[]
+): void {
+  if (styleId !== 'clay' && styleId !== 'lidar') return;
+  const layers = map.getStyle()?.layers ?? [];
+  const isClay = styleId === 'clay';
+
+  for (const layer of layers) {
+    const id = layer.id;
+    if (
+      id.startsWith('chronomap-route-') ||
+      id.startsWith('ghost-') ||
+      id.startsWith('alltime-') ||
+      id === FLIGHT_ARC_LAYER_ID ||
+      id === 'chronomap-solar-veil' ||
+      id === 'chronomap-terrain-hillshade'
+    ) {
+      continue;
+    }
+
+    const lower = id.toLowerCase();
+    try {
+      if (layer.type === 'background') {
+        map.setPaintProperty(id, 'background-color', isClay ? '#EAE5DC' : '#04070E');
+      } else if (layer.type === 'fill') {
+        if (id === 'chronomap-3d-building-shadows') {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.38 : 0.44);
+          map.setPaintProperty(id, 'fill-translate', isClay ? [5, 6] : [3, 4]);
+        } else if (id === 'chronomap-2d-building-shadows') {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.34 : 0.38);
+        } else if (id === 'chronomap-2d-building-footprints') {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#F7F4EE' : '#0B1626');
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.92 : 0.65);
+        } else if (lower.includes('water') || lower.includes('ocean') || lower.includes('river')) {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#CBD5E1' : '#061324');
+        } else if (
+          lower.includes('park') ||
+          lower.includes('wood') ||
+          lower.includes('forest') ||
+          lower.includes('grass') ||
+          lower.includes('landcover') ||
+          lower.includes('landuse') ||
+          lower.includes('green')
+        ) {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#DFD8CC' : '#08111F');
+          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.88 : 0.86);
+        } else if (lower.includes('building')) {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#F2EEE6' : '#0A1525');
+        } else {
+          map.setPaintProperty(id, 'fill-color', isClay ? '#EAE5DC' : '#060B16');
+        }
+      } else if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(id)) {
+        map.setPaintProperty(id, 'fill-extrusion-color', isClay ? '#F7F4EE' : '#0B1626');
+        map.setPaintProperty(id, 'fill-extrusion-opacity', isClay ? 0.94 : 0.56);
+        map.setPaintProperty(id, 'fill-extrusion-vertical-gradient', true);
+      } else if (id === 'chronomap-3d-roof-rim') {
+        map.setPaintProperty(id, 'line-color', isClay ? '#D6CFC2' : '#22D3EE');
+        map.setPaintProperty(id, 'line-width', isClay ? 0.9 : 1.35);
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.42 : 0.86);
+      } else if (id === 'chronomap-2d-building-outlines') {
+        map.setPaintProperty(id, 'line-color', isClay ? '#C7BFB1' : '#22D3EE');
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.65 : 0.62);
+      } else if (layer.type === 'line' && (lower.includes('casing') || lower.includes('outline'))) {
+        map.setPaintProperty(id, 'line-color', isClay ? '#C2B9AA' : '#083344');
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.52 : 0.55);
+      } else if (layer.type === 'line' && (lower.includes('boundary') || lower.includes('contour'))) {
+        map.setPaintProperty(id, 'line-color', isClay ? '#C9C0B2' : '#06B6D4');
+        map.setPaintProperty(id, 'line-opacity', isClay ? 0.4 : 0.45);
+      }
+    } catch {
+      // Skip incompatible paint properties
+    }
+  }
+
+  for (const w of water) {
+    if (!map.getLayer(w.id)) continue;
+    try {
+      map.setPaintProperty(w.id, 'fill-color', isClay ? '#CBD5E1' : '#061324');
+    } catch {
+      // Ignore
+    }
+  }
+
+  for (const road of roads) {
+    if (!map.getLayer(road.id)) continue;
+    try {
+      map.setPaintProperty(
+        road.id,
+        'line-color',
+        isClay
+          ? road.isArterial
+            ? '#CFC8BC'
+            : '#DDD7CC'
+          : road.isArterial
+            ? '#0E7490'
+            : '#164E63'
+      );
+      map.setPaintProperty(
+        road.id,
+        'line-opacity',
+        isClay ? (road.isArterial ? 0.85 : 0.65) : road.isArterial ? 0.68 : 0.44
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  for (const lbl of labels) {
+    if (!map.getLayer(lbl.id)) continue;
+    try {
+      map.setPaintProperty(lbl.id, 'text-color', isClay ? '#78716C' : '#67E8F9');
+      map.setPaintProperty(lbl.id, 'text-halo-color', isClay ? '#F5F2EB' : '#020617');
+    } catch {
+      // Ignore
+    }
+  }
+
+  try {
+    if (isClay) {
+      map.setLight({
+        anchor: 'map',
+        color: '#FFFBF2',
+        intensity: 0.72,
+        position: [1.4, 215, 36],
+      });
+      if (typeof map.setSky === 'function') {
+        map.setSky({
+          'sky-color': '#EAE5DC',
+          'sky-horizon-blend': 0.55,
+          'horizon-color': '#F5F0E6',
+          'horizon-fog-blend': 0.5,
+          'fog-color': '#EAE5DC',
+          'fog-ground-blend': 0.38,
+          'atmosphere-blend': 0.55,
+        });
+      }
+    } else {
+      map.setLight({
+        anchor: 'viewport',
+        color: '#22D3EE',
+        intensity: 0.45,
+        position: [1.2, 200, 32],
+      });
+      if (typeof map.setSky === 'function') {
+        map.setSky({
+          'sky-color': '#020617',
+          'sky-horizon-blend': 0.52,
+          'horizon-color': '#083344',
+          'horizon-fog-blend': 0.48,
+          'fog-color': '#04070E',
+          'fog-ground-blend': 0.42,
+          'atmosphere-blend': 0.65,
+        });
+      }
+    }
+  } catch {
+    // Ignore transient sky/light errors
   }
 }
 
@@ -228,6 +454,7 @@ function applySeasonalMapGrading(
   const isSat = mapStyle === 'SATELLITE';
   const isDark = mapStyle === 'DARK';
   const isDynamic = mapStyle === 'DYNAMIC';
+  const isArchitectural = mapStyle === 'clay' || mapStyle === 'lidar';
   const darkness = isDynamic ? solarDarkness : isDark ? 0.85 : 0.08;
 
   applySceneryAndBuildingVisibility(
@@ -235,10 +462,11 @@ function applySeasonalMapGrading(
     enable3D,
     graphics,
     seasonalDecorations,
-    season
+    season,
+    mapStyle
   );
 
-  if (!seasonalDecorations) {
+  if (!seasonalDecorations || isArchitectural) {
     return;
   }
 
@@ -880,6 +1108,30 @@ function createPuckElement() {
   sonarWrap.appendChild(sonar);
   sonarWrap.appendChild(sonar2);
 
+  // Continuous LiDAR Scan expanding cyan ground telemetry rings (active in `'lidar'` mode)
+  const lidarScanWrap = document.createElement('div');
+  lidarScanWrap.style.position = 'absolute';
+  lidarScanWrap.style.inset = '0';
+  lidarScanWrap.style.pointerEvents = 'none';
+  lidarScanWrap.style.opacity = '0';
+  lidarScanWrap.style.transition = 'opacity 280ms ease';
+
+  const lidarRing1 = document.createElement('div');
+  lidarRing1.className =
+    'lidar-scan-ring absolute left-1/2 top-1/2 w-14 h-14 rounded-full border-2';
+  lidarRing1.style.borderColor = '#22d3ee';
+  lidarRing1.style.backgroundColor = 'rgba(6, 182, 212, 0.14)';
+  lidarRing1.style.boxShadow = '0 0 18px rgba(34, 211, 238, 0.55)';
+
+  const lidarRing2 = document.createElement('div');
+  lidarRing2.className =
+    'lidar-scan-ring-delay absolute left-1/2 top-1/2 w-14 h-14 rounded-full border';
+  lidarRing2.style.borderColor = '#06b6d4';
+  lidarRing2.style.backgroundColor = 'rgba(34, 211, 238, 0.08)';
+
+  lidarScanWrap.appendChild(lidarRing1);
+  lidarScanWrap.appendChild(lidarRing2);
+
   // 3D Perspective-Tilted Aerodynamic Directional Chevron (banks ±14° into turns)
   const chevronWrap = document.createElement('div');
   chevronWrap.style.position = 'absolute';
@@ -931,6 +1183,7 @@ function createPuckElement() {
   root.appendChild(groundPool);
   root.appendChild(headlamp);
   root.appendChild(shadow);
+  root.appendChild(lidarScanWrap);
   root.appendChild(sonarWrap);
   root.appendChild(chevronWrap);
 
@@ -939,6 +1192,7 @@ function createPuckElement() {
     groundPool,
     headlamp,
     shadow,
+    lidarScanWrap,
     sonarWrap,
     sonar,
     sonar2,
@@ -1080,6 +1334,7 @@ export function MapCanvas({
     groundPool: HTMLDivElement;
     headlamp: HTMLDivElement;
     shadow: HTMLDivElement;
+    lidarScanWrap: HTMLDivElement;
     sonarWrap: HTMLDivElement;
     sonar: HTMLDivElement;
     sonar2: HTMLDivElement;
@@ -1092,6 +1347,9 @@ export function MapCanvas({
     bankDeg: number;
     lastMotionTsMs: number;
   } | null>(null);
+
+  const flightArcLayerRef = useRef<FlightArcWebGLLayer>(new FlightArcWebGLLayer());
+  const elevationAbortRef = useRef<AbortController | null>(null);
 
   const visitHandlesRef = useRef<VisitMarkerHandle[]>([]);
   const photoHandlesRef = useRef<PhotoMarkerHandle[]>([]);
@@ -1280,6 +1538,13 @@ export function MapCanvas({
 
       const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
       const tailSpan = clamp(0.038 + speedNorm * 0.082, 0.038, 0.12);
+
+      // Update 3D parabolic flight arc custom WebGL layer (zero heap allocations)
+      flightArcLayerRef.current.setProgress(
+        frame.lineProgress,
+        themeColor,
+        effectiveEnable3D || frame.isFlightArc
+      );
 
       try {
         if (map.getLayer('chronomap-route-bloom')) {
@@ -1493,9 +1758,21 @@ export function MapCanvas({
       );
       const isDeterministic = isDeterministicRenderRef.current;
       const isDynamicMode = effectiveStyle === 'DYNAMIC';
+      const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
+      const valleyMist = computeValleyMistFactor(
+        solar,
+        seasonState.season,
+        proActive && curSettings.graphics.volumetricMist && effectiveEnable3D,
+        curSettings.graphics.mistIntensity
+      );
+
+      // Toggle continuous expanding LiDAR ground sonar scan ring around moving chevron
+      if (puckRef.current) {
+        puckRef.current.lidarScanWrap.style.opacity =
+          effectiveStyle === 'lidar' ? '1' : '0';
+      }
 
       if (isDynamicMode) {
-        const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
         const atmo = computeSolarAtmosphere(solar, effectiveStyle, proActive);
 
         if (puckRef.current) {
@@ -1537,23 +1814,55 @@ export function MapCanvas({
           try {
             map.setLight(atmo.light);
             if (typeof map.setSky === 'function') {
-              const horizonColor = effectiveSeasonalDecorations
+              const baseHorizon = effectiveSeasonalDecorations
                 ? blendHexColor(
                     atmo.sky['horizon-color'],
                     seasonState.palette.fogHorizonColor,
                     0.22 * (1 - atmo.darkness)
                   )
                 : atmo.sky['horizon-color'];
+              const mistColor =
+                seasonState.season === 'autumn' ? '#E8E0D5' : '#E3ECF5';
+              const horizonColor =
+                valleyMist > 0.02
+                  ? blendHexColor(baseHorizon, mistColor, valleyMist * 0.48)
+                  : baseHorizon;
+              const fogColor =
+                valleyMist > 0.02
+                  ? blendHexColor(atmo.sky['fog-color'], mistColor, valleyMist * 0.62)
+                  : atmo.sky['fog-color'];
               map.setSky({
                 ...atmo.sky,
                 'horizon-color': horizonColor,
+                'fog-color': fogColor,
+                'horizon-fog-blend': clamp(
+                  atmo.sky['horizon-fog-blend'] + valleyMist * 0.32,
+                  0,
+                  0.94
+                ),
+                'fog-ground-blend': clamp(
+                  atmo.sky['fog-ground-blend'] + valleyMist * 0.36,
+                  0,
+                  0.88
+                ),
               });
             }
             const mapWithFog = map as unknown as {
               setFog?: (fog: unknown) => void;
             };
             if (typeof mapWithFog.setFog === 'function') {
-              mapWithFog.setFog(atmo.fog);
+              const mistFogColor =
+                valleyMist > 0.02
+                  ? blendHexColor(
+                      atmo.fog.color,
+                      seasonState.season === 'autumn' ? '#E8E0D5' : '#E4EEF7',
+                      valleyMist * 0.58
+                    )
+                  : atmo.fog.color;
+              mapWithFog.setFog({
+                ...atmo.fog,
+                color: mistFogColor,
+              });
             }
 
             applyDynamicCityLighting(
@@ -1633,7 +1942,7 @@ export function MapCanvas({
           puckRef.current.groundPool.style.opacity =
             effectiveStyle === 'DARK' ? '0.5' : '0';
         }
-        const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}`;
+        const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}:${Math.round(valleyMist * 10)}`;
         if (
           isDeterministic ||
           seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current ||
@@ -1647,9 +1956,50 @@ export function MapCanvas({
             effectiveEnable3D,
             effectiveSeasonalDecorations,
             curSettings.graphics,
-            effectiveStyle === 'DARK' ? 0.85 : 0.08,
+            effectiveStyle === 'DARK' || effectiveStyle === 'lidar' ? 0.85 : 0.08,
             cachedWaterLayersRef.current
           );
+
+          // Apply Dawn & Autumn Valley Mist to MapLibre sky/fog in Day/Sat/Clay 3D modes
+          if (
+            effectiveEnable3D &&
+            (effectiveStyle === 'DAYLIGHT' ||
+              effectiveStyle === 'SATELLITE' ||
+              effectiveStyle === 'clay')
+          ) {
+            const mistTint =
+              effectiveStyle === 'clay'
+                ? '#F0EAE0'
+                : seasonState.season === 'autumn'
+                  ? '#E8DFD3'
+                  : '#DCE8F5';
+            try {
+              if (typeof map.setSky === 'function' && valleyMist > 0.02) {
+                map.setSky({
+                  'sky-color': effectiveStyle === 'clay' ? '#EAE5DC' : '#85B6EC',
+                  'sky-horizon-blend': 0.58,
+                  'horizon-color': mistTint,
+                  'horizon-fog-blend': clamp(0.45 + valleyMist * 0.42, 0.45, 0.92),
+                  'fog-color': mistTint,
+                  'fog-ground-blend': clamp(0.28 + valleyMist * 0.48, 0.28, 0.84),
+                  'atmosphere-blend': 0.65,
+                });
+              }
+              const mapWithFog = map as unknown as {
+                setFog?: (fog: unknown) => void;
+              };
+              if (typeof mapWithFog.setFog === 'function' && valleyMist > 0.02) {
+                mapWithFog.setFog({
+                  color: mistTint,
+                  'high-color': effectiveStyle === 'clay' ? '#F5F1E8' : '#A9CCF2',
+                  'space-color': '#1E3A5F',
+                  'star-intensity': 0,
+                });
+              }
+            } catch {
+              // Ignore transient sky/fog errors
+            }
+          }
         }
         // Subtle architectural window shimmer in static DARK mode when 3D Scenery is enabled
         if (
@@ -1725,12 +2075,26 @@ export function MapCanvas({
         }
 
         const isDrone = mode === 'DRONE' || inCinemaDirector;
+        const flightArcs = controller.getFlightArcs();
+        const activeArc =
+          frame.isFlightArc &&
+          frame.flightArcIndex >= 0 &&
+          frame.flightArcIndex < flightArcs.length
+            ? flightArcs[frame.flightArcIndex]
+            : null;
+        const flightContext: FlightCameraContext | null = activeArc
+          ? {
+              distanceM: activeArc.distanceM,
+              arcProgress: frame.flightArcProgress,
+            }
+          : null;
         const breathing = computeSpeedBreathingTargets(
           frame.speedKmh,
           frame.mode,
           curSettings.enable3D,
           isDrone,
-          frame.effectiveMultiplier
+          frame.effectiveMultiplier,
+          flightContext
         );
 
         let targetZoom = breathing.zoom;
@@ -1854,6 +2218,70 @@ export function MapCanvas({
         }
       }
 
+      // 0b. True 3D Terrain Elevation DEM (`terrarium`) & subtle sculpted hillshading
+      if (!map.getSource('chronomap-terrain-dem')) {
+        map.addSource('chronomap-terrain-dem', {
+          type: 'raster-dem',
+          encoding: 'terrarium',
+          tiles: [TERRARIUM_TILE_URL],
+          tileSize: 256,
+          maxzoom: 15,
+        });
+      }
+
+      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
+      const gfx = curSettings.graphics;
+      const isClayMap = effectiveStyle === 'clay';
+      const isLidarMap = effectiveStyle === 'lidar';
+
+      if (!map.getLayer('chronomap-terrain-hillshade')) {
+        const hillshadeSpec: maplibregl.HillshadeLayerSpecification = {
+          id: 'chronomap-terrain-hillshade',
+          type: 'hillshade',
+          source: 'chronomap-terrain-dem',
+          layout: {
+            visibility:
+              shouldEnableTerrain3D(effectiveEnable3D, gfx) || isClayMap || isLidarMap
+                ? 'visible'
+                : 'none',
+          },
+          paint: {
+            'hillshade-highlight-color': isLidarMap
+              ? '#06B6D4'
+              : isClayMap
+                ? '#FAF7F0'
+                : effectiveStyle === 'DARK'
+                  ? '#334155'
+                  : '#ffffff',
+            'hillshade-shadow-color': isLidarMap
+              ? '#020617'
+              : isClayMap
+                ? '#B8AFA1'
+                : effectiveStyle === 'DARK'
+                  ? '#020617'
+                  : '#475569',
+            'hillshade-accent-color': isLidarMap
+              ? '#22D3EE'
+              : isClayMap
+                ? '#D6CEC1'
+                : '#64748b',
+            'hillshade-exaggeration': isLidarMap
+              ? 0.72
+              : isClayMap
+                ? 0.46
+                : 0.34,
+          },
+        };
+        try {
+          map.addLayer(hillshadeSpec, firstOverlayLayerId);
+        } catch {
+          map.addLayer(hillshadeSpec);
+        }
+      }
+
+      applyTerrainState(map, effectiveEnable3D, gfx);
+
       // 1. OpenFreeMap Planet vector source: 3D Canopy, Shadows, Architectural Buildings,
       //    Rooftop Rim-Lights, Dusk/Night Window Shimmer + 2D Swiss Cartographic Layers
       if (!map.getSource('openfreemap-3d')) {
@@ -1863,13 +2291,12 @@ export function MapCanvas({
         });
       }
 
-      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
-      const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
       const isLightMap =
-        effectiveStyle === 'DAYLIGHT' || effectiveStyle === 'DYNAMIC';
-      const isDarkMap = effectiveStyle === 'DARK';
+        effectiveStyle === 'DAYLIGHT' ||
+        effectiveStyle === 'DYNAMIC' ||
+        effectiveStyle === 'clay';
+      const isDarkMap = effectiveStyle === 'DARK' || effectiveStyle === 'lidar';
       const isSatMap = effectiveStyle === 'SATELLITE';
-      const gfx = curSettings.graphics;
 
       // 1a. 2D Swiss Cartographic Road/Bridge Hierarchy Casings & Dashed Rail Lines
       if (!map.getLayer('chronomap-2d-road-casings')) {
@@ -2481,13 +2908,35 @@ export function MapCanvas({
         });
       }
 
-      // Enforce true 2D vs 3D + custom graphics + seasonal visibility across ALL layers
+      // 5. Custom 3D Parabolic Flight Arc WebGL Layer (`id: 'chronomap-3d-flight-arc'`)
+      if (!map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        try {
+          map.addLayer(flightArcLayerRef.current);
+        } catch {
+          // Ignore WebGL custom layer attach errors on headless contexts
+        }
+      }
+      flightArcLayerRef.current.setArcs(
+        controller.getFlightArcs(),
+        controller.getElevationProfile()
+      );
+      flightArcLayerRef.current.setProgress(
+        initialProgress,
+        initialThemeColor,
+        effectiveEnable3D || Boolean(snap?.isFlightArc)
+      );
+
+      // Apply curated architectural style transforms for Clay Maquette & LiDAR Scan
+      applyArchitecturalStyleTransform(map, effectiveStyle, roads, water, labels);
+
+      // Enforce true 2D vs 3D + terrain + custom graphics + seasonal visibility across ALL layers
       applySceneryAndBuildingVisibility(
         map,
         effectiveEnable3D,
         curSettings.graphics,
         effectiveSeasonalDecorations,
-        initialSeasonState.season
+        initialSeasonState.season,
+        effectiveStyle
       );
 
       lastAppliedSeasonPropsKeyRef.current = '';
@@ -2513,6 +2962,7 @@ export function MapCanvas({
           groundPool: puckEl.groundPool,
           headlamp: puckEl.headlamp,
           shadow: puckEl.shadow,
+          lidarScanWrap: puckEl.lidarScanWrap,
           sonarWrap: puckEl.sonarWrap,
           sonar: puckEl.sonar,
           sonar2: puckEl.sonar2,
@@ -3008,6 +3458,8 @@ export function MapCanvas({
     });
 
     return () => {
+      elevationAbortRef.current?.abort();
+      elevationAbortRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
       styleLoadedRef.current = false;
@@ -3105,7 +3557,8 @@ export function MapCanvas({
       settings.enable3D,
       settings.graphics,
       settings.seasonalDecorations,
-      curSeason.season
+      curSeason.season,
+      settings.mapStyle
     );
 
     lastAppliedSeasonPropsKeyRef.current = '';
@@ -3137,6 +3590,10 @@ export function MapCanvas({
     settings.graphics.waterReflections,
     settings.graphics.cartographic2D,
     settings.graphics.nightIntensity,
+    settings.graphics.preset,
+    settings.graphics.volumetricMist,
+    settings.graphics.mistIntensity,
+    settings.mapStyle,
     styleRevision,
     controller,
     updateActiveRouteTrail,
@@ -3245,6 +3702,9 @@ export function MapCanvas({
     visitHandlesRef.current = [];
 
     if (!trip) {
+      elevationAbortRef.current?.abort();
+      elevationAbortRef.current = null;
+      flightArcLayerRef.current.setArcs([]);
       lastStagedTripIdRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
@@ -3354,6 +3814,34 @@ export function MapCanvas({
     });
 
     visitHandlesRef.current = newHandles;
+
+    // Sync 3D parabolic flight arcs & asynchronously hydrate Terrarium elevation Float32Array
+    flightArcLayerRef.current.setArcs(
+      controller.getFlightArcs(),
+      controller.getElevationProfile()
+    );
+    elevationAbortRef.current?.abort();
+    const baked = controller.getBakedTimeline();
+    if (baked && baked.count > 0) {
+      const abortCtrl = new AbortController();
+      elevationAbortRef.current = abortCtrl;
+      void hydrateElevationsFromTerrarium(
+        baked.lats,
+        baked.lngs,
+        baked.elevations,
+        {
+          map,
+          signal: abortCtrl.signal,
+          onUpdated: () => {
+            flightArcLayerRef.current.setArcs(
+              controller.getFlightArcs(),
+              controller.getElevationProfile()
+            );
+            controller.notifyElevationsUpdated();
+          },
+        }
+      );
+    }
 
     // Only run blocking Corridor Pre-Staging when loading a genuinely NEW trip/day;
     // style switches on the active trip re-attach sources & solar lighting instantaneously.
@@ -3718,7 +4206,8 @@ export function MapCanvas({
           options.enable3D,
           settingsRef.current.graphics,
           options.seasonalDecorations ?? settingsRef.current.seasonalDecorations,
-          prestageSeason.season
+          prestageSeason.season,
+          targetStyle
         );
 
         map.fitBounds(bounds, {
@@ -3785,7 +4274,8 @@ export function MapCanvas({
           cameraConfig.enable3D,
           settingsRef.current.graphics,
           cameraConfig.seasonalDecorations ?? settingsRef.current.seasonalDecorations,
-          frameSeason.season
+          frameSeason.season,
+          targetStyle
         );
 
         // Synchronously update route tail, comet head, puck, beacons & solar lighting
@@ -3913,7 +4403,8 @@ export function MapCanvas({
           curSettings.enable3D,
           curSettings.graphics,
           curSettings.seasonalDecorations,
-          restoredSeason.season
+          restoredSeason.season,
+          curSettings.mapStyle
         );
 
         lastSolarUpdateRef.current = null;

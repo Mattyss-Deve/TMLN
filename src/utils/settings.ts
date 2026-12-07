@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.3.0';
+export const APP_VERSION = 'v2.4.0';
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -93,6 +93,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       particleDensity: 40,
       nightIntensity: 90,
       pixelRatioCap: 1,
+      cockpitHud: false,
+      volumetricMist: false,
+      mistIntensity: 0,
     },
   },
   MEDIUM: {
@@ -108,6 +111,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       particleDensity: 80,
       nightIntensity: 100,
       pixelRatioCap: 1.25,
+      cockpitHud: false,
+      volumetricMist: true,
+      mistIntensity: 55,
     },
   },
   HIGH: {
@@ -123,6 +129,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       particleDensity: 100,
       nightIntensity: 100,
       pixelRatioCap: 1.5,
+      cockpitHud: true,
+      volumetricMist: true,
+      mistIntensity: 75,
     },
   },
   VERY_HIGH: {
@@ -138,6 +147,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       particleDensity: 140,
       nightIntensity: 115,
       pixelRatioCap: 2,
+      cockpitHud: true,
+      volumetricMist: true,
+      mistIntensity: 100,
     },
   },
 };
@@ -190,7 +202,10 @@ export function detectGraphicsPreset(
       g.routeGlowIntensity === p.routeGlowIntensity &&
       g.particleDensity === p.particleDensity &&
       g.nightIntensity === p.nightIntensity &&
-      g.pixelRatioCap === p.pixelRatioCap
+      g.pixelRatioCap === p.pixelRatioCap &&
+      g.cockpitHud === p.cockpitHud &&
+      g.volumetricMist === p.volumetricMist &&
+      g.mistIntensity === p.mistIntensity
     ) {
       return key;
     }
@@ -296,6 +311,20 @@ function normalizeGraphics(
       DEFAULT_GRAPHICS.nightIntensity
     ),
     pixelRatioCap: normalizePixelRatioCap(raw.pixelRatioCap),
+    cockpitHud:
+      typeof raw.cockpitHud === 'boolean'
+        ? raw.cockpitHud
+        : DEFAULT_GRAPHICS.cockpitHud,
+    volumetricMist:
+      typeof raw.volumetricMist === 'boolean'
+        ? raw.volumetricMist
+        : DEFAULT_GRAPHICS.volumetricMist,
+    mistIntensity: clampInt(
+      raw.mistIntensity,
+      0,
+      100,
+      DEFAULT_GRAPHICS.mistIntensity
+    ),
   };
 
   return {
@@ -365,7 +394,9 @@ export function loadSettings(): AppSettings {
       parsed.mapStyle === 'DARK' ||
       parsed.mapStyle === 'SATELLITE' ||
       parsed.mapStyle === 'DAYLIGHT' ||
-      parsed.mapStyle === 'DYNAMIC'
+      parsed.mapStyle === 'DYNAMIC' ||
+      parsed.mapStyle === 'clay' ||
+      parsed.mapStyle === 'lidar'
         ? parsed.mapStyle
         : DEFAULT_SETTINGS.mapStyle;
     const enable3D =

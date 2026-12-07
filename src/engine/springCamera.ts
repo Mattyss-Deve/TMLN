@@ -158,17 +158,35 @@ export function offsetLatLngMeters(
  * - High fast-forward (`> 400 km/h`, e.g. 300x transit): zoom 11.6–12.6, pitch ~38°
  * - Flat 2D mode (`enable3D === false`): pitch remains 0°
  */
+export interface FlightCameraContext {
+  distanceM: number;
+  arcProgress: number; // 0..1 along takeoff -> apex -> landing
+}
+
 export function computeSpeedBreathingTargets(
   speedKmh: number,
   mode: 'WALKING' | 'DRIVING' | 'CYCLING' | 'TRANSIT' | 'FLYING' | 'STILL',
   enable3D: boolean,
   isDrone: boolean,
-  playbackMultiplier = 1
+  playbackMultiplier = 1,
+  flightContext: FlightCameraContext | null = null
 ): { zoom: number; pitch: number } {
-  if (mode === 'FLYING' || speedKmh > 220) {
+  if (flightContext || mode === 'FLYING' || speedKmh > 220) {
+    // Frame takeoff-to-landing 3D parabolic curve: pull back smoothly near apex (u=0.5)
+    // and descend gracefully on takeoff & landing approach.
+    const distKm = Math.max(20, (flightContext?.distanceM ?? 350_000) / 1000);
+    const baseFlightZoom = clamp(10.8 - Math.log2(distKm / 18) * 0.92, 5.4, 10.6);
+    const u = clamp(flightContext?.arcProgress ?? 0.5, 0, 1);
+    const apexPullback = 4 * u * (1 - u) * 0.65;
+    const zoom = clamp(
+      (isDrone ? baseFlightZoom + 0.45 : baseFlightZoom) - apexPullback,
+      5.0,
+      11.2
+    );
+    const pitch = enable3D ? (isDrone ? 52 : 46) - 4 * u * (1 - u) * 6 : 0;
     return {
-      zoom: isDrone ? 8.6 : 7.8,
-      pitch: enable3D ? 38 : 0,
+      zoom,
+      pitch,
     };
   }
 

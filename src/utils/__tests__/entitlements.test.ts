@@ -125,6 +125,8 @@ describe('Engine-Level Free vs. Pro Feature Enforcement', () => {
     expect(isProMapStyle('DAYLIGHT')).toBe(false);
     expect(isProMapStyle('SATELLITE')).toBe(true);
     expect(isProMapStyle('DYNAMIC')).toBe(true);
+    expect(isProMapStyle('clay')).toBe(true);
+    expect(isProMapStyle('lidar')).toBe(true);
 
     expect(isProCameraMode('CHASE')).toBe(false);
     expect(isProCameraMode('OVERVIEW')).toBe(false);
@@ -160,6 +162,9 @@ describe('Engine-Level Free vs. Pro Feature Enforcement', () => {
     expect(freeEnforced.seasonalDecorations).toBe(false);
     expect(freeEnforced.graphics.buildingShadows).toBe(false);
     expect(freeEnforced.graphics.tiltShiftVignette).toBe(false);
+    expect(freeEnforced.graphics.cockpitHud).toBe(false);
+    expect(freeEnforced.graphics.volumetricMist).toBe(false);
+    expect(freeEnforced.graphics.mistIntensity).toBe(0);
     expect(freeEnforced.graphics.routeGlowIntensity).toBe(100);
     expect(freeEnforced.graphics.pixelRatioCap).toBe(1.5);
     expect(freeEnforced.graphics.frameRate).toBe('UNLIMITED');
@@ -173,6 +178,10 @@ describe('Engine-Level Free vs. Pro Feature Enforcement', () => {
   it('falls back Dynamic/Satellite solar atmosphere to static Daylight when isPro === false', () => {
     expect(resolveEffectiveMapStyle('SATELLITE', false)).toBe('DAYLIGHT');
     expect(resolveEffectiveMapStyle('DYNAMIC', false)).toBe('DAYLIGHT');
+    expect(resolveEffectiveMapStyle('clay', false)).toBe('DAYLIGHT');
+    expect(resolveEffectiveMapStyle('lidar', false)).toBe('DAYLIGHT');
+    expect(resolveEffectiveMapStyle('clay', true)).toBe('clay');
+    expect(resolveEffectiveMapStyle('lidar', true)).toBe('lidar');
     expect(resolveEffectiveMapStyle('DARK', false)).toBe('DARK');
     expect(resolveEffectiveMapStyle('DYNAMIC', true)).toBe('DYNAMIC');
 

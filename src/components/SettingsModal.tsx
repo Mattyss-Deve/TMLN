@@ -184,6 +184,9 @@ export function SettingsModal({
       particleDensity: patch.particleDensity ?? settings.graphics.particleDensity,
       nightIntensity: patch.nightIntensity ?? settings.graphics.nightIntensity,
       pixelRatioCap: patch.pixelRatioCap ?? settings.graphics.pixelRatioCap,
+      cockpitHud: patch.cockpitHud ?? settings.graphics.cockpitHud,
+      volumetricMist: patch.volumetricMist ?? settings.graphics.volumetricMist,
+      mistIntensity: patch.mistIntensity ?? settings.graphics.mistIntensity,
     };
     const nextFrameRate = patch.frameRate ?? settings.graphics.frameRate;
     const nextGraphics: GraphicsSettings = {
@@ -847,6 +850,76 @@ export function SettingsModal({
                         ariaLabel="Toggle Tilt-Shift Miniature Lens"
                       />
                     </div>
+
+                    {/* 7. Glass-Cockpit Avionics HUD */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            Glass-Cockpit Avionics HUD
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="Glass-Cockpit Avionics HUD"
+                            onPreview={() => setActivePreviewId('cockpitHud')}
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Compass heading tape, altitude, climb rate, Lat G &amp; terrain profile
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.cockpitHud}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('cockpit_hud');
+                            return;
+                          }
+                          updateGraphics({
+                            cockpitHud: !settings.graphics.cockpitHud,
+                          });
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Glass-Cockpit Avionics HUD"
+                      />
+                    </div>
+
+                    {/* 8. Volumetric Mist & Cloud Shadows */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            Volumetric Mist &amp; Cloud Shadows
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="Volumetric Mist & Cloud Shadows"
+                            onPreview={() =>
+                              setActivePreviewId('volumetricMist')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Drifting cloud shadows &amp; dawn/autumn valley fog
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.volumetricMist}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('volumetric_mist');
+                            return;
+                          }
+                          updateGraphics({
+                            volumetricMist: !settings.graphics.volumetricMist,
+                          });
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Volumetric Mist and Cloud Shadows"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1000,6 +1073,48 @@ export function SettingsModal({
                           nightIntensity: Number(e.target.value),
                         })
                       }
+                      className="w-full cursor-pointer"
+                      style={{ accentColor: activeAccent.primary }}
+                    />
+                  </div>
+
+                  {/* 11. Mist & Cloud Shadow Intensity (0% - 100%) */}
+                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-slate-100">
+                          Mist &amp; Cloud Intensity
+                        </span>
+                        {!isPro && <ProBadge />}
+                        <PreviewChip
+                          label="Mist & Cloud Intensity"
+                          onPreview={() => setActivePreviewId('volumetricMist')}
+                        />
+                      </div>
+                      <span
+                        className="font-mono font-semibold tabular-nums"
+                        style={{ color: activeAccent.text }}
+                      >
+                        {gfx.mistIntensity === 0 ? 'Off' : `${gfx.mistIntensity}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={gfx.mistIntensity}
+                      onChange={(e) => {
+                        if (!isPro) {
+                          onOpenPaywall('volumetric_mist');
+                          return;
+                        }
+                        const val = Number(e.target.value);
+                        updateGraphics({
+                          mistIntensity: val,
+                          volumetricMist: val > 0 ? true : settings.graphics.volumetricMist,
+                        });
+                      }}
                       className="w-full cursor-pointer"
                       style={{ accentColor: activeAccent.primary }}
                     />

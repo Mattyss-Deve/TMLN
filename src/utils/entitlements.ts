@@ -18,6 +18,10 @@ export type ProPlanId = 'monthly' | 'annual';
 export type ProFeatureId =
   | 'satellite_map'
   | 'dynamic_solar'
+  | 'clay_maquette'
+  | 'lidar_scan'
+  | 'cockpit_hud'
+  | 'volumetric_mist'
   | 'seasons_engine'
   | 'ultra_graphics'
   | 'drone_camera'
@@ -108,6 +112,22 @@ export const PRO_FEATURE_DESCRIPTIONS: Readonly<
     title: 'Dynamic Solar Day/Night Cycle',
     subtitle: 'Real-time sunrise, golden hour, dusk, and lit-up city nights synced to solar elevation.',
   },
+  clay_maquette: {
+    title: 'Clay Maquette Architectural Mode',
+    subtitle: 'Physical museum warm-alabaster plaster model with deep ground AO shadows and sculpted terrain.',
+  },
+  lidar_scan: {
+    title: 'LiDAR Obsidian Telemetry Scan',
+    subtitle: 'Obsidian dark-glass 3D cityscape with cyan topographic relief, roof rims, and live ground sonar.',
+  },
+  cockpit_hud: {
+    title: 'Glass-Cockpit Avionics HUD',
+    subtitle: 'Live compass heading tape, altitude, climb rate, lateral cornering G, and terrain cross-section.',
+  },
+  volumetric_mist: {
+    title: 'Volumetric Valley Mist & Cloud Shadows',
+    subtitle: 'Drifting organic cloud shadows across 3D terrain plus dawn and autumn morning valley mist.',
+  },
   seasons_engine: {
     title: 'Hemisphere-Aware 4-Season 3D Engine',
     subtitle: 'Winter snow roofs, seasonal 3D foliage, stop micro-props, and 60fps weather particles.',
@@ -143,7 +163,12 @@ export const PRO_FEATURE_DESCRIPTIONS: Readonly<
 });
 
 export function isProMapStyle(style: MapStyleId): boolean {
-  return style === 'SATELLITE' || style === 'DYNAMIC';
+  return (
+    style === 'SATELLITE' ||
+    style === 'DYNAMIC' ||
+    style === 'clay' ||
+    style === 'lidar'
+  );
 }
 
 export function isProCameraMode(mode: CameraMode): boolean {
@@ -191,6 +216,9 @@ export function sanitizeSettingsForEntitlement(
     particleDensity: settings.graphics.particleDensity,
     nightIntensity: settings.graphics.nightIntensity,
     pixelRatioCap,
+    cockpitHud: false,
+    volumetricMist: false,
+    mistIntensity: 0,
   };
 
   const detectedPreset = detectGraphicsPreset(sanitizedGraphicValues);

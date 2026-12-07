@@ -25,7 +25,13 @@ export type TimelineSchemaFormat =
 
 export type TimelineViewMode = 'DAY' | 'JOURNEY';
 
-export type MapStyleId = 'DARK' | 'DAYLIGHT' | 'SATELLITE' | 'DYNAMIC';
+export type MapStyleId =
+  | 'DARK'
+  | 'DAYLIGHT'
+  | 'SATELLITE'
+  | 'DYNAMIC'
+  | 'clay'
+  | 'lidar';
 
 export type CameraMode = 'CHASE' | 'DRONE' | 'OVERVIEW' | 'FREE';
 
@@ -56,6 +62,9 @@ export interface GraphicsSettings {
   particleDensity: number; // Weather Particle Density (0..150%)
   nightIntensity: number; // Night Darkness & Street Glow (50..130%)
   pixelRatioCap: PixelRatioCap; // 1.0, 1.25, 1.5, 2.0 DPR
+  cockpitHud: boolean; // Glass-Cockpit Avionics & Live Terrain Cross-Section HUD (Pro)
+  volumetricMist: boolean; // Volumetric Valley Mist & Drifting Cloud Shadows (Pro)
+  mistIntensity: number; // Mist & Cloud Shadow intensity (0..100%)
 }
 
 export interface SoundSettings {
@@ -481,6 +490,28 @@ export interface CorridorStagingState {
   label: string;
 }
 
+export interface FlightArcSegment {
+  id: string;
+  startBakedIndex: number;
+  endBakedIndex: number;
+  startTimeMs: number;
+  endTimeMs: number;
+  startLineProgress: number;
+  endLineProgress: number;
+  startLat: number;
+  startLng: number;
+  endLat: number;
+  endLng: number;
+  distanceM: number;
+  peakAltitudeM: number;
+  visualScale: number;
+  sampleCount: number;
+  sampleLngs: Float64Array;
+  sampleLats: Float64Array;
+  sampleAltitudesM: Float32Array;
+  sampleProgresses: Float32Array;
+}
+
 export interface TelemetryFrame {
   tripId: string;
   isPlaying: boolean;
@@ -506,6 +537,14 @@ export interface TelemetryFrame {
   speedPreset: SpeedPreset;
   effectiveMultiplier: number;
   smartPacing?: boolean;
+  altitudeM: number; // Ground elevation + parabolic flight altitude (m)
+  groundElevationM: number; // Pre-sampled terrain ground elevation (m)
+  flightAltitudeAglM: number; // Parabolic flight arc height above ground (m)
+  climbRateMs: number; // Vertical climb/descent rate (m/s)
+  lateralG: number; // Lateral cornering acceleration (G)
+  isFlightArc: boolean; // True while riding a 3D parabolic flight arc
+  flightArcProgress: number; // 0..1 normalized progress along current flight arc
+  flightArcIndex: number; // Active flight arc index (-1 if grounded)
 }
 
 export type WorkerRequest =

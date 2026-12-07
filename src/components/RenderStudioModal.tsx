@@ -86,6 +86,8 @@ const STYLE_OPTIONS: { id: RenderMapStyleChoice; label: string }[] = [
   { id: 'CURRENT', label: 'Current' },
   { id: 'DYNAMIC', label: 'Dynamic' },
   { id: 'SATELLITE', label: 'Satellite' },
+  { id: 'clay', label: 'Clay' },
+  { id: 'lidar', label: 'LiDAR' },
   { id: 'DARK', label: 'Night' },
   { id: 'DAYLIGHT', label: 'Day' },
 ];

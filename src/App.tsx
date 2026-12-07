@@ -12,9 +12,11 @@ import {
   Hand,
   Home,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Moon,
   Navigation2,
+  Radar,
   Satellite,
   Settings,
   Sun,
@@ -22,7 +24,9 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { AtmosphereOverlay } from './components/AtmosphereOverlay';
 import { CinemaOverlay } from './components/CinemaOverlay';
+import { CockpitHUD } from './components/CockpitHUD';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
 import { PaywallModal } from './components/PaywallModal';
@@ -1530,6 +1534,18 @@ export default function App() {
       title: 'Dynamic (Full-Scene Solar Day/Night Cycle)',
       icon: <SunMoon className="w-3.5 h-3.5" />,
     },
+    {
+      id: 'clay',
+      label: 'Clay',
+      title: 'Clay Maquette (Museum Architectural Plaster Model)',
+      icon: <Layers className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'lidar',
+      label: 'LiDAR',
+      title: 'LiDAR Scan (Obsidian Cyan Telemetry & Ground Sonar)',
+      icon: <Radar className="w-3.5 h-3.5" />,
+    },
   ];
 
   const cameraItems: {
@@ -1657,6 +1673,22 @@ export default function App() {
         onMapDoubleTap={handleCinemaPlayPause}
         onStagingChange={setStaging}
         onMapError={handleMapError}
+      />
+
+      {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay (Pro Atmosphere Engine) */}
+      <AtmosphereOverlay
+        mapStyle={effectiveSettings.mapStyle}
+        enable3D={effectiveSettings.enable3D}
+        season={liveSeason.season}
+        solar={liveSolar}
+        enabled={
+          isPro &&
+          Boolean(activeTrip) &&
+          !showLaunchHub &&
+          !isRenderActive &&
+          effectiveSettings.graphics.volumetricMist
+        }
+        intensity={effectiveSettings.graphics.mistIntensity}
       />
 
       {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay (Pro Engine) */}
@@ -1846,7 +1878,7 @@ export default function App() {
                 </>
               )}
 
-              {/* 4 Map Modes: Night / Day / Sat (Pro) / Dynamic (Pro) */}
+              {/* 6 Map Modes: Night / Day / Sat (Pro) / Dynamic (Pro) / Clay (Pro) / LiDAR (Pro) */}
               {mapStyles.map((s) => {
                 const locked = !isPro && isProMapStyle(s.id);
                 const active = !locked && effectiveSettings.mapStyle === s.id;
@@ -1856,11 +1888,15 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       if (locked) {
-                        handleOpenPaywall(
+                        const featureId =
                           s.id === 'SATELLITE'
                             ? 'satellite_map'
-                            : 'dynamic_solar'
-                        );
+                            : s.id === 'clay'
+                              ? 'clay_maquette'
+                              : s.id === 'lidar'
+                                ? 'lidar_scan'
+                                : 'dynamic_solar';
+                        handleOpenPaywall(featureId);
                         return;
                       }
                       handleUpdateSettings({ mapStyle: s.id });
@@ -2143,6 +2179,22 @@ export default function App() {
           onSelectPhotoStack={handleOpenPhotoLightbox}
         />
       )}
+
+      {/* Glass-Cockpit Avionics Heading Tape & Live Terrain Cross-Section HUD (Pro) */}
+      <CockpitHUD
+        controller={controller}
+        trip={activeTrip}
+        frame={frame}
+        units={effectiveSettings.units}
+        accentTheme={effectiveSettings.accentTheme}
+        sidebarOpen={sidebarOpen}
+        visible={
+          isPro &&
+          effectiveSettings.graphics.cockpitHud &&
+          !hudHidden &&
+          !renderStudioOpen
+        }
+      />
 
       {/* Bottom Media Playback Dock */}
       {!hudHidden && !renderStudioOpen && (

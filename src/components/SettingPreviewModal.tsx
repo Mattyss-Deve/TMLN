@@ -12,7 +12,9 @@ export type GraphicsPreviewId =
   | 'routeWidth'
   | 'routeGlowIntensity'
   | 'particleDensity'
-  | 'nightIntensity';
+  | 'nightIntensity'
+  | 'cockpitHud'
+  | 'volumetricMist';
 
 interface PreviewMeta {
   title: string;
@@ -86,6 +88,18 @@ export const GRAPHICS_PREVIEW_META: Record<GraphicsPreviewId, PreviewMeta> = {
     caption:
       'Balances deep evening sky contrast against warm golden streetlamp highlights.',
     badge: '50% – 130%',
+  },
+  cockpitHud: {
+    title: 'Glass-Cockpit Avionics HUD',
+    caption:
+      'Displays a live scrolling compass heading tape, altitude, climb rate, lateral cornering G, and a terrain cross-section profile.',
+    badge: 'Avionics HUD',
+  },
+  volumetricMist: {
+    title: 'Volumetric Mist & Cloud Shadows',
+    caption:
+      'Casts soft drifting multi-octave cloud shadows across 3D terrain and settles dawn & autumn valley mist into low basins.',
+    badge: 'Atmosphere',
   },
 };
 
@@ -612,6 +626,163 @@ function drawPreviewFrame(
       ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = '#fde68a';
       ctx.fillText(`Night Glow ${pct}%`, 14, 24);
+      break;
+    }
+
+    case 'cockpitHud': {
+      // Top scrolling compass heading ribbon
+      ctx.fillStyle = 'rgba(10, 16, 28, 0.88)';
+      ctx.fillRect(14, 14, w - 28, 34);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(14, 14, w - 28, 34);
+
+      const hdg = (phase * 360) % 360;
+      const labels = ['330', 'N', '015', 'NE', '045', '060', 'E', '105'];
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(72, 16, w - 144, 30);
+      ctx.clip();
+      const scrollPx = (phase * 160) % 160;
+      ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      for (let i = -2; i < 12; i++) {
+        const tx = 72 + i * 32 - scrollPx;
+        ctx.strokeStyle = i % 2 === 0 ? '#22d3ee' : 'rgba(148,163,184,0.4)';
+        ctx.beginPath();
+        ctx.moveTo(tx, 16);
+        ctx.lineTo(tx, i % 2 === 0 ? 25 : 21);
+        ctx.stroke();
+        ctx.fillStyle = i % 2 === 0 ? '#a5f3fc' : '#94a3b8';
+        ctx.fillText(labels[((i % labels.length) + labels.length) % labels.length], tx - 8, 37);
+      }
+      ctx.restore();
+
+      // Center lubber & digital heading
+      ctx.fillStyle = '#22d3ee';
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 4, 15);
+      ctx.lineTo(w / 2 + 4, 15);
+      ctx.lineTo(w / 2, 21);
+      ctx.closePath();
+      ctx.fill();
+
+      // Left Altitude + Climb & Right Lateral G
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(`${Math.round(240 + eased * 185)}m`, 20, 28);
+      ctx.fillStyle = '#34d399';
+      ctx.fillText(`+${(1.2 + eased * 3.1).toFixed(1)}m/s`, 20, 41);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText('LAT G', w - 62, 27);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText(`${(0.06 + eased * 0.28).toFixed(2)}G`, w - 62, 41);
+
+      // Center heading readout badge
+      ctx.fillStyle = '#06b6d4';
+      ctx.fillText(`${String(Math.round(hdg)).padStart(3, '0')}°`, w / 2 - 12, 62);
+
+      // Bottom Live Terrain Elevation Cross-Section + glowing dot
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i <= 32; i++) {
+        const u = i / 32;
+        const x = 18 + u * (w - 36);
+        const ridge =
+          Math.sin(u * Math.PI * 2.4) * 18 +
+          Math.cos(u * Math.PI * 5.2) * 8 +
+          Math.sin(u * Math.PI) * 16;
+        const y = 148 - Math.max(0, ridge + 18);
+        pts.push([x, y]);
+      }
+
+      const activeIdx = Math.min(pts.length - 1, Math.floor(phase * (pts.length - 1)));
+      const [dx, dy] = pts[activeIdx];
+
+      ctx.beginPath();
+      pts.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+      ctx.lineTo(w - 18, 160);
+      ctx.lineTo(18, 160);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+      ctx.fill();
+
+      ctx.beginPath();
+      pts.forEach(([x, y], idx) => (idx === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Glowing altitude dot riding terrain curve
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'volumetricMist': {
+      // Sculpted sunlit ridges + drifting cloud shadows + dawn valley mist
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+      skyGrad.addColorStop(0, '#4776b8');
+      skyGrad.addColorStop(0.55, '#c7b8a8');
+      skyGrad.addColorStop(1, '#1e293b');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Far mountain ridge crisp above the mist
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(0, 108);
+      ctx.lineTo(52, 58);
+      ctx.lineTo(118, 92);
+      ctx.lineTo(184, 46);
+      ctx.lineTo(252, 86);
+      ctx.lineTo(w, 60);
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fill();
+
+      // Valley basin mist layer settling between ridges
+      const mistOffset = Math.sin(phase * Math.PI * 2) * 16;
+      const mistGrad = ctx.createLinearGradient(0, 74, 0, 146);
+      mistGrad.addColorStop(0, 'rgba(226, 236, 245, 0)');
+      mistGrad.addColorStop(0.45, `rgba(232, 240, 248, ${(0.42 + eased * 0.32).toFixed(2)})`);
+      mistGrad.addColorStop(1, 'rgba(226, 236, 245, 0.08)');
+      ctx.fillStyle = mistGrad;
+      ctx.fillRect(0, 74, w, 78);
+
+      // Near dark ridge silhouette
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(0, 142);
+      ctx.quadraticCurveTo(90, 104, 168, 134);
+      ctx.quadraticCurveTo(246, 152, w, 118);
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fill();
+
+      // Drifting cloud shadow silhouettes across landscape
+      for (let i = 0; i < 4; i++) {
+        const cx = ((i * 96 + phase * (w + 110) + mistOffset) % (w + 110)) - 55;
+        const cy = 62 + (i % 2) * 44;
+        const cGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 44);
+        cGrad.addColorStop(0, 'rgba(15, 23, 42, 0.36)');
+        cGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        ctx.fillStyle = cGrad;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, 48, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText('Dawn Valley Mist & Cloud Shadows', 14, 24);
       break;
     }
   }

@@ -1,4 +1,4 @@
-import type { MapStyleId, SolarPhase, SolarState } from '../types/timeline';
+import type { MapStyleId, SeasonId, SolarPhase, SolarState } from '../types/timeline';
 import { clamp } from './geo';
 
 const DEG2RAD = Math.PI / 180;
@@ -358,17 +358,63 @@ const SOLAR_STOPS: PaletteStop[] = [
 
 /**
  * Engine-level map style entitlement resolver:
- * Satellite Hybrid and Dynamic Solar Day/Night automatically fall back to static
- * Day (`DAYLIGHT`) when `isPro === false`.
+ * Satellite Hybrid, Dynamic Solar Day/Night, Clay Maquette, and LiDAR Scan
+ * automatically fall back to static Day (`DAYLIGHT`) when `isPro === false`.
  */
 export function resolveEffectiveMapStyle(
   mapStyle: MapStyleId,
   isPro: boolean
 ): MapStyleId {
-  if (!isPro && (mapStyle === 'SATELLITE' || mapStyle === 'DYNAMIC')) {
+  if (
+    !isPro &&
+    (mapStyle === 'SATELLITE' ||
+      mapStyle === 'DYNAMIC' ||
+      mapStyle === 'clay' ||
+      mapStyle === 'lidar')
+  ) {
     return 'DAYLIGHT';
   }
   return mapStyle;
+}
+
+/**
+ * Computes volumetric valley mist intensity (0..1) for Dawn/Sunrise (-2°..10°)
+ * and Autumn mornings so soft translucent mist settles in river valleys and low
+ * basins while ridges and tall building tops remain crisp above the fog.
+ */
+export function computeValleyMistFactor(
+  solar: SolarState,
+  season: SeasonId,
+  mistEnabled: boolean,
+  mistIntensityPct: number
+): number {
+  if (!mistEnabled || mistIntensityPct <= 0) return 0;
+  const userScale = clamp(mistIntensityPct / 100, 0, 1);
+  const elev = solar.elevationDeg;
+  const isMorning = solar.azimuthDeg < 180;
+
+  // Dawn/Sunrise mist window (-2°..10°), peaking right around sunrise (~2.5°)
+  let dawnMist = 0;
+  if (elev >= -2 && elev <= 10) {
+    const center = 2.5;
+    const dist = Math.abs(elev - center);
+    const span = elev < center ? 4.5 : 7.5;
+    dawnMist = clamp(1 - dist / span, 0, 1);
+    if (!isMorning) {
+      // Gentle evening valley haze is subtle compared to morning dawn mist
+      dawnMist *= 0.35;
+    }
+  }
+
+  // Autumn morning basin mist lingers into late morning (-2°..18°)
+  let autumnMorningMist = 0;
+  if (season === 'autumn' && isMorning && elev >= -3 && elev <= 18) {
+    const t = clamp(1 - Math.abs(elev - 6) / 12, 0, 1);
+    autumnMorningMist = t * 0.85;
+  }
+
+  const combined = clamp(Math.max(dawnMist, autumnMorningMist), 0, 1);
+  return Number((combined * userScale).toFixed(3));
 }
 
 /**

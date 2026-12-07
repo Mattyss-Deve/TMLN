@@ -30,8 +30,8 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v2.3.0 and defaults smartPacing to true', () => {
-    expect(APP_VERSION).toBe('v2.3.0');
+  it('exports semantic APP_VERSION matching v2.4.0 and defaults smartPacing to true', () => {
+    expect(APP_VERSION).toBe('v2.4.0');
     expect(DEFAULT_SETTINGS.smartPacing).toBe(true);
   });
 
