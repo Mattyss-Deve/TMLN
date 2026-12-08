@@ -39,7 +39,7 @@ import type {
 import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
 import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
-import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
+import { clamp, computeBearing, haversineMeters, MODE_COLORS } from '../utils/geo';
 import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
 import { buildCometGradientExpression } from '../utils/lineGradient';
 import {
@@ -59,6 +59,7 @@ import {
   type SolarAtmosphere,
 } from '../utils/solar';
 import {
+  extractLiveStyleTileTemplates,
   PRECACHE_TIMEOUT_MS,
   precacheCorridorTiles,
 } from '../utils/tileCache';
@@ -120,9 +121,9 @@ const EMPTY_FC: GeoJSON.FeatureCollection = {
 };
 
 const STAGING_TIMEOUT_MS = 1500;
-const CORRIDOR_PREWARM_CAP_MS = 2000;
-const CORRIDOR_PREWARM_ZOOM = 14.5;
-const CORRIDOR_PREWARM_CHECKPOINTS = 6;
+const CORRIDOR_PREWARM_CAP_MS = 2100;
+const CORRIDOR_PREWARM_ZOOM = 13.8;
+const CORRIDOR_PREWARM_CHECKPOINTS = 8;
 const ROUTE_GRADIENT_MIN_DELTA = 0.0008;
 
 function build3DBuildingOpacityRamp(
@@ -132,9 +133,9 @@ function build3DBuildingOpacityRamp(
     'interpolate',
     ['linear'],
     ['zoom'],
-    12.0,
+    12.2,
     0,
-    12.8,
+    13.0,
     Number(clamp(peakOpacity, 0, 1).toFixed(3)),
   ] as maplibregl.ExpressionSpecification;
 }
@@ -222,21 +223,22 @@ function syncFlightArcLayer(
 const SPECIAL_3D_SCENERY_IDS = new Set([
   'chronomap-3d-parks',
   'chronomap-3d-foliage',
+  'chronomap-3d-snow-roofs',
   'chronomap-3d-seasonal-props',
 ]);
 
 /**
  * Toggles visibility on EVERY 3D fill-extrusion, seasonal decoration, & scenery
  * layer AND every 2D Swiss cartographic layer in the current map style.
- * Consolidates all full-city 3D buildings onto the single `chronomap-3d-buildings`
- * GPU draw pass (hiding any duplicate basemap `building-3d` extrusion layers).
+ * Consolidates all full-city 3D buildings onto `chronomap-3d-buildings` + optional
+ * winter-only `chronomap-3d-snow-roofs` (zero secondary building line outlines).
  */
 function applySceneryAndBuildingVisibility(
   map: maplibregl.Map,
   enable3D: boolean,
   graphics: GraphicsSettings,
   seasonalDecorations = true,
-  _activeSeason: SeasonId = 'summer',
+  activeSeason: SeasonId = 'summer',
   mapStyle: MapStyleId = 'DARK'
 ): void {
   const layers = map.getStyle()?.layers;
@@ -262,14 +264,14 @@ function applySceneryAndBuildingVisibility(
       setVis(id, isLidar);
     } else if (id === 'chronomap-3d-building-shadows') {
       setVis(id, enable3D && (graphics.buildingShadows || isClay));
+    } else if (id === 'chronomap-3d-snow-roofs') {
+      setVis(id, enable3D && showSeasonal && activeSeason === 'winter');
     } else if (
       id === 'chronomap-3d-foliage' ||
       id === 'chronomap-3d-parks' ||
       id === 'chronomap-3d-seasonal-props'
     ) {
       setVis(id, enable3D && graphics.scenery3D && showSeasonal);
-    } else if (id === 'chronomap-3d-roof-rim') {
-      setVis(id, enable3D && (graphics.scenery3D || isLidar || isClay));
     } else if (id === 'chronomap-2d-building-shadows') {
       setVis(id, !enable3D && graphics.cartographic2D && (graphics.buildingShadows || isClay));
     } else if (
@@ -365,14 +367,6 @@ function applyArchitecturalStyleTransform(
           build3DBuildingOpacityRamp(isClay ? 0.96 : 0.72)
         );
         map.setPaintProperty(id, 'fill-extrusion-vertical-gradient', true);
-      } else if (id === 'chronomap-3d-roof-rim') {
-        map.setPaintProperty(id, 'line-color', isClay ? '#D6CEC0' : '#22D3EE');
-        map.setPaintProperty(id, 'line-width', isClay ? 1.15 : 1.5);
-        map.setPaintProperty(
-          id,
-          'line-opacity',
-          build3DBuildingOpacityRamp(isClay ? 0.68 : 0.92)
-        );
       } else if (id === 'chronomap-2d-building-outlines') {
         map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#22D3EE');
         map.setPaintProperty(id, 'line-width', isClay ? 0.85 : 1.2);
@@ -584,7 +578,17 @@ function applySeasonalMapGrading(
     }
   }
 
-  // Satellite keeps clean photorealistic imagery with subtle 3D foliage accents only
+  // Winter 3D Snow-Capped Roofs subtle tinting (crisp #F1F5F9 by day, moonlit frost at night)
+  if (map.getLayer('chronomap-3d-snow-roofs') && season === 'winter') {
+    const snowColor = blendHexColor('#F1F5F9', '#cbd5e1', darkness * 0.55);
+    try {
+      map.setPaintProperty('chronomap-3d-snow-roofs', 'fill-extrusion-color', snowColor);
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  // Satellite keeps clean photorealistic imagery with subtle 3D foliage/snow accents only
   if (isSat) return;
 
   // 2. Single-Pass Seasonal Ground Veil, Water & Building Wall/Roof Grading
@@ -955,26 +959,7 @@ function applyDynamicCityLighting(
     }
   }
 
-  // 6. Rooftop Rim-Lights & 2D Architectural Footprints solar grading
-  if (map.getLayer('chronomap-3d-roof-rim')) {
-    const rimColor =
-      atmo.darkness > 0.65
-        ? '#38bdf8'
-        : atmo.darkness > 0.22
-          ? '#fbbf24'
-          : '#f8fafc';
-    const rimOpacity = atmo.darkness > 0.65 ? 0.44 : atmo.darkness > 0.22 ? 0.5 : 0.28;
-    try {
-      map.setPaintProperty('chronomap-3d-roof-rim', 'line-color', rimColor);
-      map.setPaintProperty(
-        'chronomap-3d-roof-rim',
-        'line-opacity',
-        build3DBuildingOpacityRamp(rimOpacity)
-      );
-    } catch {
-      // Ignore transient style errors
-    }
-  }
+  // 6. 2D Architectural Footprints solar grading
   if (map.getLayer('chronomap-2d-building-footprints')) {
     try {
       map.setPaintProperty(
@@ -1372,9 +1357,10 @@ export function MapCanvas({
   onSelectPhotoStackRef.current = onSelectPhotoStack;
   const springCamRef = useRef(createSpringCameraState());
   const stabilizedTargetRef = useRef<StabilizedCameraTarget>({
-    zoom: 15.3,
-    pitch: 55,
+    zoom: 15.2,
+    pitch: 54,
     band: 'STREET_CRUISE',
+    smoothedGroundSpeedMps: 0,
   });
   // Pre-allocated mutable forward-look padding object (zero per-frame allocations at 120Hz)
   const forwardPaddingRef = useRef<{
@@ -1544,7 +1530,8 @@ export function MapCanvas({
 
       const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
       const isClayRibbon = effectiveStyle === 'clay';
-      const metaKey = `${frame.tripId}:${effectiveStyle}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}`;
+      const isPlayingNow = frame.isPlaying;
+      const metaKey = `${frame.tripId}:${effectiveStyle}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}:${isPlayingNow ? 'p' : 's'}`;
       const metaChanged = metaKey !== lastTrailMetaRef.current;
       if (
         !force &&
@@ -1625,6 +1612,13 @@ export function MapCanvas({
         }
 
         if (map.getLayer('chronomap-route-core')) {
+          const upcomingColor = isClayRibbon
+            ? isPlayingNow
+              ? 'rgba(28, 25, 23, 0.06)'
+              : 'rgba(28, 25, 23, 0.16)'
+            : isPlayingNow
+              ? 'rgba(255, 255, 255, 0.04)'
+              : 'rgba(255, 255, 255, 0.12)';
           map.setPaintProperty(
             'chronomap-route-core',
             'line-gradient',
@@ -1634,9 +1628,7 @@ export function MapCanvas({
               colorStops,
               layer: 'mid',
               themeColor,
-              upcomingColor: isClayRibbon
-                ? 'rgba(28, 25, 23, 0.22)'
-                : 'rgba(255, 255, 255, 0.14)',
+              upcomingColor,
             }) as maplibregl.ExpressionSpecification
           );
           if (needsScalarPaint) {
@@ -1646,6 +1638,15 @@ export function MapCanvas({
               curSettings.routeWidth * (isClayRibbon ? 1.28 : 1.15)
             );
           }
+        }
+
+        // Keep static ghost preview ultra-subtle during playback (0.04) vs paused (0.12)
+        if ((force || metaChanged) && map.getLayer('ghost-route-line')) {
+          map.setPaintProperty(
+            'ghost-route-line',
+            'line-opacity',
+            isPlayingNow ? 0.04 : 0.12
+          );
         }
       } catch {
         // Ignore transient style-not-ready errors during style transitions
@@ -2066,6 +2067,7 @@ export function MapCanvas({
             enable3D: curSettings.enable3D,
             isDrone,
             speedPreset: frame.speedPreset,
+            effectiveMultiplier: frame.effectiveMultiplier,
             activeSegmentKind: frame.activeSegment?.kind ?? null,
             activeSegmentDistanceM: frame.activeSegment?.distanceM ?? 0,
             flightContext,
@@ -2231,7 +2233,6 @@ export function MapCanvas({
         effectiveStyle === 'DAYLIGHT' ||
         effectiveStyle === 'DYNAMIC' ||
         effectiveStyle === 'clay';
-      const isDarkMap = effectiveStyle === 'DARK' || isLidarMap;
       const isSatMap = effectiveStyle === 'SATELLITE';
 
       // 1a-0. LiDAR Scan Crisp Cyan Street Centerlines (visible exclusively in `'lidar'` mode)
@@ -2524,14 +2525,15 @@ export function MapCanvas({
         });
       }
 
-      // 1d. 3D Building Ground-Contact AO Shadows + Single-Pass Architectural 3D Extrusions
+      // 1d. 3D Building Ground-Contact AO Shadows + Single-Pass 3D Buildings + Winter Snow Roofs
+      // (No secondary `line` outline layer on `building` source — halves MapLibre worker CPU cost)
       if (!map.getLayer('chronomap-3d-building-shadows')) {
         map.addLayer({
           id: 'chronomap-3d-building-shadows',
           type: 'fill',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.0,
+          minzoom: 12.2,
           layout: {
             visibility:
               effectiveEnable3D && (gfx.buildingShadows || effectiveStyle === 'clay')
@@ -2572,7 +2574,7 @@ export function MapCanvas({
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.0,
+          minzoom: 12.2,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
           },
@@ -2583,18 +2585,18 @@ export function MapCanvas({
               'interpolate',
               ['linear'],
               ['zoom'],
-              12.0,
+              12.2,
               0,
-              12.8,
+              13.0,
               ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
             ],
             'fill-extrusion-base': [
               'interpolate',
               ['linear'],
               ['zoom'],
-              12.0,
+              12.2,
               0,
-              12.8,
+              13.0,
               ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
             ],
             'fill-extrusion-opacity': build3DBuildingOpacityRamp(buildingPeakOpacity),
@@ -2602,42 +2604,44 @@ export function MapCanvas({
         });
       }
 
-      // 1e. 3D Rooftop Rim-Light Outlines (offset toward roof contour; smooth ramp 12.0–12.8)
-      if (!map.getLayer('chronomap-3d-roof-rim')) {
+      // 1e. Winter-Only 3D Snow-Capped Roofs (minzoom 13.2, single clean pass)
+      if (!map.getLayer('chronomap-3d-snow-roofs')) {
         map.addLayer({
-          id: 'chronomap-3d-roof-rim',
-          type: 'line',
+          id: 'chronomap-3d-snow-roofs',
+          type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.0,
+          minzoom: 13.2,
           layout: {
             visibility:
               effectiveEnable3D &&
-              (gfx.scenery3D || isLidarMap || effectiveStyle === 'clay')
+              effectiveSeasonalDecorations &&
+              initialSeasonState.season === 'winter'
                 ? 'visible'
                 : 'none',
           },
           paint: {
-            'line-color': isLidarMap
-              ? '#22D3EE'
-              : effectiveStyle === 'clay'
-                ? '#D6CEC0'
-                : isDarkMap
-                  ? '#38bdf8'
-                  : isLightMap
-                    ? '#f8fafc'
-                    : '#94a3b8',
-            'line-width': isLidarMap ? 1.5 : effectiveStyle === 'clay' ? 1.15 : 0.95,
-            'line-opacity': build3DBuildingOpacityRamp(
-              isLidarMap
-                ? 0.92
-                : effectiveStyle === 'clay'
-                  ? 0.68
-                  : isDarkMap
-                    ? 0.36
-                    : 0.28
-            ),
-            'line-translate': [0, -4],
+            'fill-extrusion-color': '#F1F5F9',
+            'fill-extrusion-base': [
+              'coalesce',
+              ['get', 'render_height'],
+              ['get', 'height'],
+              12,
+            ],
+            'fill-extrusion-height': [
+              '+',
+              ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
+              0.65,
+            ],
+            'fill-extrusion-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              13.2,
+              0,
+              14.0,
+              isSatMap ? 0.74 : 0.94,
+            ],
           },
         });
       }
@@ -2722,7 +2726,7 @@ export function MapCanvas({
           paint: {
             'line-color': curSettings.mapStyle === 'DAYLIGHT' ? '#475569' : '#94a3b8',
             'line-width': Math.max(2, curSettings.routeWidth * 0.75),
-            'line-opacity': curSettings.mapStyle === 'SATELLITE' ? 0.38 : 0.25,
+            'line-opacity': snap?.isPlaying ? 0.04 : 0.12,
           },
         });
       }
@@ -2782,7 +2786,9 @@ export function MapCanvas({
               colorStops: initialStops,
               layer: 'mid',
               themeColor: initialThemeColor,
-              upcomingColor: 'rgba(255, 255, 255, 0.14)',
+              upcomingColor: snap?.isPlaying
+                ? 'rgba(255, 255, 255, 0.04)'
+                : 'rgba(255, 255, 255, 0.12)',
             }) as maplibregl.ExpressionSpecification,
             'line-width': curSettings.routeWidth * 1.15,
             'line-opacity': 0.96,
@@ -2888,6 +2894,8 @@ export function MapCanvas({
         const nowPerf = performance.now();
         cam.initialized = false;
         cam.bandLockedUntilMs = 0;
+        cam.smoothedGroundSpeedMps = 0;
+        cam.lastSpeedSampleMs = 0;
         const stabilized = resolveStabilizedCameraTargetsInPlace(
           cam,
           {
@@ -2896,6 +2904,7 @@ export function MapCanvas({
             enable3D: settingsRef.current.enable3D,
             isDrone,
             speedPreset: snap.speedPreset,
+            effectiveMultiplier: snap.effectiveMultiplier,
             activeSegmentKind: snap.activeSegment?.kind ?? null,
             activeSegmentDistanceM: snap.activeSegment?.distanceM ?? 0,
           },
@@ -2977,6 +2986,7 @@ export function MapCanvas({
       const restoreGhostRoutePaint = () => {
         const cur = settingsRef.current;
         if (!map.getLayer('ghost-route-line')) return;
+        const isCurrentlyPlaying = controller.getSnapshot()?.isPlaying ?? false;
         try {
           map.setPaintProperty(
             'ghost-route-line',
@@ -2991,7 +3001,7 @@ export function MapCanvas({
           map.setPaintProperty(
             'ghost-route-line',
             'line-opacity',
-            cur.mapStyle === 'SATELLITE' ? 0.38 : 0.25
+            isCurrentlyPlaying ? 0.04 : 0.12
           );
         } catch {
           // Ignore if style swapped mid-pulse
@@ -3050,7 +3060,9 @@ export function MapCanvas({
             label: 'Caching corridor map tiles...',
           });
 
-          // Stage 2a: 8-Worker CacheStorage Corridor Tile Pre-Loader (z14 + z12, 1-tile halo, 3.0s cap)
+          // Stage 2a: 10-Worker 3-Tier Pyramid CacheStorage Pre-Loader
+          // (z11 + z13 full day bbox + 2-tile margin, then z14 250m-densified corridor + 2-tile halo)
+          const liveTemplates = extractLiveStyleTileTemplates(map);
           await precacheCorridorTiles(
             targetTrip.waypoints,
             settingsRef.current.mapStyle,
@@ -3067,9 +3079,11 @@ export function MapCanvas({
               });
             },
             {
+              bounds: targetTrip.bounds,
               styleSources: map.getStyle()?.sources as
                 | Record<string, unknown>
                 | undefined,
+              liveTemplates,
               timeoutMs: PRECACHE_TIMEOUT_MS,
               signal: stagingAbortCtrl.signal,
             }
@@ -3077,10 +3091,11 @@ export function MapCanvas({
 
           if (cancelled || seq !== stagingSeqRef.current) return;
 
-          // Stage 2b: Instant z14.5 GPU Buffer Pre-Warm (served < 2ms from CacheStorage)
+          // Stage 2b: Worker Geometry Pre-Warming Pass (z13.8 aligned to segment bearing)
+          // Decodes & triangulates 3D building vertex buffers into GPU memory before playback
           const prewarmStartMs = performance.now();
           const prewarmDeadlineMs = prewarmStartMs + CORRIDOR_PREWARM_CAP_MS;
-          const checkpoints: [number, number][] = [];
+          const checkpoints: Array<{ center: [number, number]; bearing: number }> = [];
           const wps = targetTrip.waypoints;
           const cpCount = CORRIDOR_PREWARM_CHECKPOINTS;
           if (wps.length >= 2) {
@@ -3089,17 +3104,40 @@ export function MapCanvas({
                 wps.length - 1,
                 Math.round((k / (cpCount - 1)) * (wps.length - 1))
               );
-              checkpoints.push([wps[wIdx].lng, wps[wIdx].lat]);
+              const nextIdx = Math.min(wps.length - 1, wIdx + 1);
+              const prevIdx = Math.max(0, wIdx - 1);
+              const segBearing =
+                nextIdx !== wIdx
+                  ? computeBearing(
+                      wps[wIdx].lat,
+                      wps[wIdx].lng,
+                      wps[nextIdx].lat,
+                      wps[nextIdx].lng
+                    )
+                  : computeBearing(
+                      wps[prevIdx].lat,
+                      wps[prevIdx].lng,
+                      wps[wIdx].lat,
+                      wps[wIdx].lng
+                    );
+              checkpoints.push({
+                center: [wps[wIdx].lng, wps[wIdx].lat],
+                bearing: Number.isFinite(segBearing) ? segBearing : 0,
+              });
             }
           } else {
             const [[west, south], [east, north]] = targetTrip.bounds;
+            const diagBearing = computeBearing(south, west, north, east);
             for (let k = 0; k < cpCount; k++) {
               const t = k / (cpCount - 1);
-              checkpoints.push([west + (east - west) * t, south + (north - south) * t]);
+              checkpoints.push({
+                center: [west + (east - west) * t, south + (north - south) * t],
+                bearing: Number.isFinite(diagBearing) ? diagBearing : 0,
+              });
             }
           }
 
-          const prewarmPitch = settingsRef.current.enable3D ? 48 : 0;
+          const prewarmPitch = settingsRef.current.enable3D ? 46 : 0;
           for (let c = 0; c < checkpoints.length; c++) {
             if (cancelled || seq !== stagingSeqRef.current) return;
             const remainingMs = prewarmDeadlineMs - performance.now();
@@ -3109,18 +3147,18 @@ export function MapCanvas({
             onStagingChangeRef.current?.({
               active: true,
               percent: pct,
-              label: `Pinning 3D skyline (${c + 1}/${checkpoints.length})...`,
+              label: `Pre-warming 3D geometry (${c + 1}/${checkpoints.length})...`,
             });
 
             map.jumpTo({
-              center: checkpoints[c],
+              center: checkpoints[c].center,
               zoom: CORRIDOR_PREWARM_ZOOM,
               pitch: prewarmPitch,
-              bearing: 0,
+              bearing: checkpoints[c].bearing,
             });
 
             const perCheckpointBudget = Math.min(
-              320,
+              260,
               Math.max(40, Math.floor(remainingMs / (checkpoints.length - c)))
             );
             await waitForMapEventOrTimeout(map, 'idle', perCheckpointBudget);
@@ -3189,6 +3227,8 @@ export function MapCanvas({
                 cam.initialized = false;
                 cam.altitudeBand = 'STREET_CRUISE';
                 cam.bandLockedUntilMs = 0;
+                cam.smoothedGroundSpeedMps = 0;
+                cam.lastSpeedSampleMs = 0;
                 const stabilized = resolveStabilizedCameraTargetsInPlace(
                   cam,
                   {
@@ -3197,6 +3237,7 @@ export function MapCanvas({
                     enable3D: curSettings.enable3D,
                     isDrone,
                     speedPreset: snap.speedPreset,
+                    effectiveMultiplier: snap.effectiveMultiplier,
                     activeSegmentKind: snap.activeSegment?.kind ?? null,
                     activeSegmentDistanceM: snap.activeSegment?.distanceM ?? 0,
                   },
@@ -3253,10 +3294,10 @@ export function MapCanvas({
                   easing: (t) => 1 - Math.pow(1 - t, 3),
                 });
 
-                // Pulse ghost route ahead brightly during the 1.1s intro glide
+                // Subtle pulse on ghost route ahead during the 1.1s intro glide
                 const pulseStartMs = performance.now();
                 const baseWidth = Math.max(2, curSettings.routeWidth * 0.75);
-                const baseOpacity = curSettings.mapStyle === 'SATELLITE' ? 0.38 : 0.25;
+                const baseOpacity = 0.08;
                 if (map.getLayer('ghost-route-line')) {
                   try {
                     map.setPaintProperty('ghost-route-line', 'line-color', accentColor);
@@ -3350,8 +3391,8 @@ export function MapCanvas({
         settingsRef.current.graphics.pixelRatioCap
       ),
       cancelPendingTileRequestsWhileZooming: false,
-      maxTileCacheSize: 1500,
-      maxTileCacheZoomLevels: 12,
+      maxTileCacheSize: 2500,
+      maxTileCacheZoomLevels: 14,
       preserveDrawingBuffer: true,
       attributionControl: false,
     } as maplibregl.MapOptions);

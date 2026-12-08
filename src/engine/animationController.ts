@@ -26,6 +26,34 @@ import {
   detectFlightArcs,
   FLIGHT_LEAP_THRESHOLD_M,
 } from './flightArcLayer';
+export {
+  CAMERA_BAND_HOLD_MS,
+  CAMERA_PITCH_SMOOTH_TIME_SEC,
+  CAMERA_ZOOM_SMOOTH_TIME_SEC,
+  FAST_TRANSIT_THRESHOLD_MPS,
+  GROUND_SPEED_LPF_TAU_SEC,
+  REGIONAL_SPRINT_THRESHOLD_MPS,
+  resolveStabilizedCameraTargets,
+  resolveStabilizedCameraTargetsInPlace,
+  type CameraAltitudeBand,
+  type StabilizedCameraParams,
+  type StabilizedCameraTarget,
+} from './springCamera';
+
+/**
+ * Computes effective screen-space ground traversal speed in meters/second
+ * (`instantSpeedMps * effectiveTimeMultiplier`) for the camera zoom governor.
+ */
+export function computeEffectiveGroundSpeedMps(
+  speedKmh: number,
+  effectiveMultiplier: number,
+  mode: TransportMode
+): number {
+  if (mode === 'STILL') return 0;
+  const safeKmh = Math.max(0, Number.isFinite(speedKmh) ? speedKmh : 0);
+  const safeMult = Math.max(1, Number.isFinite(effectiveMultiplier) ? effectiveMultiplier : 1);
+  return (safeKmh / 3.6) * safeMult;
+}
 
 export const SPEED_PRESETS: SpeedPreset[] = [
   { kind: 'MULTIPLIER', multiplier: 1, label: '1x' },

@@ -1,13 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   computeCorridorTileCoords,
+  computePyramidCorridorTiles,
   createCachedFetch,
+  densifyRouteCoords,
+  extractLiveStyleTileTemplates,
   formatTileUrl,
   isCacheableTileUrl,
   lngLatToTile,
+  PRECACHE_CONCURRENCY,
+  PRECACHE_TIMEOUT_MS,
   precacheCorridorTiles,
   TILE_CACHE_NAME,
 } from '../tileCache';
+import { haversineMeters } from '../geo';
 
 function createMockCacheStorage() {
   const store = new Map<string, Response>();
@@ -107,7 +113,56 @@ describe('CacheStorage Tile Interceptor & 8-Worker Corridor Pre-Downloader (v2.6
     expect(baseFetch).toHaveBeenCalledTimes(2);
   });
 
-  it('precacheCorridorTiles downloads missing corridor tiles concurrently and skips already-cached tiles on replay', async () => {
+  it('densifies 10km straight transit legs to <= 250m spacing and builds 3-tier pyramid (z11/z13 bbox+2, z14 corridor+2)', () => {
+    // ~9.8 km straight segment across Prague -> Brandýs direction
+    const longLeg = [
+      { lat: 50.0875, lng: 14.4213 },
+      { lat: 50.155, lng: 14.51 },
+    ];
+    const dense = densifyRouteCoords(longLeg, 250);
+    expect(dense.length).toBeGreaterThanOrEqual(35);
+    for (let i = 1; i < dense.length; i++) {
+      const gap = haversineMeters(
+        dense[i - 1].lat,
+        dense[i - 1].lng,
+        dense[i].lat,
+        dense[i].lng
+      );
+      expect(gap).toBeLessThanOrEqual(255);
+    }
+
+    const pyramid = computePyramidCorridorTiles(longLeg);
+    const z11 = pyramid.tier1.filter((t) => t.z === 11);
+    const z13 = pyramid.tier1.filter((t) => t.z === 13);
+    const z14 = pyramid.tier2.filter((t) => t.z === 14);
+    expect(z11.length).toBeGreaterThanOrEqual(25); // 2-tile margin => at least 5x5
+    expect(z13.length).toBeGreaterThanOrEqual(25);
+    expect(z14.length).toBeGreaterThanOrEqual(30);
+    expect(PRECACHE_CONCURRENCY).toBe(10);
+    expect(PRECACHE_TIMEOUT_MS).toBe(3500);
+
+    // Live style source template extraction picks up dynamic OpenFreeMap versioned Planet URLs
+    const mockMap = {
+      getStyle: () => ({
+        sources: {
+          'openfreemap-3d': { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
+        },
+      }),
+      getSource: (id: string) =>
+        id === 'openfreemap-3d'
+          ? {
+              tiles: [
+                'https://tiles.openfreemap.org/planet/20260101_001001_pt/{z}/{x}/{y}.pbf',
+              ],
+            }
+          : undefined,
+    };
+    expect(extractLiveStyleTileTemplates(mockMap)).toEqual([
+      'https://tiles.openfreemap.org/planet/20260101_001001_pt/{z}/{x}/{y}.pbf',
+    ]);
+  });
+
+  it('precacheCorridorTiles downloads Tier 1 (z11/z13) + Tier 2 (z14) across 10 workers and skips cached tiles on replay', async () => {
     const { storage } = createMockCacheStorage();
     const baseFetch = vi.fn(async () => new Response('pbf', { status: 200 }));
     const styleSources = {
@@ -125,10 +180,11 @@ describe('CacheStorage Tile Interceptor & 8-Worker Corridor Pre-Downloader (v2.6
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      concurrency: 8,
-      timeoutMs: 3000,
+      concurrency: 10,
+      timeoutMs: 3500,
     });
-    expect(firstRun.total).toBeGreaterThanOrEqual(18);
+    expect(firstRun.tier1Total).toBeGreaterThanOrEqual(50);
+    expect(firstRun.tier2Total).toBeGreaterThanOrEqual(25);
     expect(firstRun.downloaded).toBe(firstRun.total);
     expect(firstRun.cachedHits).toBe(0);
     expect(firstRun.percent).toBe(100);
@@ -139,8 +195,8 @@ describe('CacheStorage Tile Interceptor & 8-Worker Corridor Pre-Downloader (v2.6
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      concurrency: 8,
-      timeoutMs: 3000,
+      concurrency: 10,
+      timeoutMs: 3500,
     });
     expect(secondRun.cachedHits).toBe(secondRun.total);
     expect(secondRun.downloaded).toBe(0);

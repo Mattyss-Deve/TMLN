@@ -45,13 +45,15 @@ function RollingText({
   className?: string;
 }) {
   return (
-    <span className={`inline-flex items-baseline tabular-nums ${className}`}>
+    <span
+      className={`inline-flex items-baseline tabular-nums whitespace-nowrap shrink-0 ${className}`}
+    >
       {Array.from(value).map((ch, idx) => {
         const isDigit = ch >= '0' && ch <= '9';
         return (
           <span
             key={isDigit ? `${idx}-${ch}` : `${idx}-sep`}
-            className={isDigit ? 'digit-roll' : 'inline-block'}
+            className={isDigit ? 'digit-roll shrink-0' : 'inline-block shrink-0'}
           >
             {ch === ' ' ? '\u00A0' : ch}
           </span>
@@ -82,7 +84,7 @@ function SolarHorizonArc({ solar }: { solar: SolarState }) {
 
   return (
     <div
-      className="inline-flex items-center gap-1.5 shrink-0"
+      className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
       title={`${solar.phase} · ${solar.isNight ? 'Night' : 'Day'} ${Math.round(
         progress * 100
       )}% · Elevation ${solar.elevationDeg.toFixed(1)}°`}
@@ -178,49 +180,51 @@ export function TelemetryHUD({
   return (
     <div className="flex flex-col items-end gap-1.5 pointer-events-none select-none max-w-full">
       {/* Dissolved-Glass Telemetry Instrument Strip with Rolling Tabular Digits */}
-      <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 sm:px-3 py-1.5 flex items-center gap-2 sm:gap-2.5">
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div className="pointer-events-auto instrument-surface rounded-xl px-2.5 sm:px-3 py-1.5 flex flex-nowrap items-center gap-2 sm:gap-2.5 whitespace-nowrap">
+        <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0">
           {solar && <SolarHorizonArc solar={solar} />}
           {seasonState && <SeasonBadge season={seasonState.season} compact />}
           <RollingText
             value={formatClock(frame.currentTimeMs)}
-            className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight"
+            className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight whitespace-nowrap shrink-0"
           />
         </div>
 
         <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-        <div className="flex items-baseline gap-1 shrink-0">
+        <div className="flex flex-nowrap items-baseline gap-1 whitespace-nowrap shrink-0">
           <RollingText
             value={formatSpeed(frame.speedKmh, units)}
-            className="text-xs sm:text-sm font-mono font-semibold text-slate-100"
+            className="text-xs sm:text-sm font-mono font-semibold text-slate-100 whitespace-nowrap shrink-0"
           />
-          <span className="text-[10px] text-slate-400">
+          <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
             {getSpeedUnitLabel(units)}
           </span>
         </div>
 
         <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
 
-        <div className="hidden xs:flex sm:flex items-baseline shrink-0">
+        <div className="hidden xs:flex sm:flex flex-nowrap items-baseline whitespace-nowrap shrink-0">
           <RollingText
             value={formatDistance(frame.cumulativeDistanceM, units)}
-            className="text-xs sm:text-sm font-mono font-medium text-slate-200"
+            className="text-xs sm:text-sm font-mono font-medium text-slate-200 whitespace-nowrap shrink-0"
           />
         </div>
 
         <div className="hidden xs:block sm:block w-px h-3.5 bg-white/[0.08] shrink-0" />
 
         <div
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium shrink-0"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0"
           style={{
             color: modeColor,
             borderColor: `${modeColor}38`,
             backgroundColor: `${modeColor}14`,
           }}
         >
-          <ModeIcon mode={frame.mode} className="w-3 h-3" />
-          <span className="hidden sm:inline">{MODE_LABELS[frame.mode]}</span>
+          <ModeIcon mode={frame.mode} className="w-3 h-3 shrink-0" />
+          <span className="hidden sm:inline whitespace-nowrap">
+            {MODE_LABELS[frame.mode]}
+          </span>
         </div>
       </div>
 

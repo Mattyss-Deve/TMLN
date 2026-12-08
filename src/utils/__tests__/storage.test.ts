@@ -30,8 +30,8 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v2.6.0 with fast defaults (smartPacing ON, cockpitHud OFF, Low/Med mist OFF)', () => {
-    expect(APP_VERSION).toBe('v2.6.0');
+  it('exports semantic APP_VERSION matching v2.7.0 with fast defaults (smartPacing ON, cockpitHud OFF, Low/Med mist OFF)', () => {
+    expect(APP_VERSION).toBe('v2.7.0');
     expect(DEFAULT_SETTINGS.smartPacing).toBe(true);
     expect(DEFAULT_GRAPHICS.cockpitHud).toBe(false);
     expect(GRAPHICS_PRESETS.LOW.values.cockpitHud).toBe(false);

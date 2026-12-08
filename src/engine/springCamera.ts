@@ -1,11 +1,18 @@
 import type { SpeedPreset, TransportMode } from '../types/timeline';
 import { clamp } from '../utils/geo';
 
-export type CameraAltitudeBand = 'STREET_CRUISE' | 'REGIONAL_OVERVIEW' | 'FLIGHT_ARC';
+export type CameraAltitudeBand =
+  | 'STREET_CRUISE'
+  | 'FAST_TRANSIT'
+  | 'REGIONAL_OVERVIEW'
+  | 'FLIGHT_ARC';
 
-export const CAMERA_BAND_HOLD_MS = 4000;
-export const CAMERA_ZOOM_SMOOTH_TIME_SEC = 2.2;
-export const CAMERA_PITCH_SMOOTH_TIME_SEC = 1.8;
+export const CAMERA_BAND_HOLD_MS = 3500;
+export const CAMERA_ZOOM_SMOOTH_TIME_SEC = 1.8;
+export const CAMERA_PITCH_SMOOTH_TIME_SEC = 1.6;
+export const GROUND_SPEED_LPF_TAU_SEC = 0.8;
+export const FAST_TRANSIT_THRESHOLD_MPS = 300;
+export const REGIONAL_SPRINT_THRESHOLD_MPS = 1200;
 export const INTERCITY_SEGMENT_DISTANCE_M = 12_000;
 
 export interface SpringScalarState {
@@ -24,6 +31,8 @@ export interface SpringCameraState {
   transitionUntilMs: number;
   altitudeBand: CameraAltitudeBand;
   bandLockedUntilMs: number;
+  smoothedGroundSpeedMps: number;
+  lastSpeedSampleMs: number;
 }
 
 export function createSpringCameraState(): SpringCameraState {
@@ -32,12 +41,14 @@ export function createSpringCameraState(): SpringCameraState {
     lng: { value: 0, velocity: 0 },
     lat: { value: 0, velocity: 0 },
     bearing: { value: 0, velocity: 0 },
-    zoom: { value: 15.3, velocity: 0 },
-    pitch: { value: 55, velocity: 0 },
+    zoom: { value: 15.2, velocity: 0 },
+    pitch: { value: 54, velocity: 0 },
     lastTimestampMs: 0,
     transitionUntilMs: 0,
     altitudeBand: 'STREET_CRUISE',
     bandLockedUntilMs: 0,
+    smoothedGroundSpeedMps: 0,
+    lastSpeedSampleMs: 0,
   };
 }
 
@@ -243,6 +254,7 @@ export interface StabilizedCameraParams {
   enable3D: boolean;
   isDrone: boolean;
   speedPreset: SpeedPreset;
+  effectiveMultiplier?: number;
   activeSegmentKind: 'ACTIVITY' | 'VISIT' | null;
   activeSegmentDistanceM: number;
   flightContext?: FlightCameraContext | null;
@@ -252,19 +264,19 @@ export interface StabilizedCameraTarget {
   zoom: number;
   pitch: number;
   band: CameraAltitudeBand;
+  smoothedGroundSpeedMps: number;
 }
 
 /**
- * Hysteresis-Stabilized Camera Altitude Solver (v2.5.0):
- * Decouples live playback zoom from momentary Smart-Pace turn/stop speed drops
- * so the camera NEVER yo-yos up and down on city blocks:
- * - Normal playback (`1x`, `10x`, `60x`, `Fit 15s/30s/60s`, `Smart Pace`):
- *   locks to steady Street-Level 3D Cruise (`15.3z` Chase / `15.5z` Drone, `55°` pitch).
- * - Regional Overview (`12.6z`, `40°` pitch): ONLY activates when raw playback
- *   speed is `300x` OR during a sustained intercity transit segment (`> 12 km`).
- * - Minimum 4-second band hold (`CAMERA_BAND_HOLD_MS = 4000`) prevents rapid
- *   flip-flopping; pair with `CAMERA_ZOOM_SMOOTH_TIME_SEC = 2.2` for silk glide.
- * - `FLIGHT_ARC` activates cleanly when airborne on a `FLYING` segment.
+ * Screen-Space Ground-Velocity Camera Governor (v2.7.0):
+ * Computes effective ground traversal speed (`instantSpeedMps * effectiveMultiplier`)
+ * smoothed through a `0.8s` exponential low-pass filter so brief turns don't trigger
+ * zoom bouncing, then selects one of 3 ground altitude bands with a `3.5s` minimum
+ * hold hysteresis (paired with `1.8s` smooth damping):
+ * - City / Scenic Pace (`< 300 m/s`): `zoom 15.2`, `pitch 54°`
+ * - Fast Transit Pace (`300–1,200 m/s`): `zoom 13.8`, `pitch 46°`
+ * - Intercity / Highway Sprint (`> 1,200 m/s` or raw `300x`): `zoom 12.6`, `pitch 40°`
+ * - `FLIGHT_ARC`: frames parabolic 3D flight arcs cleanly when airborne.
  */
 export function resolveStabilizedCameraTargetsInPlace(
   cam: SpringCameraState,
@@ -278,26 +290,58 @@ export function resolveStabilizedCameraTargetsInPlace(
     enable3D,
     isDrone,
     speedPreset,
+    effectiveMultiplier,
     activeSegmentKind,
     activeSegmentDistanceM,
     flightContext = null,
   } = params;
 
-  const isAirborne = Boolean(flightContext) || mode === 'FLYING' || speedKmh > 220;
+  const safeSpeedKmh = Math.max(0, Number.isFinite(speedKmh) ? speedKmh : 0);
+  const instantSpeedMps = mode === 'STILL' ? 0 : safeSpeedKmh / 3.6;
+  const mult = Math.max(
+    1,
+    Number.isFinite(effectiveMultiplier ?? NaN)
+      ? (effectiveMultiplier as number)
+      : speedPreset.kind === 'MULTIPLIER'
+        ? speedPreset.multiplier
+        : 1
+  );
+  const rawGroundSpeedMps = instantSpeedMps * mult;
+
+  // 0.8s exponential low-pass filter on effective ground traversal velocity
+  if (!cam.initialized || cam.lastSpeedSampleMs <= 0) {
+    cam.smoothedGroundSpeedMps = rawGroundSpeedMps;
+  } else {
+    const dtSec = clamp((nowMs - cam.lastSpeedSampleMs) / 1000, 0.004, 1.0);
+    const alpha = 1 - Math.exp(-dtSec / GROUND_SPEED_LPF_TAU_SEC);
+    cam.smoothedGroundSpeedMps += (rawGroundSpeedMps - cam.smoothedGroundSpeedMps) * alpha;
+  }
+  cam.lastSpeedSampleMs = nowMs;
+
+  const isAirborne = Boolean(flightContext) || mode === 'FLYING' || safeSpeedKmh > 220;
   const isRaw300x =
     speedPreset.kind === 'MULTIPLIER' && speedPreset.multiplier >= 300;
   const isLongIntercitySegment =
     activeSegmentKind === 'ACTIVITY' &&
     activeSegmentDistanceM > INTERCITY_SEGMENT_DISTANCE_M;
 
-  const desiredBand: CameraAltitudeBand = isAirborne
-    ? 'FLIGHT_ARC'
-    : isRaw300x || isLongIntercitySegment
-      ? 'REGIONAL_OVERVIEW'
-      : 'STREET_CRUISE';
+  let desiredBand: CameraAltitudeBand;
+  if (isAirborne) {
+    desiredBand = 'FLIGHT_ARC';
+  } else if (
+    cam.smoothedGroundSpeedMps > REGIONAL_SPRINT_THRESHOLD_MPS ||
+    isRaw300x ||
+    (isLongIntercitySegment && cam.smoothedGroundSpeedMps >= FAST_TRANSIT_THRESHOLD_MPS)
+  ) {
+    desiredBand = 'REGIONAL_OVERVIEW';
+  } else if (cam.smoothedGroundSpeedMps >= FAST_TRANSIT_THRESHOLD_MPS) {
+    desiredBand = 'FAST_TRANSIT';
+  } else {
+    desiredBand = 'STREET_CRUISE';
+  }
 
   if (desiredBand !== cam.altitudeBand) {
-    // Flight arc transitions immediately; ground cruise <-> regional obeys 4s minimum hold
+    // Flight arc transitions immediately; ground bands obey 3.5s minimum hold hysteresis
     const bypassHold =
       desiredBand === 'FLIGHT_ARC' ||
       cam.altitudeBand === 'FLIGHT_ARC' ||
@@ -313,6 +357,7 @@ export function resolveStabilizedCameraTargetsInPlace(
   }
 
   out.band = cam.altitudeBand;
+  out.smoothedGroundSpeedMps = cam.smoothedGroundSpeedMps;
 
   if (cam.altitudeBand === 'FLIGHT_ARC') {
     const distKm = Math.max(20, (flightContext?.distanceM ?? 350_000) / 1000);
@@ -329,14 +374,22 @@ export function resolveStabilizedCameraTargetsInPlace(
   }
 
   if (cam.altitudeBand === 'REGIONAL_OVERVIEW') {
+    // Intercity / Highway Sprint (> 1,200 m/s traversed): regional overview
     out.zoom = 12.6;
     out.pitch = enable3D ? 40 : 0;
     return out;
   }
 
-  // Steady Street-Level 3D Cruise (15.2–15.6z, 55° pitch in 3D)
-  out.zoom = isDrone ? 15.5 : 15.3;
-  out.pitch = enable3D ? 55 : 0;
+  if (cam.altitudeBand === 'FAST_TRANSIT') {
+    // Fast Transit Pace (300–1,200 m/s traversed): 4x wider z13/z14 lookahead coverage
+    out.zoom = 13.8;
+    out.pitch = enable3D ? 46 : 0;
+    return out;
+  }
+
+  // City / Scenic Pace (< 300 m/s traversed): lush street-level 3D cruise
+  out.zoom = 15.2;
+  out.pitch = enable3D ? 54 : 0;
   return out;
 }
 
@@ -346,8 +399,9 @@ export function resolveStabilizedCameraTargets(
   nowMs: number
 ): StabilizedCameraTarget {
   return resolveStabilizedCameraTargetsInPlace(cam, params, nowMs, {
-    zoom: 15.3,
-    pitch: 55,
+    zoom: 15.2,
+    pitch: 54,
     band: 'STREET_CRUISE',
+    smoothedGroundSpeedMps: 0,
   });
 }
