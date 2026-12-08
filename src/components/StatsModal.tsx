@@ -165,43 +165,43 @@ export function StatsModal({
             </div>
           </div>
 
-          {/* Lifetime KPIs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div className="p-3 rounded-lg instrument-inset">
+          {/* Lifetime KPIs — Unified Open Hairline Bar */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 rounded-xl bg-white/[0.025] border border-white/[0.06] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]">
+            <div className="px-3.5 py-3">
               <div className="text-[11px] text-slate-400">Total distance</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums">
+              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
                 {formatDistance(stats.totalDistanceM, units)}
               </div>
             </div>
-            <div className="p-3 rounded-lg instrument-inset">
+            <div className="px-3.5 py-3">
               <div className="text-[11px] text-slate-400">Journeys</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums">
+              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
                 {stats.totalTrips.toLocaleString()}
               </div>
             </div>
-            <div className="p-3 rounded-lg instrument-inset">
+            <div className="px-3.5 py-3">
               <div className="text-[11px] text-slate-400">Active days</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums">
+              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
                 {stats.totalDays.toLocaleString()}
               </div>
             </div>
-            <div className="p-3 rounded-lg instrument-inset">
+            <div className="px-3.5 py-3">
               <div className="text-[11px] text-slate-400">Moving time</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums">
+              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
                 {formatHours(totalMovingMs)}
               </div>
             </div>
           </div>
 
-          {/* Mode Breakdown */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-medium text-slate-300">
+          {/* Mode Breakdown — Open Hairline-Divided List */}
+          <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Transport mode breakdown
             </h3>
             {stats.modeBreakdown.length === 0 ? (
               <p className="text-xs text-slate-400">No moving segments recorded.</p>
             ) : (
-              <div className="space-y-1.5">
+              <div className="divide-y divide-white/[0.06]">
                 {stats.modeBreakdown.map((item) => {
                   const pct = Math.max(
                     3,
@@ -211,7 +211,7 @@ export function StatsModal({
                   return (
                     <div
                       key={item.subtype}
-                      className="p-2.5 rounded-lg instrument-inset space-y-1.5"
+                      className="py-2.5 first:pt-1 last:pb-0 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <div className="flex items-center gap-2 min-w-0">
@@ -227,12 +227,12 @@ export function StatsModal({
                           <span className="font-medium text-slate-100">
                             {item.label}
                           </span>
-                          <span className="text-[11px] text-slate-400 tabular-nums">
+                          <span className="text-[11px] text-slate-500 tabular-nums">
                             {item.segmentCount} legs
                           </span>
                         </div>
 
-                        <div className="font-mono text-[11px] text-slate-200 tabular-nums shrink-0">
+                        <div className="font-mono text-[11px] text-slate-200 tabular-nums whitespace-nowrap shrink-0">
                           <span>{formatDistance(item.distanceM, units)}</span>
                           <span className="text-slate-600 mx-1.5">·</span>
                           <span className="text-slate-400">
@@ -241,7 +241,7 @@ export function StatsModal({
                         </div>
                       </div>
 
-                      <div className="h-1 w-full rounded-full bg-white/[0.07] overflow-hidden">
+                      <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
                         <div
                           className="h-full rounded-full"
                           style={{
@@ -257,15 +257,15 @@ export function StatsModal({
             )}
           </div>
 
-          {/* Top 10 Visited Locations */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-medium text-slate-300">
+          {/* Top 10 Visited Locations — Open Hairline-Divided List */}
+          <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Most visited places
             </h3>
             {stats.topLocations.length === 0 ? (
               <p className="text-xs text-slate-400">No place visits detected.</p>
             ) : (
-              <div className="space-y-1.5">
+              <div className="divide-y divide-white/[0.06]">
                 {stats.topLocations.map((loc, idx) => {
                   const displayName = resolveVisitDisplayName(
                     loc,
@@ -277,7 +277,7 @@ export function StatsModal({
                   return (
                     <div
                       key={`${loc.coordKey}-${idx}`}
-                      className="px-3 py-2 rounded-lg instrument-inset flex items-center justify-between gap-2"
+                      className="py-2.5 first:pt-1 last:pb-0 flex items-center justify-between gap-2"
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
                         <span className="w-5 text-center font-mono text-[11px] text-slate-500 tabular-nums shrink-0">

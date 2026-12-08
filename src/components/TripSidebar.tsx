@@ -172,6 +172,49 @@ function formatCompactYearMonth(ym: string): string {
   return `${mon} '${parts[0].slice(-2)}`;
 }
 
+function formatFullReadableDate(dateKey: string, fallback: string): string {
+  const parts = dateKey.split('-');
+  if (parts.length !== 3) return fallback;
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    return fallback;
+  }
+  const local = new Date(y, m - 1, d);
+  return local.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function computeWheelRowMetrics(absDist: number): { opacity: number; scale: number } {
+  if (absDist <= 0.08) {
+    return { opacity: 1, scale: 1.04 };
+  }
+  if (absDist <= 1) {
+    const t = (absDist - 0.08) / 0.92;
+    return {
+      opacity: 1 - t * (1 - 0.65),
+      scale: 1.04 - t * (1.04 - 0.94),
+    };
+  }
+  if (absDist <= 2) {
+    const t = absDist - 1;
+    return {
+      opacity: 0.65 - t * (0.65 - 0.38),
+      scale: 0.94 - t * (0.94 - 0.86),
+    };
+  }
+  const t = Math.min(1, absDist - 2);
+  return {
+    opacity: 0.38 - t * (0.38 - 0.18),
+    scale: 0.86 - t * (0.86 - 0.78),
+  };
+}
+
 /**
  * Crisp SVG Area Mini-Map Preview rendered inside the Live Day Inspector Card:
  * Projects downsampled route polylines with cos(lat) aspect correction, start/end
@@ -256,10 +299,10 @@ function DayAreaMiniMap({
   }, [preview, nicknames, geocodeCache]);
 
   return (
-    <div className="relative rounded-xl overflow-hidden border border-white/[0.09] bg-[#060911]">
+    <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#060911]">
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-[126px] sm:h-[138px] block"
+        className="w-full h-[132px] sm:h-[144px] block"
         role="img"
         aria-label="Route area mini-map preview"
       >
@@ -401,14 +444,14 @@ function DayAreaMiniMap({
       </svg>
 
       {/* Bottom neighborhood context strip */}
-      <div className="absolute inset-x-0 bottom-0 px-2.5 py-1 bg-gradient-to-t from-[#050810]/95 via-[#050810]/70 to-transparent flex items-center justify-between gap-2 text-[10px]">
-        <span className="truncate text-slate-300 font-medium">
+      <div className="absolute inset-x-0 bottom-0 px-3 pt-4 pb-2 bg-gradient-to-t from-[#050810]/95 via-[#050810]/70 to-transparent flex items-center justify-between gap-2 text-[11px]">
+        <span className="truncate text-slate-200 font-medium">
           {loading && !projected
             ? 'Loading route preview...'
             : projected?.contextLabel || 'Route corridor'}
         </span>
         {projected && (
-          <span className="font-mono tabular-nums text-[9px] text-slate-400 shrink-0">
+          <span className="font-mono tabular-nums text-[9.5px] text-slate-400 shrink-0">
             {projected.centerLat}°, {projected.centerLng}°
           </span>
         )}
@@ -477,6 +520,7 @@ export function TripSidebar({
 
   const [inspectedIdx, setInspectedIdx] = useState(0);
   const [scrollFloat, setScrollFloat] = useState(0);
+  const [wheelViewportHeight, setWheelViewportHeight] = useState(320);
   const [activePreview, setActivePreview] = useState<TripPreviewData | null>(null);
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
 
@@ -591,7 +635,31 @@ export function TripSidebar({
     [filteredItems.length]
   );
 
-  // Sync wheel position when drawer opens or filter/list changes
+  // Measure wheel viewport height precisely via ResizeObserver so center spacer
+  // aligns item idx dead-on inside the fixed center reticle at scrollTop = idx * SLOT_HEIGHT
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = wheelRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const h = el.clientHeight;
+      if (h > 0) {
+        setWheelViewportHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+      }
+    };
+    measure();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [isOpen, filteredItems.length]);
+
+  // Sync wheel position when drawer opens, resizes, or filter/list changes
   useEffect(() => {
     if (!isOpen || filteredItems.length === 0) return;
     const matchIdx = selectedTripId
@@ -603,7 +671,14 @@ export function TripSidebar({
         : Math.min(inspectedIdx, Math.max(0, filteredItems.length - 1));
     scrollToWheelIndex(nextIdx, 'auto', false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, viewMode, discoveryFilter, monthFilter, filteredItems.length]);
+  }, [
+    isOpen,
+    wheelViewportHeight,
+    viewMode,
+    discoveryFilter,
+    monthFilter,
+    filteredItems.length,
+  ]);
 
   const clampedIdx =
     filteredItems.length > 0
@@ -780,8 +855,13 @@ export function TripSidebar({
     totalCount > 220
       ? Math.min(totalCount, clampedIdx + WHEEL_WINDOW_RADIUS + 1)
       : totalCount;
-  const topSpacerPx = winStart * SLOT_HEIGHT;
-  const bottomSpacerPx = Math.max(0, (totalCount - winEnd) * SLOT_HEIGHT);
+  const centerPadPx = Math.max(
+    0,
+    Math.round(wheelViewportHeight / 2 - SLOT_HEIGHT / 2)
+  );
+  const topSpacerPx = centerPadPx + winStart * SLOT_HEIGHT;
+  const bottomSpacerPx =
+    centerPadPx + Math.max(0, (totalCount - winEnd) * SLOT_HEIGHT);
   const wheelSlice = filteredItems.slice(winStart, winEnd);
 
   const inspectedIsFavorite = inspectedItem
@@ -837,41 +917,31 @@ export function TripSidebar({
         className="hidden"
       />
 
-      {/* Compact Top Header */}
-      <div className="px-3 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
+      {/* Row 1: Clean Segmented Days / Trips Switcher + Crisp Icon-Only Utility Actions */}
+      <div className="px-3.5 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div
-            className="w-7 h-7 rounded-lg border flex items-center justify-center shrink-0"
-            style={{
-              backgroundColor: accent.softBg,
-              borderColor: accent.border,
-            }}
-          >
-            <Compass className="w-4 h-4" style={{ color: accent.primary }} />
-          </div>
-
           {index ? (
-            <div className="flex items-center p-0.5 rounded-lg instrument-inset">
+            <div className="flex items-center p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07]">
               <button
                 type="button"
                 onClick={() => onViewModeChange('DAY')}
-                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all border"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all border"
                 style={{
                   backgroundColor: viewMode === 'DAY' ? accent.softBg : 'transparent',
                   borderColor: viewMode === 'DAY' ? accent.border : 'transparent',
                   color: viewMode === 'DAY' ? accent.text : '#94a3b8',
                 }}
               >
-                <CalendarDays className="w-3 h-3" />
+                <CalendarDays className="w-3.5 h-3.5" />
                 <span>Days</span>
-                <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
                   {index.days.filter((d) => !isDayDeleted(userDaysMeta, d)).length}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => onViewModeChange('JOURNEY')}
-                className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all border"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all border"
                 style={{
                   backgroundColor:
                     viewMode === 'JOURNEY' ? accent.softBg : 'transparent',
@@ -880,68 +950,98 @@ export function TripSidebar({
                   color: viewMode === 'JOURNEY' ? accent.text : '#94a3b8',
                 }}
               >
-                <Route className="w-3 h-3" />
+                <Route className="w-3.5 h-3.5" />
                 <span>Trips</span>
-                <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
                   {index.journeys.filter((j) => !isDayDeleted(userDaysMeta, j)).length}
                 </span>
               </button>
             </div>
           ) : (
-            <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                className="w-7 h-7 rounded-lg border flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: accent.softBg,
+                  borderColor: accent.border,
+                }}
+              >
+                <Compass className="w-4 h-4" style={{ color: accent.primary }} />
+              </div>
               <h1 className="text-sm font-semibold tracking-tight text-white truncate">
                 ChronoMap
               </h1>
-              <p className="text-[10px] text-slate-400 truncate">
-                Split Wheel Date Selector
-              </p>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {index && (
             <>
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
                 style={searchOpen ? { color: accent.primary } : undefined}
                 title="Search dates or places"
                 aria-label="Search dates or places"
               >
-                <Search className="w-3.5 h-3.5" />
+                <Search className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={onOpenStatsModal}
-                className="relative p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+                className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
                 title={
                   isPro
-                    ? 'Lifetime Stats & Heatmap'
-                    : 'Lifetime Stats & Heatmap (Pro)'
+                    ? 'All-Time Stats & Heatmap'
+                    : 'All-Time Stats & Heatmap (Pro)'
                 }
-                aria-label="Lifetime Stats & Heatmap"
+                aria-label="All-Time Stats & Heatmap"
               >
                 {showHeatmap && isPro ? (
-                  <Flame className="w-3.5 h-3.5 text-rose-400" />
+                  <Flame className="w-4 h-4 text-rose-400" />
                 ) : (
-                  <BarChart3 className="w-3.5 h-3.5" />
+                  <BarChart3 className="w-4 h-4" />
                 )}
                 {!isPro && (
-                  <span className="absolute -top-0.5 -right-0.5 px-1 rounded bg-amber-400/25 border border-amber-400/50 text-[7px] font-mono font-bold text-amber-200 leading-tight">
-                    PRO
-                  </span>
+                  <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenPhotoImport}
+                className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
+                title="Photo memories & co-import"
+                aria-label="Photo memories and co-import"
+              >
+                <ImageIcon className="w-4 h-4" />
+                {pendingPhotoCount > 0 && (
+                  <span
+                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400"
+                    title={`${pendingPhotoCount} photo${
+                      pendingPhotoCount === 1 ? '' : 's'
+                    } pending triage`}
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
+                title="Import Google Timeline JSON"
+                aria-label="Import Google Timeline JSON"
+              >
+                <Plus className="w-4 h-4" />
               </button>
             </>
           )}
           <button
             type="button"
             onClick={onToggleOpen}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
-            aria-label="Collapse trip explorer"
-            title="Collapse explorer"
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
+            aria-label="Close day selector"
+            title="Close day selector"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -950,7 +1050,7 @@ export function TripSidebar({
 
       {/* Parsing Progress Strip (if active) */}
       {(isParsing || isRestoringCache) && (
-        <div className="px-3 py-2 border-b border-white/[0.08] bg-white/[0.02] space-y-1.5">
+        <div className="px-3.5 py-2 border-b border-white/[0.06] bg-white/[0.02] space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <span
               className="font-medium truncate pr-2 flex items-center gap-1.5"
@@ -991,116 +1091,77 @@ export function TripSidebar({
         </div>
       )}
 
-      {/* Top Filter Strip: Quick Chips + Year/Month Jump Pills + Compact + Import */}
+      {/* Row 2: Single Horizontal Pill Strip (All, Favorites, On This Day, Longest, Month ▾) */}
       {index && (
-        <div className="px-3 py-2 border-b border-white/[0.08] space-y-1.5">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
-              {filterChips.map((chip) => {
-                const active = discoveryFilter === chip.id;
-                return (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={() => setDiscoveryFilter(chip.id)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap border active:scale-[0.98] transition-all shrink-0"
-                    style={{
-                      backgroundColor: active
-                        ? accent.softBg
-                        : 'rgba(255,255,255,0.03)',
-                      borderColor: active
-                        ? accent.border
-                        : 'rgba(255,255,255,0.07)',
-                      color: active ? accent.text : '#94a3b8',
-                    }}
-                  >
-                    <span>{chip.label}</span>
-                    {chip.count !== undefined && (
-                      <span className="font-mono text-[10px] tabular-nums opacity-80">
-                        {chip.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+        <div className="px-3.5 py-2 border-b border-white/[0.06] space-y-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {filterChips.map((chip) => {
+              const active = discoveryFilter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setDiscoveryFilter(chip.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border active:scale-[0.98] transition-all shrink-0"
+                  style={{
+                    backgroundColor: active
+                      ? accent.softBg
+                      : 'rgba(255,255,255,0.03)',
+                    borderColor: active
+                      ? accent.border
+                      : 'rgba(255,255,255,0.07)',
+                    color: active ? accent.text : '#94a3b8',
+                  }}
+                >
+                  <span>{chip.label}</span>
+                  {chip.count !== undefined && (
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">
+                      {chip.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
 
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={onOpenPhotoImport}
-                className="relative inline-flex items-center gap-1 px-2 py-1 rounded-lg instrument-inset hover:bg-white/[0.08] text-[11px] font-medium text-slate-200 whitespace-nowrap active:scale-[0.98] transition-all shrink-0"
-                title="Co-import Google Takeout or device photos"
-              >
-                <ImageIcon
-                  className="w-3 h-3"
-                  style={{ color: accent.primary }}
+            {index.yearMonths.length > 1 && (
+              <label className="relative inline-flex items-center shrink-0">
+                <select
+                  aria-label="Filter by month"
+                  value={monthFilter}
+                  onChange={(e) => setMonthFilter(e.target.value)}
+                  className="appearance-none pl-2.5 pr-6 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border cursor-pointer focus:outline-none transition-all"
+                  style={{
+                    backgroundColor: monthFilter
+                      ? accent.softBg
+                      : 'rgba(255,255,255,0.03)',
+                    borderColor: monthFilter
+                      ? accent.border
+                      : 'rgba(255,255,255,0.07)',
+                    color: monthFilter ? accent.text : '#94a3b8',
+                  }}
+                >
+                  <option value="" className="bg-[#0b101b] text-slate-200">
+                    Month
+                  </option>
+                  {index.yearMonths.map((ym) => (
+                    <option
+                      key={ym}
+                      value={ym}
+                      className="bg-[#0b101b] text-slate-100"
+                    >
+                      {formatCompactYearMonth(ym)}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="w-3 h-3 pointer-events-none absolute right-2"
+                  style={{ color: monthFilter ? accent.text : '#94a3b8' }}
                 />
-                <span>Photos</span>
-                {pendingPhotoCount > 0 && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-amber-400"
-                    title={`${pendingPhotoCount} photo${
-                      pendingPhotoCount === 1 ? '' : 's'
-                    } pending triage`}
-                  />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg instrument-inset hover:bg-white/[0.08] text-[11px] font-medium text-slate-200 whitespace-nowrap active:scale-[0.98] transition-all shrink-0"
-                title="Import another Google Timeline .json"
-              >
-                <Plus className="w-3 h-3" style={{ color: accent.primary }} />
-                <span>Import</span>
-              </button>
-            </div>
+              </label>
+            )}
           </div>
 
-          {/* Year/Month Jump Pills */}
-          {index.yearMonths.length > 1 && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setMonthFilter('')}
-                className="px-2 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap border transition-all shrink-0"
-                style={{
-                  backgroundColor:
-                    monthFilter === '' ? accent.softBg : 'rgba(255,255,255,0.025)',
-                  borderColor:
-                    monthFilter === '' ? accent.border : 'rgba(255,255,255,0.06)',
-                  color: monthFilter === '' ? accent.text : '#94a3b8',
-                }}
-              >
-                All Months
-              </button>
-              {index.yearMonths.map((ym) => {
-                const active = monthFilter === ym;
-                return (
-                  <button
-                    key={ym}
-                    type="button"
-                    onClick={() => setMonthFilter(active ? '' : ym)}
-                    className="px-2 py-0.5 rounded-md text-[10px] font-mono whitespace-nowrap border transition-all shrink-0"
-                    style={{
-                      backgroundColor: active
-                        ? accent.softBg
-                        : 'rgba(255,255,255,0.025)',
-                      borderColor: active
-                        ? accent.border
-                        : 'rgba(255,255,255,0.06)',
-                      color: active ? accent.text : '#94a3b8',
-                    }}
-                  >
-                    {formatCompactYearMonth(ym)}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Optional Search Input */}
+          {/* Optional Expandable Search Input */}
           {searchOpen && (
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1109,7 +1170,7 @@ export function TripSidebar({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter by place, date, or mode..."
-                className="w-full pl-8 pr-7 py-1 rounded-lg bg-white/[0.04] border border-white/[0.09] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+                className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
               />
               {searchQuery && (
                 <button
@@ -1118,7 +1179,7 @@ export function TripSidebar({
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                   aria-label="Clear search"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -1235,14 +1296,12 @@ export function TripSidebar({
                 />
               </div>
 
-              {/* Inertial Scroll-Snap Drum Track */}
+              {/* Inertial Scroll-Snap Drum Track (exact ResizeObserver-centered spacers) */}
               <div
                 ref={wheelRef}
                 onScroll={handleWheelScroll}
                 className="h-full overflow-y-auto no-scrollbar wheel-drum-scroll px-1.5"
                 style={{
-                  paddingTop: `calc(50% - ${SLOT_HEIGHT / 2}px)`,
-                  paddingBottom: `calc(50% - ${SLOT_HEIGHT / 2}px)`,
                   perspective: '520px',
                 }}
               >
@@ -1252,10 +1311,11 @@ export function TripSidebar({
                   const idx = winStart + localIdx;
                   const dist = idx - scrollFloat;
                   const absDist = Math.abs(dist);
-                  const rotateX = Math.max(-54, Math.min(54, -dist * 17));
-                  const scale = Math.max(0.76, 1 - absDist * 0.085);
-                  const opacity = Math.max(0.22, 1 - absDist * 0.28);
+                  const rotateX = Math.max(-48, Math.min(48, -dist * 15));
                   const isCenter = idx === clampedIdx;
+                  const metrics = computeWheelRowMetrics(absDist);
+                  const opacity = isCenter && absDist < 0.35 ? 1 : metrics.opacity;
+                  const scale = isCenter && absDist < 0.35 ? 1.04 : metrics.scale;
                   const isFav = isDayFavorite(userDaysMeta, item);
                   const dayPhotoCount = photoCountByDay.get(item.dateKey) ?? 0;
                   const parts = parseDateParts(item.dateKey);
@@ -1295,20 +1355,28 @@ export function TripSidebar({
                           {isFav && (
                             <Star className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
                           )}
-                          <span className="text-[10px] font-mono text-slate-500 tabular-nums">
+                          <span
+                            className={`text-[10px] font-mono tabular-nums ${
+                              isCenter ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
                             &apos;{parts.yearShort}
                           </span>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between gap-1 mt-0.5 text-[10px] text-slate-400">
-                        <span className="truncate">
+                      <div className="flex items-center justify-between gap-1 mt-0.5 text-[10.5px]">
+                        <span
+                          className={`truncate ${
+                            isCenter ? 'text-slate-200' : 'text-slate-400'
+                          }`}
+                        >
                           {viewMode === 'JOURNEY'
                             ? formatShortTime(item.startTimeMs)
                             : parts.weekdayShort}
                         </span>
                         <span
-                          className="font-mono tabular-nums shrink-0"
-                          style={isCenter ? { color: accent.text } : undefined}
+                          className="font-mono font-medium tabular-nums shrink-0"
+                          style={{ color: isCenter ? accent.text : '#94a3b8' }}
                         >
                           {formatDistance(item.distanceM, units)}
                         </span>
@@ -1336,11 +1404,11 @@ export function TripSidebar({
             </button>
           </div>
 
-          {/* RIGHT PANE (~62%): Live Day Inspector Card */}
-          <div className="w-[62%] flex-1 flex flex-col min-w-0 overflow-y-auto obsidian-scroll p-3 gap-2.5">
+          {/* RIGHT PANE (~62%): Flagship Open-Hierarchy Day Inspector */}
+          <div className="w-[62%] flex-1 flex flex-col min-w-0 overflow-y-auto obsidian-scroll p-3.5 gap-3.5">
             {inspectedItem && (
               <>
-                {/* 1. Area Mini-Map Preview */}
+                {/* 1. Hero Area Mini-Map Preview */}
                 <DayAreaMiniMap
                   preview={
                     activePreview?.tripId === inspectedItem.id
@@ -1353,116 +1421,18 @@ export function TripSidebar({
                   geocodeCache={geocodeCache}
                 />
 
-                {/* 1b. Synced Day Cover & Photo Memories Strip */}
-                {inspectedCoverPin ? (
-                  <div className="rounded-xl instrument-inset p-2 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const matchingStack =
-                            inspectedPhotoStacks.find((s) =>
-                              s.photos.some((p) => p.id === inspectedCoverPin.id)
-                            ) ?? inspectedPhotoStacks[0];
-                          if (matchingStack) onSelectPhotoStack(matchingStack);
-                        }}
-                        className="relative w-12 h-12 rounded-lg overflow-hidden border border-white/15 shrink-0 hover:brightness-110 active:scale-[0.97] transition-all"
-                        title="Open Day Cover photo memory"
-                      >
-                        <SidebarPhotoThumb
-                          blob={inspectedCoverPin.thumbnailBlob}
-                          alt={inspectedCoverPin.title}
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/75 text-[8px] font-mono text-amber-300 uppercase">
-                          Cover
-                        </span>
-                      </button>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[10px] font-semibold text-white truncate">
-                            {inspectedDayPins.length}{' '}
-                            {inspectedDayPins.length === 1
-                              ? 'Photo Memory'
-                              : 'Photo Memories'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={onOpenPhotoImport}
-                            className="text-[10px] font-medium hover:underline shrink-0"
-                            style={{ color: accent.text }}
-                          >
-                            Manage
-                          </button>
-                        </div>
-                        <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                          {inspectedConfirmedPins.length} confirmed ·{' '}
-                          {inspectedPhotoStacks.length} moment
-                          {inspectedPhotoStacks.length === 1 ? '' : 's'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {inspectedPhotoStacks.length > 1 && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-                        {inspectedPhotoStacks.slice(0, 6).map((stack) => (
-                          <button
-                            key={stack.stackId}
-                            type="button"
-                            onClick={() => onSelectPhotoStack(stack)}
-                            className="relative w-10 h-10 rounded-lg overflow-hidden border border-white/12 shrink-0 hover:border-white/35 active:scale-[0.96] transition-all"
-                            title={stack.cover.title}
-                          >
-                            <SidebarPhotoThumb
-                              blob={stack.cover.thumbnailBlob}
-                              alt={stack.cover.title}
-                              className="w-full h-full object-cover"
-                            />
-                            {stack.photos.length > 1 && (
-                              <span className="absolute bottom-0.5 right-0.5 inline-flex items-center gap-0.5 px-1 rounded bg-black/80 text-[8px] font-mono text-white">
-                                <Layers className="w-2 h-2" />
-                                {stack.photos.length}
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onOpenPhotoImport}
-                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.025] hover:bg-white/[0.06] border border-dashed border-white/[0.12] text-[10px] text-slate-400 hover:text-slate-200 transition-all"
-                  >
-                    <span className="inline-flex items-center gap-1.5 truncate">
-                      <ImageIcon
-                        className="w-3 h-3 shrink-0"
-                        style={{ color: accent.primary }}
-                      />
-                      <span className="truncate">
-                        Co-import Google Takeout or device photos
-                      </span>
-                    </span>
-                    <span
-                      className="font-semibold shrink-0"
-                      style={{ color: accent.text }}
-                    >
-                      + Photos
-                    </span>
-                  </button>
-                )}
-
-                {/* 2. Editable Title, Season Badge, Favorite Star & 2-Tap Delete Controls */}
+                {/* 2. Clean Date, Season Badge, Actions & Editable Day Title */}
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
                       <span
-                        className="text-[10px] font-mono uppercase tracking-wider truncate"
+                        className="text-xs font-medium tracking-tight whitespace-nowrap"
                         style={{ color: accent.text }}
                       >
-                        {inspectedItem.dateLabel}
+                        {formatFullReadableDate(
+                          inspectedItem.dateKey,
+                          inspectedItem.dateLabel
+                        )}
                         {viewMode === 'JOURNEY'
                           ? ` · ${formatShortTime(inspectedItem.startTimeMs)}`
                           : ''}
@@ -1472,15 +1442,15 @@ export function TripSidebar({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      {/* Favorite Star Toggle */}
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {/* Clean Icon-Only Favorite Star Toggle */}
                       <button
                         type="button"
                         onClick={() => onToggleFavorite(inspectedItem)}
-                        className={`p-1.5 rounded-lg border transition-all active:scale-[0.95] ${
+                        className={`p-1.5 rounded-lg transition-all active:scale-[0.95] ${
                           inspectedIsFavorite
-                            ? 'bg-amber-400/15 border-amber-400/40 text-amber-400'
-                            : 'instrument-inset text-slate-400 hover:text-amber-300'
+                            ? 'bg-amber-400/15 text-amber-400'
+                            : 'text-slate-400 hover:text-amber-300 hover:bg-white/[0.06]'
                         }`}
                         title={
                           inspectedIsFavorite
@@ -1494,20 +1464,20 @@ export function TripSidebar({
                         }
                       >
                         <Star
-                          className={`w-3.5 h-3.5 ${
+                          className={`w-4 h-4 ${
                             inspectedIsFavorite ? 'fill-current' : ''
                           }`}
                         />
                       </button>
 
-                      {/* 2-Tap Confirm Delete Button */}
+                      {/* Clean Icon-Only 2-Tap Delete Button */}
                       <button
                         type="button"
                         onClick={handleDeleteTap}
-                        className={`flex items-center gap-1 px-1.5 py-1.5 rounded-lg border text-[10px] font-medium transition-all active:scale-[0.95] ${
+                        className={`flex items-center gap-1 p-1.5 rounded-lg text-[10.5px] font-medium transition-all active:scale-[0.95] ${
                           isConfirmingDelete
-                            ? 'bg-rose-500/25 border-rose-400/60 text-rose-200'
-                            : 'instrument-inset text-slate-400 hover:text-rose-300'
+                            ? 'px-2 bg-rose-500/20 text-rose-200 border border-rose-400/40'
+                            : 'text-slate-400 hover:text-rose-300 hover:bg-white/[0.06]'
                         }`}
                         title={
                           isConfirmingDelete
@@ -1516,15 +1486,15 @@ export function TripSidebar({
                         }
                         aria-label="Delete day"
                       >
-                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <Trash2 className="w-4 h-4 shrink-0" />
                         {isConfirmingDelete && <span>Confirm?</span>}
                       </button>
                     </div>
                   </div>
 
-                  {/* Inline Rename Title */}
+                  {/* Inline Editable Day Title (17px Bold) */}
                   {isEditingTitle ? (
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <input
                         type="text"
                         autoFocus
@@ -1539,7 +1509,7 @@ export function TripSidebar({
                           }
                         }}
                         placeholder="Custom day title..."
-                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white/[0.06] border border-white/25 text-xs font-medium text-white focus:outline-none"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white/[0.06] border border-white/25 text-sm font-semibold text-white focus:outline-none"
                       />
                       <button
                         type="button"
@@ -1552,7 +1522,7 @@ export function TripSidebar({
                       <button
                         type="button"
                         onClick={() => setIsEditingTitle(false)}
-                        className="p-1.5 rounded-lg instrument-inset text-slate-400 hover:text-white"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06]"
                         aria-label="Cancel rename"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -1565,129 +1535,198 @@ export function TripSidebar({
                         setTitleDraft(inspectedItem.title);
                         setIsEditingTitle(true);
                       }}
-                      className="w-full group flex items-start justify-between gap-1.5 text-left rounded-lg hover:bg-white/[0.04] px-1.5 py-1 -mx-1.5 transition-colors"
+                      className="w-full group flex items-start justify-between gap-2 text-left rounded-lg hover:bg-white/[0.03] px-1.5 py-0.5 -mx-1.5 transition-colors"
                       title="Tap to rename day"
                     >
-                      <span className="text-xs sm:text-[13px] font-semibold text-white leading-snug line-clamp-2">
+                      <span className="text-[17px] font-bold tracking-tight text-white leading-snug line-clamp-2">
                         {inspectedItem.title}
                       </span>
-                      <Pencil className="w-3 h-3 text-slate-500 group-hover:text-slate-200 shrink-0 mt-0.5" />
+                      <Pencil className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-200 shrink-0 mt-1" />
                     </button>
                   )}
                 </div>
 
-                {/* 3. Day Stats Strip */}
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div className="px-2 py-1.5 rounded-lg instrument-inset">
-                    <div className="text-[9px] uppercase tracking-wider text-slate-500">
-                      Distance
-                    </div>
-                    <div className="text-[11px] font-mono font-semibold text-slate-100 tabular-nums truncate mt-0.5">
-                      {formatDistance(inspectedItem.distanceM, units)}
-                    </div>
-                  </div>
-                  <div className="px-2 py-1.5 rounded-lg instrument-inset">
-                    <div className="text-[9px] uppercase tracking-wider text-slate-500">
-                      Active
-                    </div>
-                    <div className="text-[11px] font-mono font-semibold text-slate-100 tabular-nums truncate mt-0.5">
-                      {formatDuration(
-                        activePreview?.tripId === inspectedItem.id
-                          ? activePreview.activeDurationMs
-                          : inspectedItem.durationMs
-                      )}
-                    </div>
-                  </div>
-                  <div className="px-2 py-1.5 rounded-lg instrument-inset">
-                    <div className="text-[9px] uppercase tracking-wider text-slate-500">
-                      Stops
-                    </div>
-                    <div className="text-[11px] font-mono font-semibold text-slate-100 tabular-nums truncate mt-0.5">
-                      {inspectedItem.visitCount}{' '}
-                      <span className="text-slate-500 font-normal">
-                        ({inspectedItem.segmentCount}s)
-                      </span>
-                    </div>
-                  </div>
+                {/* 3. Open Unified Tabular KPI Strip (No Narrow Boxes, Subtle Vertical Hairlines) */}
+                <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+                  <span className="text-xs font-mono font-semibold text-white tabular-nums whitespace-nowrap">
+                    {formatDistance(inspectedItem.distanceM, units)}
+                  </span>
+                  <span className="w-px h-3.5 bg-white/[0.08] shrink-0" />
+                  <span className="text-xs font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                    {formatDuration(
+                      activePreview?.tripId === inspectedItem.id
+                        ? activePreview.activeDurationMs
+                        : inspectedItem.durationMs
+                    )}
+                  </span>
+                  <span className="w-px h-3.5 bg-white/[0.08] shrink-0" />
+                  <span className="text-xs font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+                    {inspectedItem.visitCount}{' '}
+                    <span className="font-sans font-normal text-slate-400">
+                      {inspectedItem.visitCount === 1 ? 'stop' : 'stops'}
+                    </span>
+                  </span>
                 </div>
 
-                {/* 4. Custom Vector Transport Mode Icons & Subtype Breakdown Pills */}
-                <div className="space-y-1.5">
-                  <div className="text-[10px] font-medium text-slate-400">
-                    Transport Modes
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activePreview?.tripId === inspectedItem.id &&
-                    activePreview.modeBreakdown.length > 0
-                      ? activePreview.modeBreakdown.map((item) => {
-                          const color = SUBTYPE_COLORS[item.subtype];
-                          return (
-                            <span
-                              key={item.subtype}
-                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg instrument-inset text-[10px] font-medium"
-                              style={{ borderColor: `${color}38` }}
-                              title={`${SUBTYPE_LABELS[item.subtype]}: ${formatDistance(
-                                item.distanceM,
-                                units
-                              )} · ${formatDuration(item.durationMs)}`}
-                            >
-                              <span style={{ color }}>
-                                <SubtypeIcon
-                                  subtype={item.subtype}
-                                  className="w-3 h-3"
-                                />
-                              </span>
-                              <span className="text-slate-200">
-                                {SUBTYPE_LABELS[item.subtype]}
-                              </span>
-                              <span className="font-mono text-[9.5px] text-slate-400 tabular-nums">
-                                {formatDistance(item.distanceM, units)}
-                              </span>
+                {/* 4. Compact Inline Transport Pills */}
+                <div className="flex flex-wrap gap-1.5">
+                  {activePreview?.tripId === inspectedItem.id &&
+                  activePreview.modeBreakdown.length > 0
+                    ? activePreview.modeBreakdown.map((item) => {
+                        const color = SUBTYPE_COLORS[item.subtype];
+                        return (
+                          <span
+                            key={item.subtype}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.035] border border-white/[0.07] text-[11px] font-medium whitespace-nowrap"
+                            title={`${SUBTYPE_LABELS[item.subtype]}: ${formatDistance(
+                              item.distanceM,
+                              units
+                            )} · ${formatDuration(item.durationMs)}`}
+                          >
+                            <span style={{ color }}>
+                              <SubtypeIcon
+                                subtype={item.subtype}
+                                className="w-3 h-3"
+                              />
                             </span>
-                          );
-                        })
-                      : inspectedItem.modes
-                          .filter(
-                            (m) => m !== 'STILL' || inspectedItem.modes.length === 1
-                          )
-                          .map((mode) => (
-                            <span
-                              key={mode}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg instrument-inset text-[10px] font-medium"
-                              style={{ color: MODE_COLORS[mode] }}
-                            >
-                              <ModeIcon mode={mode} className="w-3 h-3" />
-                              <span className="text-slate-200">
-                                {MODE_LABELS[mode]}
-                              </span>
+                            <span className="text-slate-200">
+                              {SUBTYPE_LABELS[item.subtype]}
                             </span>
-                          ))}
-                  </div>
-                </div>
-
-                {/* Stops Preview (up to 3 key places) */}
-                {activePreview?.tripId === inspectedItem.id &&
-                  activePreview.visits.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {activePreview.visits.slice(0, 3).map((v) => (
-                        <span
-                          key={v.id}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.06] text-[10px] text-slate-300 max-w-full"
-                        >
-                          <MapPin className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-                          <span className="truncate">
-                            {resolveVisitDisplayName(
-                              v,
-                              userDaysMeta.placeNicknames,
-                              geocodeCache
-                            )}
+                            <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+                              {formatDistance(item.distanceM, units)}
+                            </span>
                           </span>
-                        </span>
+                        );
+                      })
+                    : inspectedItem.modes
+                        .filter(
+                          (m) => m !== 'STILL' || inspectedItem.modes.length === 1
+                        )
+                        .map((mode) => (
+                          <span
+                            key={mode}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.035] border border-white/[0.07] text-[11px] font-medium whitespace-nowrap"
+                            style={{ color: MODE_COLORS[mode] }}
+                          >
+                            <ModeIcon mode={mode} className="w-3 h-3" />
+                            <span className="text-slate-200">
+                              {MODE_LABELS[mode]}
+                            </span>
+                          </span>
+                        ))}
+                </div>
+
+                {/* 5. Synced Photo Memories Strip (Only shown when day has linked photos) */}
+                {inspectedCoverPin && (
+                  <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-300">
+                        {inspectedDayPins.length}{' '}
+                        {inspectedDayPins.length === 1
+                          ? 'Photo Memory'
+                          : 'Photo Memories'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onOpenPhotoImport}
+                        className="text-[11px] font-medium hover:underline shrink-0"
+                        style={{ color: accent.text }}
+                      >
+                        Manage
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {inspectedPhotoStacks.slice(0, 6).map((stack) => (
+                        <button
+                          key={stack.stackId}
+                          type="button"
+                          onClick={() => onSelectPhotoStack(stack)}
+                          className="relative w-11 h-11 rounded-lg overflow-hidden border border-white/12 shrink-0 hover:border-white/35 active:scale-[0.96] transition-all"
+                          title={stack.cover.title}
+                        >
+                          <SidebarPhotoThumb
+                            blob={stack.cover.thumbnailBlob}
+                            alt={stack.cover.title}
+                            className="w-full h-full object-cover"
+                          />
+                          {stack.photos.length > 1 && (
+                            <span className="absolute bottom-0.5 right-0.5 inline-flex items-center gap-0.5 px-1 rounded bg-black/80 text-[8px] font-mono text-white">
+                              <Layers className="w-2 h-2" />
+                              {stack.photos.length}
+                            </span>
+                          )}
+                        </button>
                       ))}
                     </div>
-                  )}
+                  </div>
+                )}
 
-                {/* 5. Primary Launch CTA ("Play Day" / "Play Journey") */}
+                {/* 6. Minimal Key Stops Vertical Route Timeline (Start -> Key Stop -> End) */}
+                {activePreview?.tripId === inspectedItem.id &&
+                  activePreview.visits.length > 0 && (() => {
+                    const allVisits = activePreview.visits;
+                    const keyStops =
+                      allVisits.length <= 3
+                        ? allVisits
+                        : [
+                            allVisits[0],
+                            allVisits[Math.floor(allVisits.length / 2)],
+                            allVisits[allVisits.length - 1],
+                          ];
+                    return (
+                      <div className="pt-2.5 border-t border-white/[0.06] space-y-0">
+                        {keyStops.map((v, stopIdx) => {
+                          const isFirst = stopIdx === 0;
+                          const isLast = stopIdx === keyStops.length - 1;
+                          const dotColor = isFirst
+                            ? '#34d399'
+                            : isLast
+                              ? accent.primary
+                              : '#94a3b8';
+                          return (
+                            <div
+                              key={v.id}
+                              className="flex items-stretch gap-2.5 min-w-0"
+                            >
+                              <div className="flex flex-col items-center w-3 shrink-0">
+                                <span
+                                  className="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                                  style={{ backgroundColor: dotColor }}
+                                />
+                                {!isLast && (
+                                  <span className="w-px flex-1 min-h-[14px] bg-white/[0.12] my-0.5" />
+                                )}
+                              </div>
+                              <div
+                                className={`flex items-baseline justify-between gap-2 min-w-0 flex-1 ${
+                                  isLast ? 'pb-0.5' : 'pb-2'
+                                }`}
+                              >
+                                <span className="text-xs text-slate-200 truncate">
+                                  {resolveVisitDisplayName(
+                                    v,
+                                    userDaysMeta.placeNicknames,
+                                    geocodeCache
+                                  )}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider shrink-0">
+                                  {keyStops.length === 1
+                                    ? 'Stop'
+                                    : isFirst
+                                      ? 'Start'
+                                      : isLast
+                                        ? 'End'
+                                        : 'Stop'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                {/* 7. Primary Launch CTA ("Play Day" / "Play Journey") */}
                 <div className="mt-auto pt-1">
                   <button
                     type="button"
@@ -1695,7 +1734,7 @@ export function TripSidebar({
                     onClick={() =>
                       onSelectTrip(inspectedItem.id, inspectedItem.viewMode)
                     }
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] hover:brightness-110 transition-all disabled:opacity-60"
+                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] hover:brightness-110 transition-all disabled:opacity-60"
                     style={{
                       backgroundColor: accent.buttonBg,
                       color: accent.buttonText,

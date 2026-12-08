@@ -6,13 +6,17 @@ import {
   FlightArcWebGLLayer,
 } from '../engine/flightArcLayer';
 import {
+  CAMERA_PITCH_SMOOTH_TIME_SEC,
+  CAMERA_ZOOM_SMOOTH_TIME_SEC,
   computeLookAheadMeters,
   computeSpeedBreathingTargets,
   createSpringCameraState,
   offsetLatLngMeters,
+  resolveStabilizedCameraTargetsInPlace,
   stepAngleSpringInPlace,
   stepCriticalSpringInPlace,
   type FlightCameraContext,
+  type StabilizedCameraTarget,
 } from '../engine/springCamera';
 import type {
   AppSettings,
@@ -112,8 +116,23 @@ const EMPTY_FC: GeoJSON.FeatureCollection = {
 };
 
 const STAGING_TIMEOUT_MS = 1500;
-const CORRIDOR_PREWARM_CAP_MS = 2200;
-const CORRIDOR_PREWARM_ZOOM = 13.5;
+const CORRIDOR_PREWARM_CAP_MS = 2400;
+const CORRIDOR_PREWARM_ZOOM = 14.5;
+const CORRIDOR_PREWARM_CHECKPOINTS = 6;
+
+function build3DBuildingOpacityRamp(
+  peakOpacity: number
+): maplibregl.ExpressionSpecification {
+  return [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    12.2,
+    0,
+    13.0,
+    Number(clamp(peakOpacity, 0, 1).toFixed(3)),
+  ] as maplibregl.ExpressionSpecification;
+}
 
 function waitForMapEventOrTimeout(
   map: maplibregl.Map,
@@ -306,7 +325,11 @@ function applyArchitecturalStyleTransform(
       } else if (layer.type === 'fill') {
         if (id === 'chronomap-3d-building-shadows') {
           map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.42 : 0.48);
+          map.setPaintProperty(
+            id,
+            'fill-opacity',
+            build3DBuildingOpacityRamp(isClay ? 0.42 : 0.48)
+          );
           map.setPaintProperty(id, 'fill-translate', isClay ? [5, 6] : [3, 4]);
         } else if (id === 'chronomap-2d-building-shadows') {
           map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
@@ -334,12 +357,20 @@ function applyArchitecturalStyleTransform(
         }
       } else if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(id)) {
         map.setPaintProperty(id, 'fill-extrusion-color', isClay ? '#FAF7F2' : '#081826');
-        map.setPaintProperty(id, 'fill-extrusion-opacity', isClay ? 0.96 : 0.72);
+        map.setPaintProperty(
+          id,
+          'fill-extrusion-opacity',
+          build3DBuildingOpacityRamp(isClay ? 0.96 : 0.72)
+        );
         map.setPaintProperty(id, 'fill-extrusion-vertical-gradient', true);
       } else if (id === 'chronomap-3d-roof-rim') {
         map.setPaintProperty(id, 'line-color', isClay ? '#D6CEC0' : '#22D3EE');
         map.setPaintProperty(id, 'line-width', isClay ? 1.15 : 1.5);
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.68 : 0.92);
+        map.setPaintProperty(
+          id,
+          'line-opacity',
+          build3DBuildingOpacityRamp(isClay ? 0.68 : 0.92)
+        );
       } else if (id === 'chronomap-2d-building-outlines') {
         map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#22D3EE');
         map.setPaintProperty(id, 'line-width', isClay ? 0.85 : 1.2);
@@ -940,7 +971,11 @@ function applyDynamicCityLighting(
     if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(layer.id)) {
       try {
         map.setPaintProperty(layer.id, 'fill-extrusion-color', buildingColorExpr);
-        map.setPaintProperty(layer.id, 'fill-extrusion-opacity', atmo.buildingOpacity);
+        map.setPaintProperty(
+          layer.id,
+          'fill-extrusion-opacity',
+          build3DBuildingOpacityRamp(Math.max(atmo.buildingOpacity, 0.92))
+        );
       } catch {
         // Ignore transient style errors
       }
@@ -958,7 +993,11 @@ function applyDynamicCityLighting(
     const rimOpacity = atmo.darkness > 0.65 ? 0.44 : atmo.darkness > 0.22 ? 0.5 : 0.28;
     try {
       map.setPaintProperty('chronomap-3d-roof-rim', 'line-color', rimColor);
-      map.setPaintProperty('chronomap-3d-roof-rim', 'line-opacity', rimOpacity);
+      map.setPaintProperty(
+        'chronomap-3d-roof-rim',
+        'line-opacity',
+        build3DBuildingOpacityRamp(rimOpacity)
+      );
     } catch {
       // Ignore transient style errors
     }
@@ -1359,6 +1398,11 @@ export function MapCanvas({
   const onSelectPhotoStackRef = useRef(onSelectPhotoStack);
   onSelectPhotoStackRef.current = onSelectPhotoStack;
   const springCamRef = useRef(createSpringCameraState());
+  const stabilizedTargetRef = useRef<StabilizedCameraTarget>({
+    zoom: 15.3,
+    pitch: 55,
+    band: 'STREET_CRUISE',
+  });
 
   /**
    * Choreographed 3D Memory Focus: smoothly elevates and blooms confirmed
@@ -2102,17 +2146,24 @@ export function MapCanvas({
               arcProgress: frame.flightArcProgress,
             }
           : null;
-        const breathing = computeSpeedBreathingTargets(
-          frame.speedKmh,
-          frame.mode,
-          curSettings.enable3D,
-          isDrone,
-          frame.effectiveMultiplier,
-          flightContext
+        const stabilized = resolveStabilizedCameraTargetsInPlace(
+          cam,
+          {
+            speedKmh: frame.speedKmh,
+            mode: frame.mode,
+            enable3D: curSettings.enable3D,
+            isDrone,
+            speedPreset: frame.speedPreset,
+            activeSegmentKind: frame.activeSegment?.kind ?? null,
+            activeSegmentDistanceM: frame.activeSegment?.distanceM ?? 0,
+            flightContext,
+          },
+          nowPerf,
+          stabilizedTargetRef.current
         );
 
-        let targetZoom = breathing.zoom;
-        let targetPitch = breathing.pitch;
+        let targetZoom = stabilized.zoom;
+        let targetPitch = stabilized.pitch;
         let targetBearing =
           frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
 
@@ -2121,12 +2172,7 @@ export function MapCanvas({
           const baseHeading =
             frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
           targetBearing = (baseHeading + driftDeg + 360) % 360;
-          if (curSettings.enable3D) {
-            if (frame.mode === 'STILL' || frame.mode === 'WALKING' || frame.speedKmh < 8) {
-              targetPitch = Math.max(targetPitch, 56);
-              targetZoom = Math.min(18.0, targetZoom + 0.3);
-            }
-          } else {
+          if (!curSettings.enable3D) {
             targetPitch = 0;
           }
         }
@@ -2164,8 +2210,18 @@ export function MapCanvas({
 
           stepCriticalSpringInPlace(cam.lng, leadCenter.lng, 0.24, dtSec);
           stepCriticalSpringInPlace(cam.lat, leadCenter.lat, 0.24, dtSec);
-          stepCriticalSpringInPlace(cam.zoom, targetZoom, 0.52, dtSec);
-          stepCriticalSpringInPlace(cam.pitch, targetPitch, 0.46, dtSec);
+          stepCriticalSpringInPlace(
+            cam.zoom,
+            targetZoom,
+            CAMERA_ZOOM_SMOOTH_TIME_SEC,
+            dtSec
+          );
+          stepCriticalSpringInPlace(
+            cam.pitch,
+            targetPitch,
+            CAMERA_PITCH_SMOOTH_TIME_SEC,
+            dtSec
+          );
           if (frame.mode !== 'STILL' || inCinemaDirector) {
             stepAngleSpringInPlace(
               cam.bearing,
@@ -2553,7 +2609,7 @@ export function MapCanvas({
           type: 'fill',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12,
+          minzoom: 12.2,
           layout: {
             visibility:
               effectiveEnable3D && (gfx.buildingShadows || effectiveStyle === 'clay')
@@ -2562,7 +2618,9 @@ export function MapCanvas({
           },
           paint: {
             'fill-color': effectiveStyle === 'clay' ? '#1C1917' : '#020409',
-            'fill-opacity': effectiveStyle === 'clay' ? 0.42 : 0.32,
+            'fill-opacity': build3DBuildingOpacityRamp(
+              effectiveStyle === 'clay' ? 0.42 : 0.32
+            ),
             'fill-translate': effectiveStyle === 'clay' ? [5, 6] : [4, 5],
           },
         });
@@ -2579,12 +2637,20 @@ export function MapCanvas({
                 : isSatMap
                   ? '#1e293b'
                   : '#162235';
+        const buildingPeakOpacity =
+          effectiveStyle === 'clay'
+            ? 0.96
+            : isLidarMap
+              ? 0.72
+              : isSatMap
+                ? 0.62
+                : 0.92;
         map.addLayer({
           id: 'chronomap-3d-buildings',
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12,
+          minzoom: 12.2,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
           },
@@ -2595,28 +2661,21 @@ export function MapCanvas({
               'interpolate',
               ['linear'],
               ['zoom'],
-              12,
+              12.2,
               0,
-              13.4,
+              13.0,
               ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
             ],
             'fill-extrusion-base': [
               'interpolate',
               ['linear'],
               ['zoom'],
-              12,
+              12.2,
               0,
-              13.4,
+              13.0,
               ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
             ],
-            'fill-extrusion-opacity':
-              effectiveStyle === 'clay'
-                ? 0.96
-                : isLidarMap
-                  ? 0.72
-                  : isSatMap
-                    ? 0.58
-                    : 0.78,
+            'fill-extrusion-opacity': build3DBuildingOpacityRamp(buildingPeakOpacity),
           },
         });
       }
@@ -2724,14 +2783,14 @@ export function MapCanvas({
         });
       }
 
-      // 1f. 3D Rooftop Rim-Light Outlines (offset toward roof contour; visible across zoom 12–17)
+      // 1f. 3D Rooftop Rim-Light Outlines (offset toward roof contour; smooth ramp 12.2–13.0)
       if (!map.getLayer('chronomap-3d-roof-rim')) {
         map.addLayer({
           id: 'chronomap-3d-roof-rim',
           type: 'line',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12,
+          minzoom: 12.2,
           layout: {
             visibility:
               effectiveEnable3D &&
@@ -2750,13 +2809,15 @@ export function MapCanvas({
                     ? '#f8fafc'
                     : '#94a3b8',
             'line-width': isLidarMap ? 1.5 : effectiveStyle === 'clay' ? 1.15 : 0.95,
-            'line-opacity': isLidarMap
-              ? 0.92
-              : effectiveStyle === 'clay'
-                ? 0.68
-                : isDarkMap
-                  ? 0.36
-                  : 0.28,
+            'line-opacity': build3DBuildingOpacityRamp(
+              isLidarMap
+                ? 0.92
+                : effectiveStyle === 'clay'
+                  ? 0.68
+                  : isDarkMap
+                    ? 0.36
+                    : 0.28
+            ),
             'line-translate': [0, -4],
           },
         });
@@ -3023,22 +3084,32 @@ export function MapCanvas({
 
       if (snap) {
         const isDrone = mode === 'DRONE';
-        const breathing = computeSpeedBreathingTargets(
-          snap.speedKmh,
-          snap.mode,
-          settingsRef.current.enable3D,
-          isDrone,
-          snap.effectiveMultiplier
-        );
-        const targetZoom = breathing.zoom;
-        const targetPitch = breathing.pitch;
         const cam = springCamRef.current;
+        const nowPerf = performance.now();
+        cam.initialized = false;
+        cam.bandLockedUntilMs = 0;
+        const stabilized = resolveStabilizedCameraTargetsInPlace(
+          cam,
+          {
+            speedKmh: snap.speedKmh,
+            mode: snap.mode,
+            enable3D: settingsRef.current.enable3D,
+            isDrone,
+            speedPreset: snap.speedPreset,
+            activeSegmentKind: snap.activeSegment?.kind ?? null,
+            activeSegmentDistanceM: snap.activeSegment?.distanceM ?? 0,
+          },
+          nowPerf,
+          stabilizedTargetRef.current
+        );
+        const targetZoom = stabilized.zoom;
+        const targetPitch = stabilized.pitch;
         cam.lng = { value: snap.lng, velocity: 0 };
         cam.lat = { value: snap.lat, velocity: 0 };
         cam.zoom = { value: targetZoom, velocity: 0 };
         cam.bearing = { value: snap.bearing, velocity: 0 };
         cam.pitch = { value: targetPitch, velocity: 0 };
-        cam.lastTimestampMs = performance.now();
+        cam.lastTimestampMs = nowPerf;
         cam.initialized = true;
 
         if (animate) {
@@ -3168,38 +3239,40 @@ export function MapCanvas({
             label: 'Pre-warming corridor tiles...',
           });
 
-          // Stage 2: Multi-Checkpoint Corridor Tile Pre-Warming (5 evenly spaced stops @ ~13.5z, hard 2.2s cap)
+          // Stage 2: High-Detail z14.5 Corridor Pre-Warming (6 evenly spaced checkpoints, hard 2.4s cap)
+          // Pre-fetches OpenFreeMap's full-detail z14+ 3D building height tiles into GPU memory
           const prewarmStartMs = performance.now();
           const prewarmDeadlineMs = prewarmStartMs + CORRIDOR_PREWARM_CAP_MS;
           const checkpoints: [number, number][] = [];
           const wps = targetTrip.waypoints;
+          const cpCount = CORRIDOR_PREWARM_CHECKPOINTS;
           if (wps.length >= 2) {
-            for (let k = 0; k < 5; k++) {
+            for (let k = 0; k < cpCount; k++) {
               const wIdx = Math.min(
                 wps.length - 1,
-                Math.round((k / 4) * (wps.length - 1))
+                Math.round((k / (cpCount - 1)) * (wps.length - 1))
               );
               checkpoints.push([wps[wIdx].lng, wps[wIdx].lat]);
             }
           } else {
             const [[west, south], [east, north]] = targetTrip.bounds;
-            for (let k = 0; k < 5; k++) {
-              const t = k / 4;
+            for (let k = 0; k < cpCount; k++) {
+              const t = k / (cpCount - 1);
               checkpoints.push([west + (east - west) * t, south + (north - south) * t]);
             }
           }
 
-          const prewarmPitch = settingsRef.current.enable3D ? 42 : 0;
+          const prewarmPitch = settingsRef.current.enable3D ? 48 : 0;
           for (let c = 0; c < checkpoints.length; c++) {
             if (cancelled || seq !== stagingSeqRef.current) return;
             const remainingMs = prewarmDeadlineMs - performance.now();
             if (remainingMs <= 40) break;
 
-            const pct = Math.min(92, 36 + c * 13);
+            const pct = Math.min(92, 34 + Math.round(((c + 1) / checkpoints.length) * 58));
             onStagingChangeRef.current?.({
               active: true,
               percent: pct,
-              label: `Pre-warming corridor (${c + 1}/5)...`,
+              label: `Preloading 3D skyline (${c + 1}/${checkpoints.length})...`,
             });
 
             map.jumpTo({
@@ -3274,15 +3347,27 @@ export function MapCanvas({
 
               if (snap && cameraModeRef.current !== 'OVERVIEW') {
                 const isDrone = cameraModeRef.current === 'DRONE';
-                const breathing = computeSpeedBreathingTargets(
-                  snap.speedKmh,
-                  snap.mode,
-                  curSettings.enable3D,
-                  isDrone,
-                  snap.effectiveMultiplier
+                const cam = springCamRef.current;
+                const nowPerf = performance.now();
+                cam.initialized = false;
+                cam.altitudeBand = 'STREET_CRUISE';
+                cam.bandLockedUntilMs = 0;
+                const stabilized = resolveStabilizedCameraTargetsInPlace(
+                  cam,
+                  {
+                    speedKmh: snap.speedKmh,
+                    mode: snap.mode,
+                    enable3D: curSettings.enable3D,
+                    isDrone,
+                    speedPreset: snap.speedPreset,
+                    activeSegmentKind: snap.activeSegment?.kind ?? null,
+                    activeSegmentDistanceM: snap.activeSegment?.distanceM ?? 0,
+                  },
+                  nowPerf,
+                  stabilizedTargetRef.current
                 );
-                const targetZoom = breathing.zoom;
-                const targetPitch = breathing.pitch;
+                const targetZoom = stabilized.zoom;
+                const targetPitch = stabilized.pitch;
                 const targetBearing = snap.bearing;
 
                 // Elevated overview offset slightly ahead of the starting puck
@@ -3292,20 +3377,19 @@ export function MapCanvas({
                   targetBearing,
                   140
                 );
-                const introZoom = Math.max(12.2, targetZoom - 2.35);
-                const introPitch = curSettings.enable3D ? 28 : 0;
+                const introZoom = Math.max(12.6, targetZoom - 2.1);
+                const introPitch = curSettings.enable3D ? 34 : 0;
                 const introBearing = (targetBearing - 16 + 360) % 360;
 
                 // Seed spring camera cleanly at final landing state and hold during glide
-                const cam = springCamRef.current;
                 cam.lng = { value: snap.lng, velocity: 0 };
                 cam.lat = { value: snap.lat, velocity: 0 };
                 cam.zoom = { value: targetZoom, velocity: 0 };
                 cam.bearing = { value: targetBearing, velocity: 0 };
                 cam.pitch = { value: targetPitch, velocity: 0 };
-                cam.lastTimestampMs = performance.now();
+                cam.lastTimestampMs = nowPerf;
                 cam.initialized = true;
-                cam.transitionUntilMs = performance.now() + FLY_IN_MS + 60;
+                cam.transitionUntilMs = nowPerf + FLY_IN_MS + 60;
 
                 map.jumpTo({
                   center: [elevatedLead.lng, elevatedLead.lat],

@@ -16,8 +16,12 @@ import {
   SPEED_PRESETS,
 } from '../animationController';
 import {
+  CAMERA_BAND_HOLD_MS,
+  CAMERA_ZOOM_SMOOTH_TIME_SEC,
   computeLookAheadMeters,
   computeSpeedBreathingTargets,
+  createSpringCameraState,
+  resolveStabilizedCameraTargets,
   stepAngleSpring,
   stepAngleSpringInPlace,
   stepCriticalSpring,
@@ -364,6 +368,115 @@ describe('AnimationController 120Hz playback, Smart Pacing & telemetry', () => {
 
     controller.destroy();
   });
+
+  it('resolveStabilizedCameraTargets holds steady Street-Level 3D Cruise across normal speeds and enforces 4s hysteresis for Regional Overview', () => {
+    const cam = createSpringCameraState();
+    expect(CAMERA_BAND_HOLD_MS).toBe(4000);
+    expect(CAMERA_ZOOM_SMOOTH_TIME_SEC).toBeCloseTo(2.2, 2);
+
+    // 1. Steady street-level 3D cruise across 1x, 10x, 60x, Fit 30s, and Smart-Pace turn/stop speed swings
+    const cruisePresets = [
+      { kind: 'MULTIPLIER' as const, multiplier: 1 as const, label: '1x' },
+      { kind: 'MULTIPLIER' as const, multiplier: 10 as const, label: '10x' },
+      { kind: 'MULTIPLIER' as const, multiplier: 60 as const, label: '60x' },
+      { kind: 'FIT_DURATION' as const, seconds: 30 as const, label: 'Fit 30s' },
+    ];
+    let now = 1000;
+    for (const preset of cruisePresets) {
+      for (const speedKmh of [0, 5, 38, 85, 12]) {
+        const res = resolveStabilizedCameraTargets(
+          cam,
+          {
+            speedKmh,
+            mode: speedKmh === 0 ? 'STILL' : 'DRIVING',
+            enable3D: true,
+            isDrone: false,
+            speedPreset: preset,
+            activeSegmentKind: 'ACTIVITY',
+            activeSegmentDistanceM: 4200,
+          },
+          now
+        );
+        cam.initialized = true;
+        expect(res.band).toBe('STREET_CRUISE');
+        expect(res.zoom).toBeGreaterThanOrEqual(15.2);
+        expect(res.zoom).toBeLessThanOrEqual(15.6);
+        expect(res.pitch).toBe(55);
+        now += 500;
+      }
+    }
+
+    // 2. Switching to raw 300x triggers Regional Overview (12.6z, 40°) once hold window expires
+    const afterHold = now + CAMERA_BAND_HOLD_MS + 100;
+    const regional300x = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 45,
+        mode: 'TRANSIT',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 300, label: '300x' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 3500,
+      },
+      afterHold
+    );
+    expect(regional300x.band).toBe('REGIONAL_OVERVIEW');
+    expect(regional300x.zoom).toBeCloseTo(12.6, 2);
+    expect(regional300x.pitch).toBe(40);
+
+    // 3. Immediately dropping back to 60x inside the 4s hold window MUST stay in REGIONAL_OVERVIEW (no yo-yo!)
+    const heldDuringLock = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 20,
+        mode: 'WALKING',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 60, label: '60x' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 1200,
+      },
+      afterHold + 1500
+    );
+    expect(heldDuringLock.band).toBe('REGIONAL_OVERVIEW');
+    expect(heldDuringLock.zoom).toBeCloseTo(12.6, 2);
+
+    // 4. After 4s hold expires, cleanly returns to STREET_CRUISE
+    const returnedCruise = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 20,
+        mode: 'WALKING',
+        enable3D: true,
+        isDrone: true,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 60, label: '60x' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 1200,
+      },
+      afterHold + CAMERA_BAND_HOLD_MS + 50
+    );
+    expect(returnedCruise.band).toBe('STREET_CRUISE');
+    expect(returnedCruise.zoom).toBeCloseTo(15.5, 2);
+    expect(returnedCruise.pitch).toBe(55);
+
+    // 5. Sustained > 12km intercity segment also enters REGIONAL_OVERVIEW after hold expires
+    const intercity = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 110,
+        mode: 'TRANSIT',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'FIT_DURATION', seconds: 30, label: 'Fit 30s' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 28_500,
+      },
+      afterHold + CAMERA_BAND_HOLD_MS * 2 + 100
+    );
+    expect(intercity.band).toBe('REGIONAL_OVERVIEW');
+    expect(intercity.zoom).toBeCloseTo(12.6, 2);
+  });
 });
 
 describe('Stationary Jitter Collapse (12m) & Uniform 5m Arc-Length Spline', () => {
@@ -579,5 +692,114 @@ describe('GPU line-gradient Tail Shader & MapLibre stop monotonicity', () => {
     }
 
     controller.destroy();
+  });
+
+  it('resolveStabilizedCameraTargets holds steady Street-Level 3D Cruise across normal speeds and enforces 4s hysteresis for Regional Overview', () => {
+    const cam = createSpringCameraState();
+    expect(CAMERA_BAND_HOLD_MS).toBe(4000);
+    expect(CAMERA_ZOOM_SMOOTH_TIME_SEC).toBeCloseTo(2.2, 2);
+
+    // 1. Steady street-level 3D cruise across 1x, 10x, 60x, Fit 30s, and Smart-Pace turn/stop speed swings
+    const cruisePresets = [
+      { kind: 'MULTIPLIER' as const, multiplier: 1 as const, label: '1x' },
+      { kind: 'MULTIPLIER' as const, multiplier: 10 as const, label: '10x' },
+      { kind: 'MULTIPLIER' as const, multiplier: 60 as const, label: '60x' },
+      { kind: 'FIT_DURATION' as const, seconds: 30 as const, label: 'Fit 30s' },
+    ];
+    let now = 1000;
+    for (const preset of cruisePresets) {
+      for (const speedKmh of [0, 5, 38, 85, 12]) {
+        const res = resolveStabilizedCameraTargets(
+          cam,
+          {
+            speedKmh,
+            mode: speedKmh === 0 ? 'STILL' : 'DRIVING',
+            enable3D: true,
+            isDrone: false,
+            speedPreset: preset,
+            activeSegmentKind: 'ACTIVITY',
+            activeSegmentDistanceM: 4200,
+          },
+          now
+        );
+        cam.initialized = true;
+        expect(res.band).toBe('STREET_CRUISE');
+        expect(res.zoom).toBeGreaterThanOrEqual(15.2);
+        expect(res.zoom).toBeLessThanOrEqual(15.6);
+        expect(res.pitch).toBe(55);
+        now += 500;
+      }
+    }
+
+    // 2. Switching to raw 300x triggers Regional Overview (12.6z, 40°) once hold window expires
+    const afterHold = now + CAMERA_BAND_HOLD_MS + 100;
+    const regional300x = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 45,
+        mode: 'TRANSIT',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 300, label: '300x' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 3500,
+      },
+      afterHold
+    );
+    expect(regional300x.band).toBe('REGIONAL_OVERVIEW');
+    expect(regional300x.zoom).toBeCloseTo(12.6, 2);
+    expect(regional300x.pitch).toBe(40);
+
+    // 3. Immediately dropping back to 60x inside the 4s hold window MUST stay in REGIONAL_OVERVIEW (no yo-yo!)
+    const heldDuringLock = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 20,
+        mode: 'WALKING',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 60, label: '60x' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 1200,
+      },
+      afterHold + 1500
+    );
+    expect(heldDuringLock.band).toBe('REGIONAL_OVERVIEW');
+    expect(heldDuringLock.zoom).toBeCloseTo(12.6, 2);
+
+    // 4. After 4s hold expires, cleanly returns to STREET_CRUISE
+    const returnedCruise = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 20,
+        mode: 'WALKING',
+        enable3D: true,
+        isDrone: true,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 60, label: '60x' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 1200,
+      },
+      afterHold + CAMERA_BAND_HOLD_MS + 50
+    );
+    expect(returnedCruise.band).toBe('STREET_CRUISE');
+    expect(returnedCruise.zoom).toBeCloseTo(15.5, 2);
+    expect(returnedCruise.pitch).toBe(55);
+
+    // 5. Sustained > 12km intercity segment also enters REGIONAL_OVERVIEW after hold expires
+    const intercity = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 110,
+        mode: 'TRANSIT',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'FIT_DURATION', seconds: 30, label: 'Fit 30s' },
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 28_500,
+      },
+      afterHold + CAMERA_BAND_HOLD_MS * 2 + 100
+    );
+    expect(intercity.band).toBe('REGIONAL_OVERVIEW');
+    expect(intercity.zoom).toBeCloseTo(12.6, 2);
   });
 });

@@ -572,8 +572,8 @@ export function RenderStudioModal({
         </div>
 
         {/* 4-Section Tab Bar */}
-        <div className="px-3.5 pt-2.5 pb-1 shrink-0">
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl instrument-inset">
+        <div className="px-4 pt-3 pb-1 shrink-0">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -596,12 +596,12 @@ export function RenderStudioModal({
           </div>
         </div>
 
-        {/* Scrollable Active Section Controls */}
-        <div className="flex-1 overflow-y-auto obsidian-scroll px-3.5 py-2.5 space-y-3">
+        {/* Scrollable Active Section Controls — Open Hairline-Divided Hierarchy */}
+        <div className="flex-1 overflow-y-auto obsidian-scroll p-4 space-y-4">
           {activeTab === 'LENGTH' && (
             <>
               {/* Preset Pills + Custom Duration Slider (5s - 120s) */}
-              <div className="p-3 rounded-xl instrument-inset space-y-2.5">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-200">
                     Output Duration
@@ -661,11 +661,11 @@ export function RenderStudioModal({
               </div>
 
               {/* Trim Range */}
-              <div className="space-y-1.5">
+              <div className="pt-4 border-t border-white/[0.06] space-y-2">
                 <div className="text-[11px] font-medium text-slate-400">
                   Trim Range
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl instrument-inset">
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
                   {(
                     [
                       {
@@ -702,7 +702,7 @@ export function RenderStudioModal({
               </div>
 
               {/* Compress Long Stops */}
-              <div className="p-3 rounded-xl instrument-inset flex items-center justify-between gap-3">
+              <div className="pt-4 border-t border-white/[0.06] flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-medium text-slate-200">
                     Compress Long Stops
@@ -890,7 +890,7 @@ export function RenderStudioModal({
               </div>
 
               {/* 3D Buildings, Seasonal Scenery & Route Bloom */}
-              <div className="p-3 rounded-xl instrument-inset space-y-3">
+              <div className="pt-4 border-t border-white/[0.06] space-y-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <div className="text-xs font-medium text-slate-200">
@@ -911,7 +911,7 @@ export function RenderStudioModal({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
                   <div>
                     <div className="text-xs font-medium text-slate-200">
                       3D Seasonal Scenery &amp; Particles
@@ -933,7 +933,7 @@ export function RenderStudioModal({
                   />
                 </div>
 
-                <div className="pt-2.5 border-t border-white/[0.07] space-y-1.5">
+                <div className="pt-3 border-t border-white/[0.06] space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-300">Route Bloom Intensity</span>
                     <span
@@ -1004,7 +1004,7 @@ export function RenderStudioModal({
               </div>
 
               {/* Animation Scale / Zoom Slider */}
-              <div className="p-3 rounded-xl instrument-inset space-y-1.5">
+              <div className="pt-4 border-t border-white/[0.06] space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-200">
                     Animation Scale / Zoom

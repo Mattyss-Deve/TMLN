@@ -259,7 +259,7 @@ export function SettingsModal({
 
           {/* 3-Tab Segmented Top Bar: General | Graphics | Sounds */}
           <div className="px-4 pt-3 pb-1">
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl instrument-inset">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
               {(
                 [
                   { id: 'GENERAL', label: 'General', icon: Sliders },
@@ -386,9 +386,9 @@ export function SettingsModal({
                 </div>
 
                 {/* Measurement Units */}
-                <div className="space-y-2">
+                <div className="pt-4 border-t border-white/[0.06] space-y-2">
                   <div className="text-xs font-medium text-slate-300">Units</div>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl instrument-inset">
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
                     {(
                       [
                         { id: 'METRIC', label: 'Metric', sub: 'km • km/h' },
@@ -425,45 +425,40 @@ export function SettingsModal({
                 </div>
 
                 {/* Restore Deleted Days */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-300">
-                    Saved day edits
-                  </div>
-                  <div className="p-3.5 rounded-xl instrument-inset flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-100">
-                        Restore Deleted Days
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        {deletedDayCount > 0
-                          ? `${deletedDayCount} hidden ${
-                              deletedDayCount === 1 ? 'day' : 'days'
-                            } stored safely on-device`
-                          : 'No hidden days · Favorites & renames persist across updates'}
-                      </div>
+                <div className="pt-4 border-t border-white/[0.06] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-100">
+                      Restore Deleted Days
                     </div>
-                    <button
-                      type="button"
-                      disabled={deletedDayCount === 0}
-                      onClick={onRestoreDeletedDays}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap active:scale-[0.97] transition-all disabled:opacity-40"
-                      style={{
-                        backgroundColor:
-                          deletedDayCount > 0
-                            ? activeAccent.softBg
-                            : 'rgba(255,255,255,0.03)',
-                        borderColor:
-                          deletedDayCount > 0
-                            ? activeAccent.border
-                            : 'rgba(255,255,255,0.08)',
-                        color:
-                          deletedDayCount > 0 ? activeAccent.text : '#64748b',
-                      }}
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Restore</span>
-                    </button>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {deletedDayCount > 0
+                        ? `${deletedDayCount} hidden ${
+                            deletedDayCount === 1 ? 'day' : 'days'
+                          } stored safely on-device`
+                        : 'No hidden days · Favorites & renames persist across updates'}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    disabled={deletedDayCount === 0}
+                    onClick={onRestoreDeletedDays}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap active:scale-[0.97] transition-all disabled:opacity-40"
+                    style={{
+                      backgroundColor:
+                        deletedDayCount > 0
+                          ? activeAccent.softBg
+                          : 'rgba(255,255,255,0.03)',
+                      borderColor:
+                        deletedDayCount > 0
+                          ? activeAccent.border
+                          : 'rgba(255,255,255,0.08)',
+                      color:
+                        deletedDayCount > 0 ? activeAccent.text : '#64748b',
+                    }}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restore</span>
+                  </button>
                 </div>
               </>
             )}
@@ -611,8 +606,8 @@ export function SettingsModal({
                     })}
                   </div>
 
-                  {/* Solar Day/Night Sync (Moved from General) */}
-                  <div className="p-3 rounded-xl instrument-inset flex items-center justify-between gap-3">
+                  {/* Solar Day/Night Sync */}
+                  <div className="pt-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-medium text-slate-100">
@@ -644,12 +639,12 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {/* World & Architecture Toggles (6 toggles, each with animated Preview chip) */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-300">
+                {/* World & Architecture Toggles (Open Hairline-Divided Section) */}
+                <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     World &amp; Architecture
                   </div>
-                  <div className="p-3 rounded-xl instrument-inset space-y-3">
+                  <div className="space-y-3">
                     {/* 1. 3D Buildings & Night Windows */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -923,14 +918,15 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {/* Visual Intensity Sliders (4 sliders, each with animated Preview chip) */}
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-300">
+                {/* Visual Intensity Sliders (Open Hairline-Divided Section) */}
+                <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Visual Intensity
                   </div>
 
-                  {/* 7. Route Line Width (2px - 8px, moved from General) */}
-                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                  <div className="divide-y divide-white/[0.06]">
+                  {/* 7. Route Line Width (2px - 8px) */}
+                  <div className="py-3 first:pt-1 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-slate-100">
@@ -963,7 +959,7 @@ export function SettingsModal({
                   </div>
 
                   {/* 8. Route Glow & Bloom (0% - 150%) */}
-                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                  <div className="py-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-slate-100">
@@ -1005,7 +1001,7 @@ export function SettingsModal({
                   </div>
 
                   {/* 9. Weather Particle Density (Off - 150%) */}
-                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                  <div className="py-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-slate-100">
@@ -1044,7 +1040,7 @@ export function SettingsModal({
                   </div>
 
                   {/* 10. Night Darkness & Street Glow (50% - 130%) */}
-                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                  <div className="py-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-slate-100">
@@ -1079,7 +1075,7 @@ export function SettingsModal({
                   </div>
 
                   {/* 11. Mist & Cloud Shadow Intensity (0% - 100%) */}
-                  <div className="p-3 rounded-xl instrument-inset space-y-2">
+                  <div className="py-3 last:pb-0 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-slate-100">
@@ -1119,14 +1115,15 @@ export function SettingsModal({
                       style={{ accentColor: activeAccent.primary }}
                     />
                   </div>
+                  </div>
                 </div>
               </>
             )}
 
             {activeTab === 'SOUNDS' && (
               <>
-                {/* Master Audio & Volume */}
-                <div className="p-3.5 rounded-xl instrument-inset space-y-3">
+                {/* Master Audio & Volume (Open Hairline Section) */}
+                <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-slate-100">
@@ -1149,7 +1146,7 @@ export function SettingsModal({
                     />
                   </div>
 
-                  <div className="pt-2.5 border-t border-white/[0.07] space-y-1.5">
+                  <div className="pt-3 border-t border-white/[0.06] space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-300">Master Volume</span>
                       <span
@@ -1175,8 +1172,8 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {/* Tactile Haptics & Procedural Audio Channels */}
-                <div className="p-3.5 rounded-xl instrument-inset space-y-3">
+                {/* Tactile Haptics & Procedural Audio Channels (Open Hairline Section) */}
+                <div className="pt-4 border-t border-white/[0.06] space-y-3">
                   {/* Watch-Crown Haptics (Moved from General) */}
                   <div className="flex items-center justify-between gap-3">
                     <div>
