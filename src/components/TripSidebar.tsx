@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
-  CalendarDays,
   Camera,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronUp,
   Compass,
   Database,
@@ -17,7 +15,6 @@ import {
   Pencil,
   Play,
   Plus,
-  Route,
   Search,
   Sparkles,
   Star,
@@ -197,21 +194,21 @@ function computeWheelRowMetrics(absDist: number): { opacity: number; scale: numb
   if (absDist <= 1) {
     const t = (absDist - 0.08) / 0.92;
     return {
-      opacity: 1 - t * (1 - 0.65),
-      scale: 1.04 - t * (1.04 - 0.94),
+      opacity: 1 - t * (1 - 0.78),
+      scale: 1.04 - t * (1.04 - 0.95),
     };
   }
   if (absDist <= 2) {
     const t = absDist - 1;
     return {
-      opacity: 0.65 - t * (0.65 - 0.38),
-      scale: 0.94 - t * (0.94 - 0.86),
+      opacity: 0.78 - t * (0.78 - 0.55),
+      scale: 0.95 - t * (0.95 - 0.88),
     };
   }
   const t = Math.min(1, absDist - 2);
   return {
-    opacity: 0.38 - t * (0.38 - 0.18),
-    scale: 0.86 - t * (0.86 - 0.78),
+    opacity: 0.55 - t * (0.55 - 0.36),
+    scale: 0.88 - t * (0.88 - 0.82),
   };
 }
 
@@ -286,16 +283,14 @@ function DayAreaMiniMap({
       };
     });
 
-    const centerLat = midLat.toFixed(2);
-    const centerLng = ((west + east) / 2).toFixed(2);
     const contextLabel =
       visits.length >= 2
         ? `${visits[0].label} → ${visits[visits.length - 1].label}`
         : visits.length === 1
           ? visits[0].label
-          : `${centerLat}°, ${centerLng}°`;
+          : 'Route corridor';
 
-    return { paths, startPt, endPt, visits, contextLabel, centerLat, centerLng };
+    return { paths, startPt, endPt, visits, contextLabel };
   }, [preview, nicknames, geocodeCache]);
 
   return (
@@ -443,18 +438,13 @@ function DayAreaMiniMap({
         </text>
       </svg>
 
-      {/* Bottom neighborhood context strip */}
-      <div className="absolute inset-x-0 bottom-0 px-3 pt-4 pb-2 bg-gradient-to-t from-[#050810]/95 via-[#050810]/70 to-transparent flex items-center justify-between gap-2 text-[11px]">
-        <span className="truncate text-slate-200 font-medium">
+      {/* Clean Full-Width Route Label Caption (no raw coordinates) */}
+      <div className="absolute inset-x-0 bottom-0 px-3 pt-5 pb-2 bg-gradient-to-t from-[#050810]/95 via-[#050810]/70 to-transparent">
+        <div className="w-full truncate text-[11.5px] text-slate-100 font-medium">
           {loading && !projected
             ? 'Loading route preview...'
             : projected?.contextLabel || 'Route corridor'}
-        </span>
-        {projected && (
-          <span className="font-mono tabular-nums text-[9.5px] text-slate-400 shrink-0">
-            {projected.centerLat}°, {projected.centerLng}°
-          </span>
-        )}
+        </div>
       </div>
 
       {loading && !projected && (
@@ -917,31 +907,30 @@ export function TripSidebar({
         className="hidden"
       />
 
-      {/* Row 1: Clean Segmented Days / Trips Switcher + Crisp Icon-Only Utility Actions */}
-      <div className="px-3.5 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Row 1: Zero-Overlap Segmented Pill (Days | Trips) + 32px Circular Icon Actions */}
+      <div className="px-3 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
+        <div className="flex items-center shrink-0">
           {index ? (
-            <div className="flex items-center p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.07]">
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.08] shrink-0">
               <button
                 type="button"
                 onClick={() => onViewModeChange('DAY')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all border"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums whitespace-nowrap transition-all border shrink-0"
                 style={{
                   backgroundColor: viewMode === 'DAY' ? accent.softBg : 'transparent',
                   borderColor: viewMode === 'DAY' ? accent.border : 'transparent',
                   color: viewMode === 'DAY' ? accent.text : '#94a3b8',
                 }}
               >
-                <CalendarDays className="w-3.5 h-3.5" />
                 <span>Days</span>
-                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
+                <span className="font-mono text-[11px] opacity-85 tabular-nums">
                   {index.days.filter((d) => !isDayDeleted(userDaysMeta, d)).length}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => onViewModeChange('JOURNEY')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all border"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums whitespace-nowrap transition-all border shrink-0"
                 style={{
                   backgroundColor:
                     viewMode === 'JOURNEY' ? accent.softBg : 'transparent',
@@ -950,15 +939,14 @@ export function TripSidebar({
                   color: viewMode === 'JOURNEY' ? accent.text : '#94a3b8',
                 }}
               >
-                <Route className="w-3.5 h-3.5" />
                 <span>Trips</span>
-                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
+                <span className="font-mono text-[11px] opacity-85 tabular-nums">
                   {index.journeys.filter((j) => !isDayDeleted(userDaysMeta, j)).length}
                 </span>
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 shrink-0">
               <div
                 className="w-7 h-7 rounded-lg border flex items-center justify-center shrink-0"
                 style={{
@@ -968,21 +956,29 @@ export function TripSidebar({
               >
                 <Compass className="w-4 h-4" style={{ color: accent.primary }} />
               </div>
-              <h1 className="text-sm font-semibold tracking-tight text-white truncate">
+              <h1 className="text-sm font-semibold tracking-tight text-white">
                 ChronoMap
               </h1>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {index && (
             <>
               <button
                 type="button"
                 onClick={() => setSearchOpen((v) => !v)}
-                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
-                style={searchOpen ? { color: accent.primary } : undefined}
+                className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
+                style={
+                  searchOpen
+                    ? {
+                        color: accent.text,
+                        backgroundColor: accent.softBg,
+                        borderColor: accent.border,
+                      }
+                    : undefined
+                }
                 title="Search dates or places"
                 aria-label="Search dates or places"
               >
@@ -991,7 +987,7 @@ export function TripSidebar({
               <button
                 type="button"
                 onClick={onOpenStatsModal}
-                className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
+                className="relative w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
                 title={
                   isPro
                     ? 'All-Time Stats & Heatmap'
@@ -1010,25 +1006,8 @@ export function TripSidebar({
               </button>
               <button
                 type="button"
-                onClick={onOpenPhotoImport}
-                className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
-                title="Photo memories & co-import"
-                aria-label="Photo memories and co-import"
-              >
-                <ImageIcon className="w-4 h-4" />
-                {pendingPhotoCount > 0 && (
-                  <span
-                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400"
-                    title={`${pendingPhotoCount} photo${
-                      pendingPhotoCount === 1 ? '' : 's'
-                    } pending triage`}
-                  />
-                )}
-              </button>
-              <button
-                type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
+                className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
                 title="Import Google Timeline JSON"
                 aria-label="Import Google Timeline JSON"
               >
@@ -1039,14 +1018,41 @@ export function TripSidebar({
           <button
             type="button"
             onClick={onToggleOpen}
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all"
+            className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
             aria-label="Close day selector"
             title="Close day selector"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       </div>
+
+      {/* Dedicated Full-Width Slide-Open Search Bar Row directly beneath Header */}
+      {index && searchOpen && (
+        <div className="px-3 py-2 border-b border-white/[0.06] bg-white/[0.02]">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search places, dates, or modes..."
+              className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-white/[0.05] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Parsing Progress Strip (if active) */}
       {(isParsing || isRestoringCache) && (
@@ -1091,9 +1097,9 @@ export function TripSidebar({
         </div>
       )}
 
-      {/* Row 2: Single Horizontal Pill Strip (All, Favorites, On This Day, Longest, Month ▾) */}
+      {/* Row 2: Single Horizontal Pill Strip (All, Favorites, On This Day, Longest, Month ▾, Photos) */}
       {index && (
-        <div className="px-3.5 py-2 border-b border-white/[0.06] space-y-2">
+        <div className="px-3 py-2 border-b border-white/[0.06]">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {filterChips.map((chip) => {
               const active = discoveryFilter === chip.id;
@@ -1159,31 +1165,20 @@ export function TripSidebar({
                 />
               </label>
             )}
-          </div>
 
-          {/* Optional Expandable Search Input */}
-          {searchOpen && (
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by place, date, or mode..."
-                className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                  aria-label="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+            <button
+              type="button"
+              onClick={onOpenPhotoImport}
+              className="relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border border-white/[0.07] bg-white/[0.03] text-slate-300 hover:text-white active:scale-[0.98] transition-all shrink-0"
+              title="Photo memories & co-import"
+            >
+              <ImageIcon className="w-3 h-3" style={{ color: accent.primary }} />
+              <span>Photos</span>
+              {pendingPhotoCount > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
               )}
-            </div>
-          )}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1265,19 +1260,19 @@ export function TripSidebar({
 
             {/* 3D Scroll-Snap Drum Viewport */}
             <div className="relative flex-1 min-h-0 overflow-hidden">
-              {/* Top & Bottom Cylindrical Depth Fade Gradients */}
+              {/* Subtle Top & Bottom Cylindrical Depth Fade Gradients */}
               <div
-                className="pointer-events-none absolute inset-x-0 top-0 h-16 z-10"
+                className="pointer-events-none absolute inset-x-0 top-0 h-10 z-10"
                 style={{
                   background:
-                    'linear-gradient(to bottom, rgba(7,10,17,0.96) 0%, rgba(7,10,17,0.45) 55%, rgba(7,10,17,0) 100%)',
+                    'linear-gradient(to bottom, rgba(7,10,17,0.68) 0%, rgba(7,10,17,0.22) 55%, rgba(7,10,17,0) 100%)',
                 }}
               />
               <div
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-16 z-10"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-10 z-10"
                 style={{
                   background:
-                    'linear-gradient(to top, rgba(7,10,17,0.96) 0%, rgba(7,10,17,0.45) 55%, rgba(7,10,17,0) 100%)',
+                    'linear-gradient(to top, rgba(7,10,17,0.68) 0%, rgba(7,10,17,0.22) 55%, rgba(7,10,17,0) 100%)',
                 }}
               />
 

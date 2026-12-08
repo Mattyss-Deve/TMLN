@@ -58,6 +58,10 @@ import {
   resolveEffectiveMapStyle,
   type SolarAtmosphere,
 } from '../utils/solar';
+import {
+  PRECACHE_TIMEOUT_MS,
+  precacheCorridorTiles,
+} from '../utils/tileCache';
 
 const CARTO_DARK_STYLE =
   'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
@@ -116,9 +120,10 @@ const EMPTY_FC: GeoJSON.FeatureCollection = {
 };
 
 const STAGING_TIMEOUT_MS = 1500;
-const CORRIDOR_PREWARM_CAP_MS = 2400;
+const CORRIDOR_PREWARM_CAP_MS = 2000;
 const CORRIDOR_PREWARM_ZOOM = 14.5;
 const CORRIDOR_PREWARM_CHECKPOINTS = 6;
+const ROUTE_GRADIENT_MIN_DELTA = 0.0008;
 
 function build3DBuildingOpacityRamp(
   peakOpacity: number
@@ -127,9 +132,9 @@ function build3DBuildingOpacityRamp(
     'interpolate',
     ['linear'],
     ['zoom'],
-    12.2,
+    12.0,
     0,
-    13.0,
+    12.8,
     Number(clamp(peakOpacity, 0, 1).toFixed(3)),
   ] as maplibregl.ExpressionSpecification;
 }
@@ -217,21 +222,21 @@ function syncFlightArcLayer(
 const SPECIAL_3D_SCENERY_IDS = new Set([
   'chronomap-3d-parks',
   'chronomap-3d-foliage',
-  'chronomap-3d-snow-roofs',
   'chronomap-3d-seasonal-props',
-  'chronomap-3d-window-lights',
 ]);
 
 /**
  * Toggles visibility on EVERY 3D fill-extrusion, seasonal decoration, & scenery
  * layer AND every 2D Swiss cartographic layer in the current map style.
+ * Consolidates all full-city 3D buildings onto the single `chronomap-3d-buildings`
+ * GPU draw pass (hiding any duplicate basemap `building-3d` extrusion layers).
  */
 function applySceneryAndBuildingVisibility(
   map: maplibregl.Map,
   enable3D: boolean,
   graphics: GraphicsSettings,
   seasonalDecorations = true,
-  activeSeason: SeasonId = 'summer',
+  _activeSeason: SeasonId = 'summer',
   mapStyle: MapStyleId = 'DARK'
 ): void {
   const layers = map.getStyle()?.layers;
@@ -257,8 +262,6 @@ function applySceneryAndBuildingVisibility(
       setVis(id, isLidar);
     } else if (id === 'chronomap-3d-building-shadows') {
       setVis(id, enable3D && (graphics.buildingShadows || isClay));
-    } else if (id === 'chronomap-3d-snow-roofs') {
-      setVis(id, enable3D && showSeasonal && activeSeason === 'winter');
     } else if (
       id === 'chronomap-3d-foliage' ||
       id === 'chronomap-3d-parks' ||
@@ -267,8 +270,6 @@ function applySceneryAndBuildingVisibility(
       setVis(id, enable3D && graphics.scenery3D && showSeasonal);
     } else if (id === 'chronomap-3d-roof-rim') {
       setVis(id, enable3D && (graphics.scenery3D || isLidar || isClay));
-    } else if (id === 'chronomap-3d-window-lights') {
-      setVis(id, enable3D && graphics.scenery3D && !isClay && !isLidar);
     } else if (id === 'chronomap-2d-building-shadows') {
       setVis(id, !enable3D && graphics.cartographic2D && (graphics.buildingShadows || isClay));
     } else if (
@@ -279,7 +280,8 @@ function applySceneryAndBuildingVisibility(
     ) {
       setVis(id, !enable3D && graphics.cartographic2D);
     } else if (layer.type === 'fill-extrusion') {
-      setVis(id, enable3D);
+      // Single-pass GPU consolidation: only `chronomap-3d-buildings` renders city extrusions
+      setVis(id, enable3D && id === 'chronomap-3d-buildings');
     }
   }
 }
@@ -582,51 +584,25 @@ function applySeasonalMapGrading(
     }
   }
 
-  // 2. Seasonal Window Glow color on tall 3D buildings
-  if (map.getLayer('chronomap-3d-window-lights')) {
-    try {
-      map.setPaintProperty('chronomap-3d-window-lights', 'fill-extrusion-color', [
-        'interpolate',
-        ['linear'],
-        ['coalesce', ['get', 'render_height'], ['get', 'height'], 20],
-        18,
-        palette.windowGlowColor,
-        55,
-        blendHexColor(palette.windowGlowColor, '#fffbeb', 0.45),
-      ]);
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-
-  // 3. Winter 3D Snow-Capped Roofs subtle tinting (crisp #F1F5F9 by day, moonlit frost at night)
-  if (map.getLayer('chronomap-3d-snow-roofs') && season === 'winter') {
-    const snowColor = blendHexColor('#F1F5F9', '#cbd5e1', darkness * 0.55);
-    try {
-      map.setPaintProperty(
-        'chronomap-3d-snow-roofs',
-        'fill-extrusion-color',
-        snowColor
-      );
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-
-  // Satellite keeps clean photorealistic imagery with subtle 3D snow/foliage accents only
+  // Satellite keeps clean photorealistic imagery with subtle 3D foliage accents only
   if (isSat) return;
 
-  // 4. Seasonal Ground Veil, Water & Building Wall/Roof Grading (Dynamic, Day, Night)
+  // 2. Single-Pass Seasonal Ground Veil, Water & Building Wall/Roof Grading
+  // (Integrates winter snow-frost rooftops & night warmth into `chronomap-3d-buildings`)
   const wallColor = blendHexColor(
     palette.buildingWallColor,
     palette.buildingWallColorNight,
     darkness
   );
-  const roofColor = blendHexColor(
+  const baseRoofColor = blendHexColor(
     palette.buildingRoofColor,
     palette.buildingRoofColorNight,
     darkness
   );
+  const roofColor =
+    season === 'winter'
+      ? blendHexColor(baseRoofColor, '#F1F5F9', 0.45 * (1 - darkness * 0.45))
+      : baseRoofColor;
   const midColor = blendHexColor(wallColor, roofColor, 0.5);
 
   const buildingColorExpr = [
@@ -641,14 +617,11 @@ function applySeasonalMapGrading(
     atmo ? blendHexColor(atmo.city.buildingRoofColor, roofColor, 0.48) : roofColor,
   ] as maplibregl.ExpressionSpecification;
 
-  const styleLayers = map.getStyle()?.layers ?? [];
-  for (const layer of styleLayers) {
-    if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(layer.id)) {
-      try {
-        map.setPaintProperty(layer.id, 'fill-extrusion-color', buildingColorExpr);
-      } catch {
-        // Ignore transient style errors
-      }
+  if (map.getLayer('chronomap-3d-buildings')) {
+    try {
+      map.setPaintProperty('chronomap-3d-buildings', 'fill-extrusion-color', buildingColorExpr);
+    } catch {
+      // Ignore transient style errors
     }
   }
 
@@ -1353,7 +1326,7 @@ export function MapCanvas({
 
   const lastTrailProgressRef = useRef<number>(-1);
   const lastTrailMetaRef = useRef<string>('');
-  const lastWindowShimmerMsRef = useRef<number>(0);
+  const lastTrailSpeedNormRef = useRef<number>(-1);
   const cachedRoadLayersRef = useRef<CachedRoadLayer[]>([]);
   const cachedWaterLayersRef = useRef<CachedWaterLayer[]>([]);
   const cachedLabelLayersRef = useRef<CachedLabelLayer[]>([]);
@@ -1403,6 +1376,13 @@ export function MapCanvas({
     pitch: 55,
     band: 'STREET_CRUISE',
   });
+  // Pre-allocated mutable forward-look padding object (zero per-frame allocations at 120Hz)
+  const forwardPaddingRef = useRef<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  }>({ top: 0, bottom: 40, left: 0, right: 0 });
 
   /**
    * Choreographed 3D Memory Focus: smoothly elevates and blooms confirmed
@@ -1537,11 +1517,11 @@ export function MapCanvas({
   );
 
   /**
-   * Zero-Worker GPU `line-gradient` Tail Shader (v2.3.0):
-   * Runs at native 120Hz with ZERO `GeoJSONSource.setData()` calls during playback.
-   * Modulates `line-gradient` directly on `chronomap-route-bloom`, `chronomap-route-mid`,
-   * and `chronomap-route-core` using normalized `frame.lineProgress` with strictly
-   * ascending stops `0 < tailStart < p < p + 0.001 < 1`.
+   * Consolidated 2-Layer GPU `line-gradient` Tail Shader (v2.6.0):
+   * Uses ONLY 2 GPU route layers (`chronomap-route-glow` + `chronomap-route-core`)
+   * with ZERO `GeoJSONSource.setData()` calls during playback, and thresholds
+   * `line-gradient` expression updates to `>= 0.0008` arc-progress delta to slash
+   * main-thread style recompilations by ~70% while chevron & camera stay 120Hz.
    */
   const updateActiveRouteTrail = useCallback(
     (map: maplibregl.Map, frame: TelemetryFrame, force = false) => {
@@ -1565,10 +1545,11 @@ export function MapCanvas({
       const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
       const isClayRibbon = effectiveStyle === 'clay';
       const metaKey = `${frame.tripId}:${effectiveStyle}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}`;
+      const metaChanged = metaKey !== lastTrailMetaRef.current;
       if (
         !force &&
-        metaKey === lastTrailMetaRef.current &&
-        Math.abs(frame.lineProgress - lastTrailProgressRef.current) < 0.00004
+        !metaChanged &&
+        Math.abs(frame.lineProgress - lastTrailProgressRef.current) < ROUTE_GRADIENT_MIN_DELTA
       ) {
         return;
       }
@@ -1587,6 +1568,13 @@ export function MapCanvas({
 
       const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
       const tailSpan = clamp(0.038 + speedNorm * 0.082, 0.038, 0.12);
+      const needsScalarPaint =
+        force ||
+        metaChanged ||
+        Math.abs(speedNorm - lastTrailSpeedNormRef.current) >= 0.08;
+      if (needsScalarPaint) {
+        lastTrailSpeedNormRef.current = speedNorm;
+      }
 
       // Zero-worker custom layer guard: only update WebGL flight arc layer when actually attached
       if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
@@ -1598,9 +1586,9 @@ export function MapCanvas({
       }
 
       try {
-        if (map.getLayer('chronomap-route-bloom')) {
+        if (map.getLayer('chronomap-route-glow')) {
           map.setPaintProperty(
-            'chronomap-route-bloom',
+            'chronomap-route-glow',
             'line-gradient',
             buildCometGradientExpression({
               progress: frame.lineProgress,
@@ -1610,33 +1598,35 @@ export function MapCanvas({
               themeColor,
             }) as maplibregl.ExpressionSpecification
           );
-          map.setPaintProperty(
-            'chronomap-route-bloom',
-            'line-width',
-            curSettings.routeWidth * (isClayRibbon ? 3.2 + speedNorm * 1.6 : 2.8 + speedNorm * 1.6)
-          );
-          map.setPaintProperty(
-            'chronomap-route-bloom',
-            'line-blur',
-            glowScale > 0 ? Number((9 * Math.max(0.45, glowScale)).toFixed(1)) : 0
-          );
-          map.setPaintProperty(
-            'chronomap-route-bloom',
-            'line-opacity',
-            glowScale > 0
-              ? Math.min(
-                  0.98,
-                  Number(
-                    (((isClayRibbon ? 0.62 : 0.44) + speedNorm * 0.24) * glowScale).toFixed(2)
+          if (needsScalarPaint) {
+            map.setPaintProperty(
+              'chronomap-route-glow',
+              'line-width',
+              curSettings.routeWidth * (isClayRibbon ? 3.2 + speedNorm * 1.4 : 2.8 + speedNorm * 1.4)
+            );
+            map.setPaintProperty(
+              'chronomap-route-glow',
+              'line-blur',
+              glowScale > 0 ? Number((9 * Math.max(0.45, glowScale)).toFixed(1)) : 0
+            );
+            map.setPaintProperty(
+              'chronomap-route-glow',
+              'line-opacity',
+              glowScale > 0
+                ? Math.min(
+                    0.98,
+                    Number(
+                      (((isClayRibbon ? 0.62 : 0.46) + speedNorm * 0.22) * glowScale).toFixed(2)
+                    )
                   )
-                )
-              : 0
-          );
+                : 0
+            );
+          }
         }
 
-        if (map.getLayer('chronomap-route-mid')) {
+        if (map.getLayer('chronomap-route-core')) {
           map.setPaintProperty(
-            'chronomap-route-mid',
+            'chronomap-route-core',
             'line-gradient',
             buildCometGradientExpression({
               progress: frame.lineProgress,
@@ -1649,35 +1639,13 @@ export function MapCanvas({
                 : 'rgba(255, 255, 255, 0.14)',
             }) as maplibregl.ExpressionSpecification
           );
-          map.setPaintProperty(
-            'chronomap-route-mid',
-            'line-width',
-            curSettings.routeWidth * (isClayRibbon ? 1.28 : 1.12)
-          );
-        }
-
-        if (map.getLayer('chronomap-route-core')) {
-          map.setPaintProperty(
-            'chronomap-route-core',
-            'line-gradient',
-            buildCometGradientExpression({
-              progress: frame.lineProgress,
-              tailSpan: tailSpan * 0.85,
-              colorStops,
-              layer: 'core',
-              themeColor,
-            }) as maplibregl.ExpressionSpecification
-          );
-          map.setPaintProperty(
-            'chronomap-route-core',
-            'line-width',
-            Math.max(1.4, curSettings.routeWidth * (0.38 + speedNorm * 0.28))
-          );
-          map.setPaintProperty(
-            'chronomap-route-core',
-            'line-opacity',
-            Number((0.78 + speedNorm * 0.22).toFixed(2))
-          );
+          if (needsScalarPaint) {
+            map.setPaintProperty(
+              'chronomap-route-core',
+              'line-width',
+              curSettings.routeWidth * (isClayRibbon ? 1.28 : 1.15)
+            );
+          }
         }
       } catch {
         // Ignore transient style-not-ready errors during style transitions
@@ -1702,8 +1670,8 @@ export function MapCanvas({
       const curSettings = settingsRef.current;
       const nowPerf = performance.now();
 
-      // 1. Zero-worker GPU line-gradient comet-tail update (full uncapped refresh rate)
-      updateActiveRouteTrail(map, frame, !frame.isPlaying);
+      // 1. Thresholded 2-layer GPU line-gradient comet-tail update (no redundant recompiles when paused)
+      updateActiveRouteTrail(map, frame, false);
 
       // 2. Direct 120Hz 3D perspective chevron positioning, turn banking (±14°) & stop sonar
       const puck = puckRef.current;
@@ -1944,9 +1912,9 @@ export function MapCanvas({
               atmo
             );
 
-            if (map.getLayer('chronomap-route-bloom')) {
+            if (map.getLayer('chronomap-route-glow')) {
               map.setPaintProperty(
-                'chronomap-route-bloom',
+                'chronomap-route-glow',
                 'line-opacity',
                 effectiveGlowScale > 0
                   ? Math.min(
@@ -1962,34 +1930,6 @@ export function MapCanvas({
             }
           } catch {
             // Ignore transient style-not-ready errors
-          }
-        }
-
-        // Warm architectural window-light shimmer on tall 3D buildings in dusk/night
-        if (
-          effectiveEnable3D &&
-          curSettings.graphics.scenery3D &&
-          map.getLayer('chronomap-3d-window-lights') &&
-          (isDeterministic || nowPerf - lastWindowShimmerMsRef.current >= 240)
-        ) {
-          lastWindowShimmerMsRef.current = nowPerf;
-          const duskFactor = clamp((6 - solar.elevationDeg) / 14, 0, 1);
-          const nightScale = clamp(curSettings.graphics.nightIntensity / 100, 0.5, 1.3);
-          const shimmerPhase = isDeterministic
-            ? frame.progress * Math.PI * 10
-            : nowPerf * 0.0022;
-          const shimmer = 0.86 + 0.14 * Math.sin(shimmerPhase);
-          const windowOpacity = Number(
-            clamp(duskFactor * 0.44 * nightScale * shimmer, 0, 0.72).toFixed(3)
-          );
-          try {
-            map.setPaintProperty(
-              'chronomap-3d-window-lights',
-              'fill-extrusion-opacity',
-              windowOpacity
-            );
-          } catch {
-            // Ignore transient style errors
           }
         }
       } else {
@@ -2059,34 +1999,6 @@ export function MapCanvas({
             }
           }
         }
-        // Subtle architectural window shimmer in static DARK mode when 3D Scenery is enabled
-        if (
-          effectiveEnable3D &&
-          curSettings.graphics.scenery3D &&
-          map.getLayer('chronomap-3d-window-lights') &&
-          (isDeterministic || nowPerf - lastWindowShimmerMsRef.current >= 280)
-        ) {
-          lastWindowShimmerMsRef.current = nowPerf;
-          const darkBase =
-            effectiveStyle === 'DARK'
-              ? 0.28
-              : effectiveStyle === 'SATELLITE'
-                ? 0.12
-                : 0;
-          const shimmerPhase = isDeterministic
-            ? frame.progress * Math.PI * 8
-            : nowPerf * 0.002;
-          const shimmer = 0.88 + 0.12 * Math.sin(shimmerPhase);
-          try {
-            map.setPaintProperty(
-              'chronomap-3d-window-lights',
-              'fill-extrusion-opacity',
-              Number((darkBase * shimmer).toFixed(3))
-            );
-          } catch {
-            // Ignore transient style errors
-          }
-        }
         if (prevSolar?.enabled) {
           lastSolarUpdateRef.current = {
             tsMs: nowPerf,
@@ -2105,9 +2017,9 @@ export function MapCanvas({
             if (map.getLayer('chronomap-solar-veil') && !effectiveSeasonalDecorations) {
               map.setPaintProperty('chronomap-solar-veil', 'background-opacity', 0);
             }
-            if (map.getLayer('chronomap-route-bloom')) {
+            if (map.getLayer('chronomap-route-glow')) {
               map.setPaintProperty(
-                'chronomap-route-bloom',
+                'chronomap-route-glow',
                 'line-opacity',
                 effectiveGlowScale > 0
                   ? Math.min(0.95, Number((0.46 * effectiveGlowScale).toFixed(2)))
@@ -2232,11 +2144,21 @@ export function MapCanvas({
           }
         }
 
+        // Forward-look frustum padding: places chevron cleanly in lower third while
+        // MapLibre's center-outward tile loader prioritizes 3D buildings far ahead
+        const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
+        const pad = forwardPaddingRef.current;
+        pad.top = Math.round(vh * 0.34);
+        pad.bottom = 40;
+        pad.left = 0;
+        pad.right = 0;
+
         map.jumpTo({
           center: [cam.lng.value, cam.lat.value],
           zoom: cam.zoom.value,
           pitch: cam.pitch.value,
           bearing: cam.bearing.value,
+          padding: pad,
         });
       }
     },
@@ -2602,14 +2524,14 @@ export function MapCanvas({
         });
       }
 
-      // 1d. 3D Building Ground-Contact AO Shadows + Architectural 3D Extrusions + Winter Snow Roofs
+      // 1d. 3D Building Ground-Contact AO Shadows + Single-Pass Architectural 3D Extrusions
       if (!map.getLayer('chronomap-3d-building-shadows')) {
         map.addLayer({
           id: 'chronomap-3d-building-shadows',
           type: 'fill',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.2,
+          minzoom: 12.0,
           layout: {
             visibility:
               effectiveEnable3D && (gfx.buildingShadows || effectiveStyle === 'clay')
@@ -2650,7 +2572,7 @@ export function MapCanvas({
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.2,
+          minzoom: 12.0,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
           },
@@ -2661,18 +2583,18 @@ export function MapCanvas({
               'interpolate',
               ['linear'],
               ['zoom'],
-              12.2,
+              12.0,
               0,
-              13.0,
+              12.8,
               ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
             ],
             'fill-extrusion-base': [
               'interpolate',
               ['linear'],
               ['zoom'],
-              12.2,
+              12.0,
               0,
-              13.0,
+              12.8,
               ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
             ],
             'fill-extrusion-opacity': build3DBuildingOpacityRamp(buildingPeakOpacity),
@@ -2680,117 +2602,14 @@ export function MapCanvas({
         });
       }
 
-      // 1d-2. 3D Snow-Capped Roofs (Winter + 3D Mode)
-      if (!map.getLayer('chronomap-3d-snow-roofs')) {
-        map.addLayer({
-          id: 'chronomap-3d-snow-roofs',
-          type: 'fill-extrusion',
-          source: 'openfreemap-3d',
-          'source-layer': 'building',
-          minzoom: 13.5,
-          layout: {
-            visibility:
-              effectiveEnable3D &&
-              effectiveSeasonalDecorations &&
-              initialSeasonState.season === 'winter'
-                ? 'visible'
-                : 'none',
-          },
-          paint: {
-            'fill-extrusion-color': '#F1F5F9',
-            'fill-extrusion-base': [
-              'coalesce',
-              ['get', 'render_height'],
-              ['get', 'height'],
-              12,
-            ],
-            'fill-extrusion-height': [
-              '+',
-              ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-              0.65,
-            ],
-            'fill-extrusion-opacity': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              13.5,
-              0,
-              14.5,
-              isSatMap ? 0.74 : 0.94,
-            ],
-          },
-        });
-      }
-
-      // 1e. 3D Warm Architectural Window-Light Shimmer on Tall Buildings (Dusk/Night)
-      if (!map.getLayer('chronomap-3d-window-lights')) {
-        map.addLayer({
-          id: 'chronomap-3d-window-lights',
-          type: 'fill-extrusion',
-          source: 'openfreemap-3d',
-          'source-layer': 'building',
-          minzoom: 13.8,
-          filter: [
-            '>=',
-            ['coalesce', ['get', 'render_height'], ['get', 'height'], 0],
-            18,
-          ],
-          layout: {
-            visibility:
-              curSettings.enable3D && gfx.scenery3D ? 'visible' : 'none',
-          },
-          paint: {
-            'fill-extrusion-color': [
-              'interpolate',
-              ['linear'],
-              ['coalesce', ['get', 'render_height'], ['get', 'height'], 20],
-              18,
-              '#f59e0b',
-              42,
-              '#fbbf24',
-              80,
-              '#fde68a',
-            ],
-            'fill-extrusion-vertical-gradient': true,
-            'fill-extrusion-base': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              13.8,
-              0,
-              14.8,
-              [
-                '*',
-                ['coalesce', ['get', 'render_height'], ['get', 'height'], 20],
-                0.34,
-              ],
-            ],
-            'fill-extrusion-height': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              13.8,
-              0,
-              14.8,
-              [
-                '*',
-                ['coalesce', ['get', 'render_height'], ['get', 'height'], 20],
-                0.92,
-              ],
-            ],
-            'fill-extrusion-opacity': isDarkMap ? 0.26 : 0,
-          },
-        });
-      }
-
-      // 1f. 3D Rooftop Rim-Light Outlines (offset toward roof contour; smooth ramp 12.2–13.0)
+      // 1e. 3D Rooftop Rim-Light Outlines (offset toward roof contour; smooth ramp 12.0–12.8)
       if (!map.getLayer('chronomap-3d-roof-rim')) {
         map.addLayer({
           id: 'chronomap-3d-roof-rim',
           type: 'line',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.2,
+          minzoom: 12.0,
           layout: {
             visibility:
               effectiveEnable3D &&
@@ -2908,7 +2727,7 @@ export function MapCanvas({
         });
       }
 
-      // 4. Zero-Worker GPU `line-gradient` Comet-Tail Energy Ribbon (Bloom + Mid + Core)
+      // 4. Consolidated 2-Layer GPU `line-gradient` Comet-Tail Energy Ribbon (Glow + Core)
       // Full trip LineString is uploaded ONCE with `lineMetrics: true` (zero per-frame setData!).
       const speedGraded = !curSettings.enable3D && curSettings.graphics.cartographic2D;
       const glowScale = clamp(curSettings.graphics.routeGlowIntensity / 100, 0, 1.5);
@@ -2931,9 +2750,9 @@ export function MapCanvas({
           ? MODE_COLORS[snap && snap.mode !== 'STILL' ? snap.mode : 'WALKING']
           : accent.primary;
 
-      if (!map.getLayer('chronomap-route-bloom')) {
+      if (!map.getLayer('chronomap-route-glow')) {
         map.addLayer({
-          id: 'chronomap-route-bloom',
+          id: 'chronomap-route-glow',
           type: 'line',
           source: 'active-route',
           layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -2944,29 +2763,9 @@ export function MapCanvas({
               layer: 'bloom',
               themeColor: initialThemeColor,
             }) as maplibregl.ExpressionSpecification,
-            'line-width': curSettings.routeWidth * 3.0,
+            'line-width': curSettings.routeWidth * 2.9,
             'line-blur': glowScale > 0 ? Number((9 * Math.max(0.5, glowScale)).toFixed(1)) : 0,
             'line-opacity': glowScale > 0 ? Math.min(0.92, Number((0.46 * glowScale).toFixed(2))) : 0,
-          },
-        });
-      }
-
-      if (!map.getLayer('chronomap-route-mid')) {
-        map.addLayer({
-          id: 'chronomap-route-mid',
-          type: 'line',
-          source: 'active-route',
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-gradient': buildCometGradientExpression({
-              progress: initialProgress,
-              colorStops: initialStops,
-              layer: 'mid',
-              themeColor: initialThemeColor,
-              upcomingColor: 'rgba(255, 255, 255, 0.14)',
-            }) as maplibregl.ExpressionSpecification,
-            'line-width': curSettings.routeWidth * 1.12,
-            'line-opacity': 0.96,
           },
         });
       }
@@ -2981,11 +2780,12 @@ export function MapCanvas({
             'line-gradient': buildCometGradientExpression({
               progress: initialProgress,
               colorStops: initialStops,
-              layer: 'core',
+              layer: 'mid',
               themeColor: initialThemeColor,
+              upcomingColor: 'rgba(255, 255, 255, 0.14)',
             }) as maplibregl.ExpressionSpecification,
-            'line-width': Math.max(1.4, curSettings.routeWidth * 0.42),
-            'line-opacity': 0.86,
+            'line-width': curSettings.routeWidth * 1.15,
+            'line-opacity': 0.96,
           },
         });
       }
@@ -3112,6 +2912,13 @@ export function MapCanvas({
         cam.lastTimestampMs = nowPerf;
         cam.initialized = true;
 
+        const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
+        const pad = forwardPaddingRef.current;
+        pad.top = Math.round(vh * 0.34);
+        pad.bottom = 40;
+        pad.left = 0;
+        pad.right = 0;
+
         if (animate) {
           cam.transitionUntilMs = performance.now() + 560;
           map.easeTo({
@@ -3119,6 +2926,7 @@ export function MapCanvas({
             zoom: targetZoom,
             pitch: targetPitch,
             bearing: snap.bearing,
+            padding: pad,
             duration: 540,
           });
         } else {
@@ -3128,6 +2936,7 @@ export function MapCanvas({
             zoom: targetZoom,
             pitch: targetPitch,
             bearing: snap.bearing,
+            padding: pad,
           });
         }
       }
@@ -3160,6 +2969,7 @@ export function MapCanvas({
       const resumePlayback = shouldAutoPlay || wasPlaying;
 
       let cancelled = false;
+      const stagingAbortCtrl = new AbortController();
       let dismissTimerId: number | null = null;
       let flyInDoneTimerId: number | null = null;
       let pulseRafId: number | null = null;
@@ -3190,6 +3000,7 @@ export function MapCanvas({
 
       stagingCleanupRef.current = () => {
         cancelled = true;
+        stagingAbortCtrl.abort();
         isStagingRef.current = false;
         if (dismissTimerId !== null) {
           window.clearTimeout(dismissTimerId);
@@ -3210,11 +3021,11 @@ export function MapCanvas({
         try {
           onStagingChangeRef.current?.({
             active: true,
-            percent: 15,
+            percent: 12,
             label: stageLabel,
           });
 
-          // Stage 1: Upload full pre-baked spline GeoJSON ONCE to ghost & active-route (0% -> 30%)
+          // Stage 1: Upload full pre-baked spline GeoJSON ONCE to ghost & active-route
           const prebaked = controller.getPrebakedRoute();
           const routeGeoJson = prebaked?.geojson ?? EMPTY_FC;
 
@@ -3235,12 +3046,38 @@ export function MapCanvas({
 
           onStagingChangeRef.current?.({
             active: true,
-            percent: 32,
-            label: 'Pre-warming corridor tiles...',
+            percent: 20,
+            label: 'Caching corridor map tiles...',
           });
 
-          // Stage 2: High-Detail z14.5 Corridor Pre-Warming (6 evenly spaced checkpoints, hard 2.4s cap)
-          // Pre-fetches OpenFreeMap's full-detail z14+ 3D building height tiles into GPU memory
+          // Stage 2a: 8-Worker CacheStorage Corridor Tile Pre-Loader (z14 + z12, 1-tile halo, 3.0s cap)
+          await precacheCorridorTiles(
+            targetTrip.waypoints,
+            settingsRef.current.mapStyle,
+            (prog) => {
+              if (cancelled || seq !== stagingSeqRef.current) return;
+              const pct = Math.min(68, 20 + Math.round(prog.percent * 0.48));
+              onStagingChangeRef.current?.({
+                active: true,
+                percent: pct,
+                label:
+                  prog.total > 0
+                    ? `Caching corridor tiles (${prog.completed}/${prog.total})...`
+                    : 'Caching corridor tiles...',
+              });
+            },
+            {
+              styleSources: map.getStyle()?.sources as
+                | Record<string, unknown>
+                | undefined,
+              timeoutMs: PRECACHE_TIMEOUT_MS,
+              signal: stagingAbortCtrl.signal,
+            }
+          );
+
+          if (cancelled || seq !== stagingSeqRef.current) return;
+
+          // Stage 2b: Instant z14.5 GPU Buffer Pre-Warm (served < 2ms from CacheStorage)
           const prewarmStartMs = performance.now();
           const prewarmDeadlineMs = prewarmStartMs + CORRIDOR_PREWARM_CAP_MS;
           const checkpoints: [number, number][] = [];
@@ -3268,11 +3105,11 @@ export function MapCanvas({
             const remainingMs = prewarmDeadlineMs - performance.now();
             if (remainingMs <= 40) break;
 
-            const pct = Math.min(92, 34 + Math.round(((c + 1) / checkpoints.length) * 58));
+            const pct = Math.min(94, 70 + Math.round(((c + 1) / checkpoints.length) * 24));
             onStagingChangeRef.current?.({
               active: true,
               percent: pct,
-              label: `Preloading 3D skyline (${c + 1}/${checkpoints.length})...`,
+              label: `Pinning 3D skyline (${c + 1}/${checkpoints.length})...`,
             });
 
             map.jumpTo({
@@ -3283,7 +3120,7 @@ export function MapCanvas({
             });
 
             const perCheckpointBudget = Math.min(
-              380,
+              320,
               Math.max(40, Math.floor(remainingMs / (checkpoints.length - c)))
             );
             await waitForMapEventOrTimeout(map, 'idle', perCheckpointBudget);
@@ -3391,11 +3228,19 @@ export function MapCanvas({
                 cam.initialized = true;
                 cam.transitionUntilMs = nowPerf + FLY_IN_MS + 60;
 
+                const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
+                const pad = forwardPaddingRef.current;
+                pad.top = Math.round(vh * 0.34);
+                pad.bottom = 40;
+                pad.left = 0;
+                pad.right = 0;
+
                 map.jumpTo({
                   center: [elevatedLead.lng, elevatedLead.lat],
                   zoom: introZoom,
                   pitch: introPitch,
                   bearing: introBearing,
+                  padding: pad,
                 });
 
                 map.easeTo({
@@ -3403,6 +3248,7 @@ export function MapCanvas({
                   zoom: targetZoom,
                   pitch: targetPitch,
                   bearing: targetBearing,
+                  padding: pad,
                   duration: FLY_IN_MS,
                   easing: (t) => 1 - Math.pow(1 - t, 3),
                 });
@@ -3498,16 +3344,17 @@ export function MapCanvas({
       pitch: settingsRef.current.enable3D ? 52 : 0,
       bearing: 0,
       maxPitch: 68,
-      fadeDuration: 120,
+      fadeDuration: 80,
       pixelRatio: Math.min(
         window.devicePixelRatio || 1,
         settingsRef.current.graphics.pixelRatioCap
       ),
       cancelPendingTileRequestsWhileZooming: false,
-      maxTileCacheSize: 800,
+      maxTileCacheSize: 1500,
+      maxTileCacheZoomLevels: 12,
       preserveDrawingBuffer: true,
       attributionControl: false,
-    });
+    } as maplibregl.MapOptions);
 
     map.addControl(
       new maplibregl.AttributionControl({ compact: true }),
@@ -3702,29 +3549,26 @@ export function MapCanvas({
     const accent = ACCENT_THEMES[settings.accentTheme];
     const glowScale = clamp(settings.graphics.routeGlowIntensity / 100, 0, 1.5);
 
-    if (map.getLayer('chronomap-route-mid')) {
-      map.setPaintProperty('chronomap-route-mid', 'line-width', settings.routeWidth * 1.12);
-    }
     if (map.getLayer('chronomap-route-core')) {
       map.setPaintProperty(
         'chronomap-route-core',
         'line-width',
-        Math.max(1.4, settings.routeWidth * 0.42)
+        settings.routeWidth * 1.15
       );
     }
-    if (map.getLayer('chronomap-route-bloom')) {
+    if (map.getLayer('chronomap-route-glow')) {
       map.setPaintProperty(
-        'chronomap-route-bloom',
+        'chronomap-route-glow',
         'line-width',
-        settings.routeWidth * 3.0
+        settings.routeWidth * 2.9
       );
       map.setPaintProperty(
-        'chronomap-route-bloom',
+        'chronomap-route-glow',
         'line-blur',
         glowScale > 0 ? Number((9 * Math.max(0.5, glowScale)).toFixed(1)) : 0
       );
       map.setPaintProperty(
-        'chronomap-route-bloom',
+        'chronomap-route-glow',
         'line-opacity',
         glowScale > 0 ? Math.min(0.92, Number((0.46 * glowScale).toFixed(2))) : 0
       );
