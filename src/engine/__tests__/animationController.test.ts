@@ -3,8 +3,10 @@ import { createSampleTimelineJson } from '../../data/sampleJourney';
 import type { TelemetryFrame, Trip, Waypoint } from '../../types/timeline';
 import { haversineMeters, lerpAngle } from '../../utils/geo';
 import {
+  buildCasingGradientExpression,
   buildCometGradientExpression,
   buildLineGradientExpression,
+  computeMeterAccurateTailDelta,
 } from '../../utils/lineGradient';
 import {
   collapseStationaryClusters,
@@ -13,13 +15,16 @@ import {
 import {
   AnimationController,
   prebakeTripTimeline,
+  scanAheadForSharpTurnSeverity,
   SPEED_PRESETS,
 } from '../animationController';
 import {
   CAMERA_BAND_HOLD_MS,
+  CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CAMERA_ZOOM_SMOOTH_TIME_SEC,
   computeLookAheadMeters,
   computeSpeedBreathingTargets,
+  computeTurnAwareForwardPaddingRatio,
   createSpringCameraState,
   resolveStabilizedCameraTargets,
   stepAngleSpring,
@@ -706,5 +711,96 @@ describe('GPU line-gradient Tail Shader & MapLibre stop monotonicity', () => {
     expect(sprint.band).toBe('REGIONAL_OVERVIEW');
     expect(sprint.zoom).toBeCloseTo(12.6, 2);
     expect(sprint.pitch).toBe(40);
+  });
+
+  it('detects 180-degree U-turns 300m ahead, relaxes padding 34%->14%, pulls zoom out by 0.9, clamps bearing slew <= 95 deg/s, and scales meter-accurate tail', () => {
+    // 1. 300m look-ahead U-turn scan
+    const t0 = 1_700_000_000_000;
+    const uTurnTrip: Trip = {
+      id: 'uturn-choreography',
+      dateKey: '2025-10-20',
+      title: 'Out and Back',
+      startTimeMs: t0,
+      endTimeMs: t0 + 120_000,
+      durationMs: 120_000,
+      distanceM: 1200,
+      modes: ['DRIVING'],
+      waypoints: [
+        { lat: 50.08, lng: 14.42, timestampMs: t0, mode: 'DRIVING', speedKmh: 36, bearing: 0, cumulativeDistanceM: 0 },
+        { lat: 50.0854, lng: 14.42, timestampMs: t0 + 60_000, mode: 'DRIVING', speedKmh: 36, bearing: 0, cumulativeDistanceM: 600 },
+        { lat: 50.08, lng: 14.4202, timestampMs: t0 + 120_000, mode: 'DRIVING', speedKmh: 36, bearing: 180, cumulativeDistanceM: 1200 },
+      ],
+      segments: [
+        {
+          id: 'seg-1',
+          kind: 'ACTIVITY',
+          mode: 'DRIVING',
+          startTimeMs: t0,
+          endTimeMs: t0 + 120_000,
+          durationMs: 120_000,
+          distanceM: 1200,
+          avgSpeedKmh: 36,
+          maxSpeedKmh: 36,
+          startWaypointIndex: 0,
+          endWaypointIndex: 2,
+          label: 'Drive',
+        },
+      ],
+      visits: [],
+      bounds: [
+        [14.42, 50.08],
+        [14.4202, 50.0854],
+      ],
+    };
+    const baked = prebakeTripTimeline(uTurnTrip);
+    // Right at start (600m from turnaround): straight ahead -> 0
+    expect(scanAheadForSharpTurnSeverity(baked, 0, 300, 100)).toBe(0);
+    // ~150m before turnaround (cumDist ~450m): detects >100° reversal within 300m -> high severity
+    let nearApexIdx = 0;
+    for (let i = 0; i < baked.count; i++) {
+      if (baked.cumDistM[i] >= 450) {
+        nearApexIdx = i;
+        break;
+      }
+    }
+    expect(scanAheadForSharpTurnSeverity(baked, nearApexIdx, 300, 100)).toBeGreaterThanOrEqual(0.8);
+
+    // 2. Padding relaxes 34% -> 14% and zoom pulls out 0.9 levels (15.2 -> 14.3)
+    expect(computeTurnAwareForwardPaddingRatio(0)).toBeCloseTo(0.34, 3);
+    expect(computeTurnAwareForwardPaddingRatio(1)).toBeCloseTo(0.14, 3);
+    const cam = createSpringCameraState();
+    const uTurnCam = resolveStabilizedCameraTargets(
+      cam,
+      {
+        speedKmh: 30,
+        mode: 'DRIVING',
+        enable3D: true,
+        isDrone: false,
+        speedPreset: { kind: 'MULTIPLIER', multiplier: 10, label: '10x' },
+        effectiveMultiplier: 10,
+        activeSegmentKind: 'ACTIVITY',
+        activeSegmentDistanceM: 1200,
+        uTurnProximity: 1,
+      },
+      1000
+    );
+    expect(uTurnCam.zoom).toBeCloseTo(14.3, 2);
+
+    // 3. Camera bearing slew rate strictly capped at <= 95°/sec during a 180° flip
+    const bearingState = { value: 0, velocity: 0 };
+    stepAngleSpringInPlace(bearingState, 180, 0.25, 0.05, CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC);
+    const angularDelta = Math.abs(((bearingState.value - 0 + 540) % 360) - 180);
+    expect(angularDelta).toBeLessThanOrEqual(CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC * 0.05 + 0.01);
+    expect(angularDelta).toBeGreaterThan(0);
+
+    // 4. Meter-accurate tail formula (450m..3200m -> <= 0.25 normalized arc delta) + casing gradient
+    expect(computeMeterAccurateTailDelta(0, 10_000, true)).toBeCloseTo(450 / 10_000, 5);
+    expect(computeMeterAccurateTailDelta(180, 100_000, false)).toBeCloseTo(1100 / 100_000, 5);
+    expect(computeMeterAccurateTailDelta(600, 80_000, false)).toBeCloseTo(3200 / 80_000, 5);
+    expect(computeMeterAccurateTailDelta(36, 500, false)).toBe(0.25);
+
+    const casing = buildCasingGradientExpression(0.5);
+    expect(casing.slice(0, 3)).toEqual(['interpolate', ['linear'], ['line-progress']]);
+    expect(casing[4]).toBe('#04070F');
   });
 });

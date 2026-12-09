@@ -14,6 +14,10 @@ export const GROUND_SPEED_LPF_TAU_SEC = 0.8;
 export const FAST_TRANSIT_THRESHOLD_MPS = 300;
 export const REGIONAL_SPRINT_THRESHOLD_MPS = 1200;
 export const INTERCITY_SEGMENT_DISTANCE_M = 12_000;
+export const CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC = 95;
+export const UTURN_ZOOM_PULLBACK = 0.9;
+export const FORWARD_PADDING_TOP_RATIO = 0.34;
+export const UTURN_PADDING_TOP_RATIO = 0.14;
 
 export interface SpringScalarState {
   value: number;
@@ -114,19 +118,46 @@ export function stepAngleSpring(
 }
 
 /**
- * In-place zero-allocation circular angle spring step for 120Hz RAF loops.
+ * In-place zero-allocation circular angle spring step with optional slew-rate
+ * limiter (`maxDegPerSec`, default `95°/sec` during 180° reversals) so the
+ * 3D city rotates smoothly around the player with zero blank horizon whip.
  */
 export function stepAngleSpringInPlace(
   state: SpringScalarState,
   targetDeg: number,
   smoothTimeSec: number,
-  rawDtSec: number
+  rawDtSec: number,
+  maxDegPerSec = CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC
 ): void {
-  let diff = ((targetDeg - state.value + 540) % 360) - 180;
+  const dt = clamp(rawDtSec, 0.001, 0.05);
+  const prevValue = state.value;
+  let diff = ((targetDeg - prevValue + 540) % 360) - 180;
   if (diff < -180) diff += 360;
-  const unwrappedTarget = state.value + diff;
-  stepCriticalSpringInPlace(state, unwrappedTarget, smoothTimeSec, rawDtSec);
+  const unwrappedTarget = prevValue + diff;
+  stepCriticalSpringInPlace(state, unwrappedTarget, smoothTimeSec, dt);
+
+  if (maxDegPerSec > 0 && Number.isFinite(maxDegPerSec)) {
+    const maxStep = maxDegPerSec * dt;
+    const actualDelta = state.value - prevValue;
+    if (actualDelta > maxStep) {
+      state.value = prevValue + maxStep;
+      state.velocity = Math.min(state.velocity, maxDegPerSec);
+    } else if (actualDelta < -maxStep) {
+      state.value = prevValue - maxStep;
+      state.velocity = Math.max(state.velocity, -maxDegPerSec);
+    }
+  }
+
   state.value = ((state.value % 360) + 360) % 360;
+}
+
+/**
+ * Smoothly relaxes forward-look top viewport padding ratio from `34%` down to
+ * centered `14%` as `uTurnProximity` approaches `1` during `> 100°` reversals.
+ */
+export function computeTurnAwareForwardPaddingRatio(uTurnProximity: number): number {
+  const t = clamp(Number.isFinite(uTurnProximity) ? uTurnProximity : 0, 0, 1);
+  return FORWARD_PADDING_TOP_RATIO + (UTURN_PADDING_TOP_RATIO - FORWARD_PADDING_TOP_RATIO) * t;
 }
 
 /**
@@ -258,6 +289,7 @@ export interface StabilizedCameraParams {
   activeSegmentKind: 'ACTIVITY' | 'VISIT' | null;
   activeSegmentDistanceM: number;
   flightContext?: FlightCameraContext | null;
+  uTurnProximity?: number;
 }
 
 export interface StabilizedCameraTarget {
@@ -373,22 +405,26 @@ export function resolveStabilizedCameraTargetsInPlace(
     return out;
   }
 
+  const uTurnPullback =
+    UTURN_ZOOM_PULLBACK *
+    clamp(Number.isFinite(params.uTurnProximity ?? 0) ? (params.uTurnProximity ?? 0) : 0, 0, 1);
+
   if (cam.altitudeBand === 'REGIONAL_OVERVIEW') {
     // Intercity / Highway Sprint (> 1,200 m/s traversed): regional overview
-    out.zoom = 12.6;
+    out.zoom = Math.max(11.6, 12.6 - uTurnPullback * 0.5);
     out.pitch = enable3D ? 40 : 0;
     return out;
   }
 
   if (cam.altitudeBand === 'FAST_TRANSIT') {
     // Fast Transit Pace (300–1,200 m/s traversed): 4x wider z13/z14 lookahead coverage
-    out.zoom = 13.8;
+    out.zoom = 13.8 - uTurnPullback;
     out.pitch = enable3D ? 46 : 0;
     return out;
   }
 
-  // City / Scenic Pace (< 300 m/s traversed): lush street-level 3D cruise
-  out.zoom = 15.2;
+  // City / Scenic Pace (< 300 m/s traversed): lush street-level 3D cruise (15.2 -> 14.3 in U-turns)
+  out.zoom = 15.2 - uTurnPullback;
   out.pitch = enable3D ? 54 : 0;
   return out;
 }

@@ -6,10 +6,12 @@ import {
   FlightArcWebGLLayer,
 } from '../engine/flightArcLayer';
 import {
+  CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CAMERA_PITCH_SMOOTH_TIME_SEC,
   CAMERA_ZOOM_SMOOTH_TIME_SEC,
   computeLookAheadMeters,
   computeSpeedBreathingTargets,
+  computeTurnAwareForwardPaddingRatio,
   createSpringCameraState,
   offsetLatLngMeters,
   resolveStabilizedCameraTargetsInPlace,
@@ -41,7 +43,11 @@ import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, computeBearing, haversineMeters, MODE_COLORS } from '../utils/geo';
 import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
-import { buildCometGradientExpression } from '../utils/lineGradient';
+import {
+  buildCasingGradientExpression,
+  buildCometGradientExpression,
+  computeMeterAccurateTailDelta,
+} from '../utils/lineGradient';
 import {
   blendHexColor,
   buildSeasonalMicroPropsGeoJson,
@@ -59,10 +65,18 @@ import {
   type SolarAtmosphere,
 } from '../utils/solar';
 import {
+  CHRONOMAP_PROTOCOL_PREFIX,
   extractLiveStyleTileTemplates,
+  isCacheableTileUrl,
   PRECACHE_TIMEOUT_MS,
   precacheCorridorTiles,
+  registerChronomapTileProtocol,
+  rewriteStyleSourcesToChronomapProtocol,
+  toChronomapProtocolUrl,
 } from '../utils/tileCache';
+
+// Ensure MapLibre native `chronomap://` tile cache protocol is registered before any map mounts
+registerChronomapTileProtocol();
 
 const CARTO_DARK_STYLE =
   'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
@@ -124,7 +138,6 @@ const STAGING_TIMEOUT_MS = 1500;
 const CORRIDOR_PREWARM_CAP_MS = 2100;
 const CORRIDOR_PREWARM_ZOOM = 13.8;
 const CORRIDOR_PREWARM_CHECKPOINTS = 8;
-const ROUTE_GRADIENT_MIN_DELTA = 0.0008;
 
 function build3DBuildingOpacityRamp(
   peakOpacity: number
@@ -1536,7 +1549,7 @@ export function MapCanvas({
       if (
         !force &&
         !metaChanged &&
-        Math.abs(frame.lineProgress - lastTrailProgressRef.current) < ROUTE_GRADIENT_MIN_DELTA
+        frame.lineProgress === lastTrailProgressRef.current
       ) {
         return;
       }
@@ -1554,7 +1567,12 @@ export function MapCanvas({
         : prebaked.colorStops;
 
       const speedNorm = clamp(frame.speedKmh / 110, 0, 1);
-      const tailSpan = clamp(0.038 + speedNorm * 0.082, 0.038, 0.12);
+      // Physical meter-accurate tail length (450m..3200m) converted to exact arc delta (<= 0.25)
+      const tailSpan = computeMeterAccurateTailDelta(
+        frame.speedKmh,
+        frame.totalDistanceM,
+        frame.mode === 'STILL'
+      );
       const needsScalarPaint =
         force ||
         metaChanged ||
@@ -1573,6 +1591,16 @@ export function MapCanvas({
       }
 
       try {
+        if (map.getLayer('chronomap-route-casing')) {
+          map.setPaintProperty(
+            'chronomap-route-casing',
+            'line-gradient',
+            buildCasingGradientExpression(
+              frame.lineProgress
+            ) as maplibregl.ExpressionSpecification
+          );
+        }
+
         if (map.getLayer('chronomap-route-glow')) {
           map.setPaintProperty(
             'chronomap-route-glow',
@@ -2071,6 +2099,7 @@ export function MapCanvas({
             activeSegmentKind: frame.activeSegment?.kind ?? null,
             activeSegmentDistanceM: frame.activeSegment?.distanceM ?? 0,
             flightContext,
+            uTurnProximity: frame.uTurnProximity,
           },
           nowPerf,
           stabilizedTargetRef.current
@@ -2140,17 +2169,18 @@ export function MapCanvas({
             stepAngleSpringInPlace(
               cam.bearing,
               targetBearing,
-              inCinemaDirector ? 0.65 : isDrone ? 0.38 : 0.45,
-              dtSec
+              inCinemaDirector ? 0.65 : isDrone ? 0.42 : 0.48,
+              dtSec,
+              CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC
             );
           }
         }
 
-        // Forward-look frustum padding: places chevron cleanly in lower third while
-        // MapLibre's center-outward tile loader prioritizes 3D buildings far ahead
+        // Turn-aware forward-look frustum padding: relaxes smoothly from 34% -> 14% during >100° U-turns
         const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
         const pad = forwardPaddingRef.current;
-        pad.top = Math.round(vh * 0.34);
+        const topRatio = computeTurnAwareForwardPaddingRatio(frame.uTurnProximity);
+        pad.top = Math.round(vh * topRatio);
         pad.bottom = 40;
         pad.left = 0;
         pad.right = 0;
@@ -2754,6 +2784,22 @@ export function MapCanvas({
           ? MODE_COLORS[snap && snap.mode !== 'STILL' ? snap.mode : 'WALKING']
           : accent.primary;
 
+      if (!map.getLayer('chronomap-route-casing')) {
+        map.addLayer({
+          id: 'chronomap-route-casing',
+          type: 'line',
+          source: 'active-route',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-gradient': buildCasingGradientExpression(
+              initialProgress
+            ) as maplibregl.ExpressionSpecification,
+            'line-width': 11,
+            'line-opacity': 0.88,
+          },
+        });
+      }
+
       if (!map.getLayer('chronomap-route-glow')) {
         map.addLayer({
           id: 'chronomap-route-glow',
@@ -2805,6 +2851,9 @@ export function MapCanvas({
           effectiveEnable3D || Boolean(snap?.isFlightArc)
         );
       }
+
+      // Rewrite every vector & raster source's tiles to `chronomap://https://` (excluding glyphs & sprite)
+      rewriteStyleSourcesToChronomapProtocol(map);
 
       // Apply curated architectural style transforms for Clay Maquette & LiDAR Scan
       applyArchitecturalStyleTransform(map, effectiveStyle, roads, water, labels);
@@ -3391,8 +3440,18 @@ export function MapCanvas({
         settingsRef.current.graphics.pixelRatioCap
       ),
       cancelPendingTileRequestsWhileZooming: false,
-      maxTileCacheSize: 2500,
+      maxTileCacheSize: 4000,
       maxTileCacheZoomLevels: 14,
+      transformRequest: (url: string, resourceType?: string) => {
+        if (
+          resourceType === 'Tile' &&
+          !url.startsWith(CHRONOMAP_PROTOCOL_PREFIX) &&
+          isCacheableTileUrl(url)
+        ) {
+          return { url: toChronomapProtocolUrl(url) };
+        }
+        return { url };
+      },
       preserveDrawingBuffer: true,
       attributionControl: false,
     } as maplibregl.MapOptions);

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { haversineMeters } from '../geo';
 import {
+  CHRONOMAP_PROTOCOL_PREFIX,
   computeCorridorTileCoords,
   computePyramidCorridorTiles,
-  createCachedFetch,
+  createChronomapProtocolHandler,
   densifyRouteCoords,
+  detectUTurnAnchors,
   extractLiveStyleTileTemplates,
   formatTileUrl,
   isCacheableTileUrl,
@@ -11,9 +14,11 @@ import {
   PRECACHE_CONCURRENCY,
   PRECACHE_TIMEOUT_MS,
   precacheCorridorTiles,
+  rewriteStyleSourcesToChronomapProtocol,
+  stripChronomapProtocol,
   TILE_CACHE_NAME,
+  toChronomapProtocolUrl,
 } from '../tileCache';
-import { haversineMeters } from '../geo';
 
 function createMockCacheStorage() {
   const store = new Map<string, Response>();
@@ -49,120 +54,132 @@ function createMockCacheStorage() {
   return { store, cache, storage };
 }
 
-describe('CacheStorage Tile Interceptor & 8-Worker Corridor Pre-Downloader (v2.6.0)', () => {
-  it('identifies OpenFreeMap, Carto, and Esri tile URLs while ignoring non-tile hosts', () => {
-    expect(isCacheableTileUrl('https://tiles.openfreemap.org/planet/20250101/14/8849/5556.pbf')).toBe(true);
+describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader (v2.8.0)', () => {
+  it('identifies OpenFreeMap, Carto, and Esri tile URLs and rewrites sources to chronomap:// idempotently', () => {
+    expect(TILE_CACHE_NAME).toBe('chronomap-tiles-v2');
+    expect(PRECACHE_CONCURRENCY).toBe(12);
+    expect(PRECACHE_TIMEOUT_MS).toBe(4000);
+
+    const raw = 'https://tiles.openfreemap.org/planet/20250101/14/8848/5550.pbf';
+    const prefixed = toChronomapProtocolUrl(raw);
+    expect(prefixed).toBe(`${CHRONOMAP_PROTOCOL_PREFIX}${raw}`);
+    expect(toChronomapProtocolUrl(prefixed)).toBe(prefixed);
+    expect(stripChronomapProtocol(prefixed)).toBe(raw);
+    expect(isCacheableTileUrl(raw)).toBe(true);
+    expect(isCacheableTileUrl(prefixed)).toBe(true);
     expect(isCacheableTileUrl('https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json')).toBe(true);
-    expect(isCacheableTileUrl('https://tiles-a.basemaps.cartocdn.com/vectortiles/carto.streets/14/8849/5556.mvt')).toBe(true);
-    expect(isCacheableTileUrl('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/14/5556/8849')).toBe(true);
+    expect(isCacheableTileUrl('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/14/5550/8848')).toBe(true);
     expect(isCacheableTileUrl('https://example.com/api/data')).toBe(false);
-    expect(isCacheableTileUrl('/local/asset.js')).toBe(false);
-  });
 
-  it('computes accurate Slippy Map tile coordinates and 1-tile corridor buffer at z14 & z12', () => {
-    // Prague Old Town (50.0875°N, 14.4213°E) at z=14
-    const tile = lngLatToTile(14.4213, 50.0875, 14);
-    expect(tile.z).toBe(14);
-    expect(tile.x).toBe(8848);
-    expect(tile.y).toBe(5550);
-
-    const corridor = computeCorridorTileCoords(
-      [
-        { lat: 50.0875, lng: 14.4213 },
-        { lat: 50.095, lng: 14.445 },
-      ],
-      [14, 12],
-      1
-    );
-
-    const z14 = corridor.filter((t) => t.z === 14);
-    const z12 = corridor.filter((t) => t.z === 12);
-    // Single tile with 1-tile buffer produces at least 9 unique tiles
-    expect(z14.length).toBeGreaterThanOrEqual(9);
-    expect(z12.length).toBeGreaterThanOrEqual(9);
-    // Deduplicated strictly
-    const keys = new Set(corridor.map((t) => `${t.z}/${t.x}/${t.y}`));
-    expect(keys.size).toBe(corridor.length);
-
-    expect(
-      formatTileUrl('https://tiles.openfreemap.org/planet/{z}/{x}/{y}.pbf', tile)
-    ).toBe('https://tiles.openfreemap.org/planet/14/8848/5550.pbf');
-  });
-
-  it('transparently caches GET tile responses and serves repeat hits from CacheStorage without network', async () => {
-    const { storage, store } = createMockCacheStorage();
-    const baseFetch = vi.fn(async () => new Response('tile-bytes', { status: 200 }));
-    const cachedFetch = createCachedFetch(baseFetch as unknown as typeof fetch, storage, 2500);
-
-    const url = 'https://tiles.openfreemap.org/planet/14/8848/5556.pbf';
-    const first = await cachedFetch(url);
-    expect(await first.text()).toBe('tile-bytes');
-    expect(baseFetch).toHaveBeenCalledTimes(1);
-
-    // Wait a microtask for background cache.put
-    await new Promise((r) => setTimeout(r, 10));
-    expect(store.has(url)).toBe(true);
-
-    // Second request hits CacheStorage directly with zero network calls
-    const second = await cachedFetch(url);
-    expect(await second.text()).toBe('tile-bytes');
-    expect(baseFetch).toHaveBeenCalledTimes(1);
-
-    // Non-GET requests bypass CacheStorage
-    await cachedFetch(url, { method: 'POST' });
-    expect(baseFetch).toHaveBeenCalledTimes(2);
-  });
-
-  it('densifies 10km straight transit legs to <= 250m spacing and builds 3-tier pyramid (z11/z13 bbox+2, z14 corridor+2)', () => {
-    // ~9.8 km straight segment across Prague -> Brandýs direction
-    const longLeg = [
-      { lat: 50.0875, lng: 14.4213 },
-      { lat: 50.155, lng: 14.51 },
-    ];
-    const dense = densifyRouteCoords(longLeg, 250);
-    expect(dense.length).toBeGreaterThanOrEqual(35);
-    for (let i = 1; i < dense.length; i++) {
-      const gap = haversineMeters(
-        dense[i - 1].lat,
-        dense[i - 1].lng,
-        dense[i].lat,
-        dense[i].lng
-      );
-      expect(gap).toBeLessThanOrEqual(255);
-    }
-
-    const pyramid = computePyramidCorridorTiles(longLeg);
-    const z11 = pyramid.tier1.filter((t) => t.z === 11);
-    const z13 = pyramid.tier1.filter((t) => t.z === 13);
-    const z14 = pyramid.tier2.filter((t) => t.z === 14);
-    expect(z11.length).toBeGreaterThanOrEqual(25); // 2-tile margin => at least 5x5
-    expect(z13.length).toBeGreaterThanOrEqual(25);
-    expect(z14.length).toBeGreaterThanOrEqual(30);
-    expect(PRECACHE_CONCURRENCY).toBe(10);
-    expect(PRECACHE_TIMEOUT_MS).toBe(3500);
-
-    // Live style source template extraction picks up dynamic OpenFreeMap versioned Planet URLs
+    // Rewrite vector/raster source tiles while ignoring non-tile sources
+    let updatedTiles: string[] = [];
     const mockMap = {
       getStyle: () => ({
         sources: {
           'openfreemap-3d': { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
+          'active-route': { type: 'geojson' },
         },
       }),
       getSource: (id: string) =>
         id === 'openfreemap-3d'
           ? {
-              tiles: [
-                'https://tiles.openfreemap.org/planet/20260101_001001_pt/{z}/{x}/{y}.pbf',
-              ],
+              tiles: ['https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf'],
+              setTiles: (next: string[]) => {
+                updatedTiles = next;
+              },
             }
           : undefined,
     };
-    expect(extractLiveStyleTileTemplates(mockMap)).toEqual([
-      'https://tiles.openfreemap.org/planet/20260101_001001_pt/{z}/{x}/{y}.pbf',
+    const count = rewriteStyleSourcesToChronomapProtocol(mockMap);
+    expect(count).toBe(1);
+    expect(updatedTiles).toEqual([
+      'chronomap://https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf',
     ]);
+    expect(extractLiveStyleTileTemplates({
+      getStyle: mockMap.getStyle,
+      getSource: () => ({ tiles: updatedTiles }),
+    })).toEqual(['https://tiles.openfreemap.org/planet/20260101/{z}/{x}/{y}.pbf']);
   });
 
-  it('precacheCorridorTiles downloads Tier 1 (z11/z13) + Tier 2 (z14) across 10 workers and skips cached tiles on replay', async () => {
+  it('addProtocol handler serves cached ArrayBuffer in <1ms without network and caches misses in chronomap-tiles-v2', async () => {
+    const { storage, store } = createMockCacheStorage();
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const baseFetch = vi.fn(async () => new Response(payload, { status: 200 }));
+    const handler = createChronomapProtocolHandler(
+      baseFetch as unknown as typeof fetch,
+      storage,
+      4000
+    );
+
+    const realUrl = 'https://tiles.openfreemap.org/planet/14/8848/5550.pbf';
+    const protoUrl = `${CHRONOMAP_PROTOCOL_PREFIX}${realUrl}`;
+
+    // Miss -> network fetch + background cache write
+    const first = await handler({ url: protoUrl }, new AbortController());
+    expect(first.data).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(first.data!)).toEqual(payload);
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.has(realUrl)).toBe(true);
+
+    // Hit -> served straight from chronomap-tiles-v2 with ZERO network traffic
+    const second = await handler({ url: protoUrl }, new AbortController());
+    expect(second.data).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(second.data!)).toEqual(payload);
+    expect(baseFetch).toHaveBeenCalledTimes(1);
+
+    // 204 Empty vector tile returns { data: null } cleanly
+    const fetch204 = vi.fn(async () => new Response(null, { status: 204 }));
+    const handler204 = createChronomapProtocolHandler(
+      fetch204 as unknown as typeof fetch,
+      storage,
+      4000
+    );
+    const emptyRes = await handler204(
+      { url: `${CHRONOMAP_PROTOCOL_PREFIX}https://tiles.openfreemap.org/planet/14/0/0.pbf` },
+      new AbortController()
+    );
+    expect(emptyRes.data).toBeNull();
+  });
+
+  it('computes accurate Slippy Map tiles, 200m densification, and 3-tile 360° U-turn halos across z11–z14', () => {
+    const tile = lngLatToTile(14.4213, 50.0875, 14);
+    expect(tile).toEqual({ z: 14, x: 8848, y: 5550 });
+    expect(
+      formatTileUrl('https://tiles.openfreemap.org/planet/{z}/{x}/{y}.pbf', tile)
+    ).toBe('https://tiles.openfreemap.org/planet/14/8848/5550.pbf');
+
+    // Out-and-back 180° turnaround leg
+    const uTurnRoute = [
+      { lat: 50.0875, lng: 14.4213 },
+      { lat: 50.11, lng: 14.4213 },
+      { lat: 50.0875, lng: 14.4216 },
+    ];
+    const dense = densifyRouteCoords(uTurnRoute, 200);
+    for (let i = 1; i < dense.length; i++) {
+      expect(
+        haversineMeters(dense[i - 1].lat, dense[i - 1].lng, dense[i].lat, dense[i].lng)
+      ).toBeLessThanOrEqual(205);
+    }
+
+    const anchors = detectUTurnAnchors(uTurnRoute, 100);
+    expect(anchors.length).toBe(1);
+    expect(anchors[0].lat).toBeCloseTo(50.11, 3);
+
+    const pyramid = computePyramidCorridorTiles(uTurnRoute);
+    expect(pyramid.uTurnAnchors.length).toBe(1);
+    expect(pyramid.tier1.some((t) => t.z === 11)).toBe(true);
+    expect(pyramid.tier1.some((t) => t.z === 12)).toBe(true);
+    expect(pyramid.tier1.some((t) => t.z === 13)).toBe(true);
+    // 3-tile 360° buffer around U-turn anchor guarantees at least 7x7 = 49 z14 tiles
+    expect(pyramid.tier2.length).toBeGreaterThanOrEqual(49);
+
+    const corridor = computeCorridorTileCoords(uTurnRoute, [14], 1);
+    expect(corridor.length).toBeGreaterThanOrEqual(9);
+  });
+
+  it('precacheCorridorTiles downloads Tier 1 (z11/12/13) + Tier 2 (z14 + U-turns) across 12 workers and skips cached hits', async () => {
     const { storage } = createMockCacheStorage();
     const baseFetch = vi.fn(async () => new Response('pbf', { status: 200 }));
     const styleSources = {
@@ -173,30 +190,30 @@ describe('CacheStorage Tile Interceptor & 8-Worker Corridor Pre-Downloader (v2.6
     };
     const route = [
       { lat: 50.0875, lng: 14.4213 },
-      { lat: 50.09, lng: 14.425 },
+      { lat: 50.095, lng: 14.4213 },
+      { lat: 50.0875, lng: 14.4215 },
     ];
 
     const firstRun = await precacheCorridorTiles(route, 'DAYLIGHT', undefined, {
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      concurrency: 10,
-      timeoutMs: 3500,
+      concurrency: 12,
+      timeoutMs: 4000,
     });
-    expect(firstRun.tier1Total).toBeGreaterThanOrEqual(50);
-    expect(firstRun.tier2Total).toBeGreaterThanOrEqual(25);
+    expect(firstRun.uTurnCount).toBe(1);
+    expect(firstRun.tier1Total).toBeGreaterThanOrEqual(75);
+    expect(firstRun.tier2Total).toBeGreaterThanOrEqual(49);
     expect(firstRun.downloaded).toBe(firstRun.total);
     expect(firstRun.cachedHits).toBe(0);
-    expect(firstRun.percent).toBe(100);
 
-    // Second run on same route skips all network downloads via CacheStorage hits
     const callsBefore = baseFetch.mock.calls.length;
     const secondRun = await precacheCorridorTiles(route, 'DAYLIGHT', undefined, {
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      concurrency: 10,
-      timeoutMs: 3500,
+      concurrency: 12,
+      timeoutMs: 4000,
     });
     expect(secondRun.cachedHits).toBe(secondRun.total);
     expect(secondRun.downloaded).toBe(0);

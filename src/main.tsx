@@ -1,10 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { installTileCacheInterceptor } from './utils/tileCache';
+import { registerChronomapTileProtocol } from './utils/tileCache';
 import './index.css';
 
-installTileCacheInterceptor();
+registerChronomapTileProtocol();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

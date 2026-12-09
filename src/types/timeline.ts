@@ -545,6 +545,7 @@ export interface TelemetryFrame {
   isFlightArc: boolean; // True while riding a 3D parabolic flight arc
   flightArcProgress: number; // 0..1 normalized progress along current flight arc
   flightArcIndex: number; // Active flight arc index (-1 if grounded)
+  uTurnProximity: number; // 0..1 severity of sharp (>100°) heading reversal within 300m
 }
 
 export type WorkerRequest =

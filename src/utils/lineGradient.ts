@@ -121,12 +121,52 @@ export function buildLineGradientExpression(
 }
 
 /**
- * Zero-Worker GPU `line-gradient` Tail Shader expression builder (v2.3.0):
- * Drives `chronomap-route-bloom`, `chronomap-route-mid`, and `chronomap-route-core`
- * directly on the GPU without ever invoking `GeoJSONSource.setData()` during playback.
+ * Computes physical meter-accurate comet tail length (`450m..3,200m` scaled by
+ * instant speed) converted to normalized arc delta (`<= 0.25`) so the glowing
+ * tail stays vibrant and proportional even on `80+ km` round-trips and U-turns.
+ */
+export function computeMeterAccurateTailDelta(
+  speedKmh: number,
+  totalRouteMeters: number,
+  isStill = false
+): number {
+  const safeSpeedKmh = isStill ? 0 : Math.max(0, Number.isFinite(speedKmh) ? speedKmh : 0);
+  const instantSpeedMps = safeSpeedKmh / 3.6;
+  const tailMeters = Math.min(3200, Math.max(450, instantSpeedMps * 22));
+  return Math.min(0.25, tailMeters / Math.max(1, totalRouteMeters));
+}
+
+/**
+ * Builds a razor-sharp dark obsidian under-casing `line-gradient` expression
+ * (`#04070F` up to `p`, transparent beyond `p + 0.0005`) so the casing frames
+ * the traveled colored ribbon without drawing black lines over unvisited routes.
+ */
+export function buildCasingGradientExpression(progress: number): unknown[] {
+  const p = clamp(Number.isFinite(progress) ? progress : 0, 0.001, 0.999);
+  const headEnd = Math.min(0.9997, p + 0.0005);
+  return [
+    'interpolate',
+    ['linear'],
+    ['line-progress'],
+    0,
+    '#04070F',
+    p,
+    '#04070F',
+    headEnd,
+    TRANSPARENT,
+    1,
+    TRANSPARENT,
+  ];
+}
+
+/**
+ * Zero-Worker GPU `line-gradient` Tail Shader expression builder (v2.8.0):
+ * Drives `chronomap-route-glow` and `chronomap-route-core` directly on the GPU
+ * at 120Hz without ever invoking `GeoJSONSource.setData()` during playback.
  *
- * Strictly enforces `0 < tailStart < p < p + 0.001 < 1` with `p` clamped to `[0.002, 0.998]`
- * so MapLibre GL JS never encounters duplicate or out-of-order gradient stops.
+ * Strictly enforces `0 < tailStart < p < p + 0.0005 < 1` with `p` clamped to
+ * `[0.001, 0.999]` and `tailSpan` up to `0.25` so MapLibre GL JS never hits
+ * duplicate or out-of-order gradient stops.
  */
 export function buildCometGradientExpression({
   progress,
@@ -136,10 +176,10 @@ export function buildCometGradientExpression({
   themeColor,
   upcomingColor = UPCOMING_PREVIEW_COLOR,
 }: CometGradientOptions): unknown[] {
-  const p = clamp(Number.isFinite(progress) ? progress : 0, 0.002, 0.998);
-  const clampedSpan = clamp(tailSpan, 0.008, 0.18);
-  const tailStart = clamp(p - clampedSpan, 0.0008, p - 0.0006);
-  const headEnd = Math.min(0.9995, p + 0.001);
+  const p = clamp(Number.isFinite(progress) ? progress : 0, 0.001, 0.999);
+  const clampedSpan = clamp(tailSpan, 0.004, 0.25);
+  const tailStart = clamp(p - clampedSpan, 0.0004, p - 0.0003);
+  const headEnd = Math.min(0.9997, p + 0.0005);
 
   if (layer === 'core') {
     return [

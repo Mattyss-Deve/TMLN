@@ -1,11 +1,16 @@
+import maplibregl from 'maplibre-gl';
 import type { MapStyleId } from '../types/timeline';
-import { clamp, haversineMeters } from './geo';
+import { clamp, computeBearing, haversineMeters } from './geo';
 
-export const TILE_CACHE_NAME = 'chronomap-tiles-v1';
-export const MAX_CACHED_TILES = 3000;
-export const PRECACHE_CONCURRENCY = 10;
-export const PRECACHE_TIMEOUT_MS = 3500;
-export const CORRIDOR_DENSIFY_STEP_M = 250;
+export const CHRONOMAP_PROTOCOL = 'chronomap';
+export const CHRONOMAP_PROTOCOL_PREFIX = `${CHRONOMAP_PROTOCOL}://`;
+export const TILE_CACHE_NAME = 'chronomap-tiles-v2';
+export const MAX_CACHED_TILES = 4000;
+export const PRECACHE_CONCURRENCY = 12;
+export const PRECACHE_TIMEOUT_MS = 4000;
+export const CORRIDOR_DENSIFY_STEP_M = 200;
+export const UTURN_ANGLE_THRESHOLD_DEG = 100;
+export const UTURN_BUFFER_TILES = 3;
 
 export interface TileCoord {
   z: number;
@@ -21,6 +26,7 @@ export interface TilePrecacheProgress {
   percent: number;
   tier1Total?: number;
   tier2Total?: number;
+  uTurnCount?: number;
 }
 
 export interface PrecacheCorridorOptions {
@@ -57,15 +63,38 @@ const OPENFREEMAP_PLANET_TILEJSON = 'https://tiles.openfreemap.org/planet';
 const tileJsonTemplateCache = new Map<string, string[]>();
 
 /**
+ * Strips the `chronomap://` protocol prefix if present, returning the underlying URL.
+ */
+export function stripChronomapProtocol(urlStr: string): string {
+  if (urlStr.startsWith(CHRONOMAP_PROTOCOL_PREFIX)) {
+    return urlStr.slice(CHRONOMAP_PROTOCOL_PREFIX.length);
+  }
+  return urlStr;
+}
+
+/**
+ * Adds the `chronomap://` protocol prefix to an `https://` tile URL once (idempotent).
+ */
+export function toChronomapProtocolUrl(urlStr: string): string {
+  if (!urlStr) return urlStr;
+  if (urlStr.startsWith(CHRONOMAP_PROTOCOL_PREFIX)) return urlStr;
+  if (urlStr.startsWith('https://') || urlStr.startsWith('http://')) {
+    return `${CHRONOMAP_PROTOCOL_PREFIX}${urlStr}`;
+  }
+  return urlStr;
+}
+
+/**
  * Returns true if the URL belongs to OpenFreeMap, Carto, or Esri tile hosts
  * managed by ChronoMap's offline CacheStorage layer.
  */
 export function isCacheableTileUrl(urlStr: string): boolean {
-  if (!urlStr || (!urlStr.startsWith('http://') && !urlStr.startsWith('https://'))) {
+  const clean = stripChronomapProtocol(urlStr);
+  if (!clean || (!clean.startsWith('http://') && !clean.startsWith('https://'))) {
     return false;
   }
   try {
-    const parsed = new URL(urlStr);
+    const parsed = new URL(clean);
     const host = parsed.hostname.toLowerCase();
     for (let i = 0; i < CACHEABLE_TILE_HOSTS.length; i++) {
       const allowed = CACHEABLE_TILE_HOSTS[i];
@@ -100,9 +129,9 @@ export function lngLatToTile(lng: number, lat: number, z: number): TileCoord {
 }
 
 /**
- * 250m Corridor Densification:
+ * 200m Corridor Densification:
  * Subdivides straight hops so NO two consecutive points along a ground/regional
- * segment are further than `maxStepMeters` (default `250m`) apart, ensuring fast
+ * segment are further than `maxStepMeters` (default `200m`) apart, ensuring fast
  * `5–15 km` subway, train, and highway legs cache every intermediate tile.
  */
 export function densifyRouteCoords(
@@ -118,8 +147,7 @@ export function densifyRouteCoords(
     const curr = coords[i];
     const distM = haversineMeters(prev.lat, prev.lng, curr.lat, curr.lng);
     if (distM > safeStep && distM < 1_500_000) {
-      // Cap per-hop subdivisions cleanly on long regional legs
-      const steps = Math.min(240, Math.ceil(distM / safeStep));
+      const steps = Math.min(280, Math.ceil(distM / safeStep));
       for (let s = 1; s < steps; s++) {
         const t = s / steps;
         dense.push({
@@ -134,8 +162,58 @@ export function densifyRouteCoords(
 }
 
 /**
- * Computes bounding box from coordinates when explicit bounds are not provided.
+ * Detects sharp heading reversals (`|deltaBearing| > 100°`) along a route so
+ * the pre-downloader expands turnaround anchors to a full 3-tile (~4 km) 360° halo.
  */
+export function detectUTurnAnchors(
+  coords: Array<{ lat: number; lng: number }>,
+  angleThresholdDeg = UTURN_ANGLE_THRESHOLD_DEG
+): Array<{ lat: number; lng: number }> {
+  if (coords.length < 3) return [];
+
+  // Filter out micro-jitter (< 35m) before computing segment bearings
+  const filtered: Array<{ lat: number; lng: number }> = [coords[0]];
+  for (let i = 1; i < coords.length; i++) {
+    const prev = filtered[filtered.length - 1];
+    const curr = coords[i];
+    if (haversineMeters(prev.lat, prev.lng, curr.lat, curr.lng) >= 35) {
+      filtered.push(curr);
+    }
+  }
+  if (filtered.length < 3) return [];
+
+  const anchors: Array<{ lat: number; lng: number }> = [];
+  let prevBearing = computeBearing(
+    filtered[0].lat,
+    filtered[0].lng,
+    filtered[1].lat,
+    filtered[1].lng
+  );
+
+  for (let i = 1; i < filtered.length - 1; i++) {
+    const nextBearing = computeBearing(
+      filtered[i].lat,
+      filtered[i].lng,
+      filtered[i + 1].lat,
+      filtered[i + 1].lng
+    );
+    const diff = Math.abs(((nextBearing - prevBearing + 540) % 360) - 180);
+    if (diff > angleThresholdDeg) {
+      // Deduplicate anchors within 300m of an existing turnaround
+      const last = anchors[anchors.length - 1];
+      if (
+        !last ||
+        haversineMeters(last.lat, last.lng, filtered[i].lat, filtered[i].lng) > 300
+      ) {
+        anchors.push(filtered[i]);
+      }
+    }
+    prevBearing = nextBearing;
+  }
+
+  return anchors;
+}
+
 function inferBoundsFromCoords(
   coords: Array<{ lat: number; lng: number }>
 ): [[number, number], [number, number]] {
@@ -158,14 +236,13 @@ function inferBoundsFromCoords(
 
 /**
  * Computes all unique Slippy Map `(z, x, y)` tiles covering a bounding box plus
- * `marginTiles` surrounding tiles on every side (Tier 1 safety net for `z = 11`
- * and `z = 13` so low/mid-zoom roads, rivers, and city blocks are always instant).
+ * `marginTiles` surrounding tiles on every side (`z = 11, 12, 13` backdrop).
  */
 export function computeBoundsTileCoords(
   bounds: [[number, number], [number, number]],
-  zoomLevels: number[] = [11, 13],
+  zoomLevels: number[] = [11, 12, 13],
   marginTiles = 2,
-  maxTilesPerZoom = 120
+  maxTilesPerZoom = 144
 ): TileCoord[] {
   const [[west, south], [east, north]] = bounds;
   if (
@@ -194,7 +271,6 @@ export function computeBoundsTileCoords(
     const spanX = maxX - minX + 1;
     const spanY = maxY - minY + 1;
     if (spanX <= 0 || spanY <= 0 || spanX * spanY > maxTilesPerZoom) {
-      // Skip full-box fill on continental-scale flights; corridor solver covers it
       continue;
     }
 
@@ -215,27 +291,26 @@ export function computeBoundsTileCoords(
 
 /**
  * Computes all unique Slippy Map `(z, x, y)` tile coordinates covering a
- * `250m`-densified route corridor with concentric `bufferTiles` rings
- * (spine -> ring 1 -> ring 2) so the route centerline is always highest priority.
+ * `200m`-densified route corridor with concentric `bufferTiles` rings
+ * (spine -> ring 1 -> ring 2 -> ...).
  */
 export function computeCorridorTileCoords(
   coords: Array<{ lat: number; lng: number }>,
   zoomLevels: number[] = [14, 12],
   bufferTiles = 1,
-  maxTiles = 320
+  maxTiles = 360
 ): TileCoord[] {
   if (coords.length === 0) return [];
 
   const dense = densifyRouteCoords(coords, CORRIDOR_DENSIFY_STEP_M);
   const seen = new Set<string>();
   const ordered: TileCoord[] = [];
-  const safeBuffer = Math.max(0, Math.min(3, Math.floor(bufferTiles)));
+  const safeBuffer = Math.max(0, Math.min(4, Math.floor(bufferTiles)));
 
   for (const z of zoomLevels) {
     const n = Math.pow(2, z);
     const spine: TileCoord[] = [];
 
-    // Ring 0: direct route spine tiles (highest priority)
     for (let i = 0; i < dense.length; i++) {
       const center = lngLatToTile(dense[i].lng, dense[i].lat, z);
       const key = `${center.z}/${center.x}/${center.y}`;
@@ -247,7 +322,6 @@ export function computeCorridorTileCoords(
       }
     }
 
-    // Concentric rings 1..safeBuffer around each route spine tile
     for (let ring = 1; ring <= safeBuffer; ring++) {
       for (let i = 0; i < spine.length; i++) {
         const base = spine[i];
@@ -273,36 +347,66 @@ export function computeCorridorTileCoords(
 }
 
 /**
- * 3-Tier Pyramid Tile Plan (`z11` + `z13` bbox+2-tile margin, then `z14` 250m
- * densified corridor + 2-tile buffer) guaranteeing zero blank map voids.
+ * 360° U-Turn & 4-Zoom Pyramid Tile Plan (v2.8.0):
+ * - Tier 1: `z = 11, 12, 13` covering the full day bounding box + 2-tile margin.
+ * - Tier 2: `z = 14` along the `200m`-densified corridor (+ 2-tile buffer) PLUS
+ *   a **3-tile (`~4 km`) 360° buffer** around every sharp `> 100°` reversal anchor.
  */
 export function computePyramidCorridorTiles(
   coords: Array<{ lat: number; lng: number }>,
   bounds?: [[number, number], [number, number]]
-): { tier1: TileCoord[]; tier2: TileCoord[] } {
-  if (coords.length === 0) return { tier1: [], tier2: [] };
+): { tier1: TileCoord[]; tier2: TileCoord[]; uTurnAnchors: Array<{ lat: number; lng: number }> } {
+  if (coords.length === 0) return { tier1: [], tier2: [], uTurnAnchors: [] };
   const resolvedBounds = bounds ?? inferBoundsFromCoords(coords);
 
-  // Tier 1: All z=11 and z=13 tiles covering the day's bounding box + 2-tile margin
-  const bboxTier1 = computeBoundsTileCoords(resolvedBounds, [11, 13], 2, 144);
-  const hasZ11 = bboxTier1.some((t) => t.z === 11);
-  const hasZ13 = bboxTier1.some((t) => t.z === 13);
-
+  // Tier 1: z = 11, 12, 13 across full day bounding box + 2-tile margin
+  const bboxTier1 = computeBoundsTileCoords(resolvedBounds, [11, 12, 13], 2, 144);
   const fallbackZooms: number[] = [];
-  if (!hasZ11) fallbackZooms.push(11);
-  if (!hasZ13) fallbackZooms.push(13);
-
+  for (const z of [11, 12, 13]) {
+    if (!bboxTier1.some((t) => t.z === z)) fallbackZooms.push(z);
+  }
   const tier1 =
     fallbackZooms.length > 0
       ? [
           ...bboxTier1,
-          ...computeCorridorTileCoords(coords, fallbackZooms, 2, 140),
+          ...computeCorridorTileCoords(coords, fallbackZooms, 2, 160),
         ]
       : bboxTier1;
 
-  // Tier 2: All z=14 tiles along the 250m-densified corridor with a 2-tile surrounding buffer
-  const tier2 = computeCorridorTileCoords(coords, [14], 2, 260);
-  return { tier1, tier2 };
+  // Tier 2: z = 14 along 200m-densified corridor + 2-tile halo + 3-tile 360° U-turn rings
+  const uTurnAnchors = detectUTurnAnchors(coords, UTURN_ANGLE_THRESHOLD_DEG);
+  const baseZ14 = computeCorridorTileCoords(coords, [14], 2, 280);
+  const seenZ14 = new Set(baseZ14.map((t) => `${t.z}/${t.x}/${t.y}`));
+  const tier2: TileCoord[] = [...baseZ14];
+
+  if (uTurnAnchors.length > 0) {
+    const z = 14;
+    const n = Math.pow(2, z);
+    const MAX_TIER2_WITH_UTURNS = 380;
+    for (let a = 0; a < uTurnAnchors.length; a++) {
+      const center = lngLatToTile(uTurnAnchors[a].lng, uTurnAnchors[a].lat, z);
+      for (let ring = 0; ring <= UTURN_BUFFER_TILES; ring++) {
+        for (let dx = -ring; dx <= ring; dx++) {
+          for (let dy = -ring; dy <= ring; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+            const nx = ((center.x + dx) % n + n) % n;
+            const ny = center.y + dy;
+            if (ny < 0 || ny >= n) continue;
+            const key = `${z}/${nx}/${ny}`;
+            if (!seenZ14.has(key)) {
+              seenZ14.add(key);
+              tier2.push({ z, x: nx, y: ny });
+              if (tier2.length >= MAX_TIER2_WITH_UTURNS) {
+                return { tier1, tier2, uTurnAnchors };
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { tier1, tier2, uTurnAnchors };
 }
 
 /**
@@ -317,8 +421,8 @@ export function formatTileUrl(template: string, tile: TileCoord): string {
 
 /**
  * Inspects a live MapLibre map instance after `style.load` to extract exact
- * active vector/raster tile URL templates (including OpenFreeMap's dynamic
- * `/planet/YYYYMMDD_.../{z}/{x}/{y}.pbf` resolved inside live Source objects).
+ * active vector/raster tile URL templates (stripped of `chronomap://` prefix so
+ * pre-downloader keys match `chronomap-tiles-v2` 100%).
  */
 export function extractLiveStyleTileTemplates(map: {
   getStyle?: () => { sources?: Record<string, unknown> } | undefined;
@@ -332,22 +436,24 @@ export function extractLiveStyleTileTemplates(map: {
     const spec = rawSpec as { type?: string; tiles?: unknown } | undefined;
     if (!spec || (spec.type !== 'vector' && spec.type !== 'raster')) continue;
 
-    // 1. Prefer MapLibre's live resolved source `.tiles` (contains dynamic versioned Planet URLs)
     const liveSource = map.getSource?.(id) as { tiles?: unknown } | undefined;
     if (Array.isArray(liveSource?.tiles)) {
-      for (const t of liveSource.tiles) {
-        if (typeof t === 'string' && t.includes('{z}') && isCacheableTileUrl(t)) {
-          templates.add(t);
+      for (const raw of liveSource.tiles) {
+        if (typeof raw !== 'string') continue;
+        const clean = stripChronomapProtocol(raw);
+        if (clean.includes('{z}') && isCacheableTileUrl(clean)) {
+          templates.add(clean);
           break;
         }
       }
     }
 
-    // 2. Also inspect raw style JSON `tiles` array
     if (Array.isArray(spec.tiles)) {
-      for (const t of spec.tiles) {
-        if (typeof t === 'string' && t.includes('{z}') && isCacheableTileUrl(t)) {
-          templates.add(t);
+      for (const raw of spec.tiles) {
+        if (typeof raw !== 'string') continue;
+        const clean = stripChronomapProtocol(raw);
+        if (clean.includes('{z}') && isCacheableTileUrl(clean)) {
+          templates.add(clean);
           break;
         }
       }
@@ -357,23 +463,83 @@ export function extractLiveStyleTileTemplates(map: {
   return Array.from(templates);
 }
 
+/**
+ * Rewrites every vector and raster source's `tiles` URLs in a loaded MapLibre
+ * style from `https://` to `chronomap://https://` (never touching `glyphs` or
+ * `sprite`) so 100% of map and 3D building tiles flow through MapLibre's native
+ * `addProtocol('chronomap', ...)` zero-latency cache.
+ */
+export function rewriteStyleSourcesToChronomapProtocol(map: {
+  getStyle?: () => { sources?: Record<string, unknown> } | undefined;
+  getSource?: (id: string) => unknown;
+}): number {
+  const sources = map.getStyle?.()?.sources;
+  if (!sources) return 0;
+
+  let rewrittenCount = 0;
+  for (const [id, rawSpec] of Object.entries(sources)) {
+    const spec = rawSpec as { type?: string; tiles?: unknown } | undefined;
+    if (!spec || (spec.type !== 'vector' && spec.type !== 'raster')) continue;
+
+    const liveSource = map.getSource?.(id) as
+      | { tiles?: unknown; setTiles?: (tiles: string[]) => void }
+      | undefined;
+    const rawTiles = Array.isArray(liveSource?.tiles)
+      ? liveSource.tiles
+      : Array.isArray(spec.tiles)
+        ? spec.tiles
+        : null;
+
+    if (!rawTiles || rawTiles.length === 0 || typeof liveSource?.setTiles !== 'function') {
+      continue;
+    }
+
+    let needsUpdate = false;
+    const nextTiles: string[] = [];
+    for (const entry of rawTiles) {
+      if (typeof entry !== 'string') continue;
+      if (
+        !entry.startsWith(CHRONOMAP_PROTOCOL_PREFIX) &&
+        isCacheableTileUrl(entry)
+      ) {
+        nextTiles.push(toChronomapProtocolUrl(entry));
+        needsUpdate = true;
+      } else {
+        nextTiles.push(entry);
+      }
+    }
+
+    if (needsUpdate && nextTiles.length > 0) {
+      try {
+        liveSource.setTiles(nextTiles);
+        rewrittenCount += 1;
+      } catch {
+        // Ignore transient source update errors during style swap
+      }
+    }
+  }
+
+  return rewrittenCount;
+}
+
 async function fetchTileJsonTemplates(
   tileJsonUrl: string,
   fetchFn: typeof fetch,
   signal?: AbortSignal
 ): Promise<string[]> {
-  const cached = tileJsonTemplateCache.get(tileJsonUrl);
+  const cleanUrl = stripChronomapProtocol(tileJsonUrl);
+  const cached = tileJsonTemplateCache.get(cleanUrl);
   if (cached && cached.length > 0) return cached;
   try {
-    const res = await fetchFn(tileJsonUrl, { signal });
+    const res = await fetchFn(cleanUrl, { signal });
     if (!res.ok) return [];
     const data = (await res.json()) as { tiles?: unknown };
     if (Array.isArray(data?.tiles)) {
-      const templates = data.tiles.filter(
-        (u): u is string => typeof u === 'string' && u.includes('{z}')
-      );
+      const templates = data.tiles
+        .filter((u): u is string => typeof u === 'string' && u.includes('{z}'))
+        .map(stripChronomapProtocol);
       if (templates.length > 0) {
-        tileJsonTemplateCache.set(tileJsonUrl, templates);
+        tileJsonTemplateCache.set(cleanUrl, templates);
         return templates;
       }
     }
@@ -385,7 +551,7 @@ async function fetchTileJsonTemplates(
 
 /**
  * Resolves the active MapLibre style's exact vector/raster tile URL templates so
- * precached responses in `chronomap-tiles-v1` match MapLibre requests 100%.
+ * precached responses in `chronomap-tiles-v2` match `addProtocol` lookups 100%.
  */
 export async function resolveStyleTileTemplates(
   mapStyle: MapStyleId,
@@ -398,9 +564,10 @@ export async function resolveStyleTileTemplates(
   const tileJsonUrls = new Set<string>();
 
   if (liveTemplates) {
-    for (const t of liveTemplates) {
-      if (typeof t === 'string' && t.includes('{z}') && isCacheableTileUrl(t)) {
-        templates.add(t);
+    for (const raw of liveTemplates) {
+      const clean = stripChronomapProtocol(raw);
+      if (clean.includes('{z}') && isCacheableTileUrl(clean)) {
+        templates.add(clean);
       }
     }
   }
@@ -415,19 +582,20 @@ export async function resolveStyleTileTemplates(
       };
       if (spec.type !== 'vector' && spec.type !== 'raster') continue;
       if (Array.isArray(spec.tiles)) {
-        for (const t of spec.tiles) {
-          if (typeof t === 'string' && t.includes('{z}') && isCacheableTileUrl(t)) {
-            templates.add(t);
-            break; // One CDN shard template per source avoids duplicate fetches
+        for (const raw of spec.tiles) {
+          if (typeof raw !== 'string') continue;
+          const clean = stripChronomapProtocol(raw);
+          if (clean.includes('{z}') && isCacheableTileUrl(clean)) {
+            templates.add(clean);
+            break;
           }
         }
       } else if (typeof spec.url === 'string' && isCacheableTileUrl(spec.url)) {
-        tileJsonUrls.add(spec.url);
+        tileJsonUrls.add(stripChronomapProtocol(spec.url));
       }
     }
   }
 
-  // Always include OpenFreeMap planet 3D building source if not yet discovered
   if (!Array.from(templates).some((t) => t.includes('openfreemap'))) {
     tileJsonUrls.add(OPENFREEMAP_PLANET_TILEJSON);
   }
@@ -452,7 +620,7 @@ export async function resolveStyleTileTemplates(
 }
 
 /**
- * Caps `chronomap-tiles-v1` entries to `maxEntries` via FIFO/LRU eviction.
+ * Caps `chronomap-tiles-v2` entries to `maxEntries` via FIFO/LRU eviction.
  */
 async function pruneCacheEntries(
   cache: Cache,
@@ -470,115 +638,138 @@ async function pruneCacheEntries(
   }
 }
 
+export interface ChronomapProtocolResult {
+  data: ArrayBuffer | null;
+  cacheControl?: string | null;
+  expires?: string | null;
+}
+
 /**
- * Creates a transparent CacheStorage-backed `fetch` wrapper for managed map tile hosts.
- * - Serves cached `GET` tile responses in `< 2ms` without hitting the network.
- * - Stores newly fetched responses asynchronously in `chronomap-tiles-v1`.
- * - Enforces an LRU/FIFO cap of `maxEntries` (~3,000 tiles).
+ * Creates MapLibre's native `addProtocol('chronomap', ...)` handler:
+ * - Strips the `'chronomap://'` prefix to recover the real `https://` tile URL.
+ * - Checks `caches.open('chronomap-tiles-v2')` first and returns `{ data: arrayBuffer }`
+ *   in `< 1 ms` with zero network traffic when cached.
+ * - On miss, fetches with `abortController.signal`, stores a background clone in
+ *   `chronomap-tiles-v2` (capped at `maxEntries`), and returns `{ data: arrayBuffer }`.
  */
-export function createCachedFetch(
-  baseFetch: typeof fetch,
+export function createChronomapProtocolHandler(
+  baseFetch: typeof fetch = fetch,
   cacheStorage?: CacheStorage,
   maxEntries = MAX_CACHED_TILES
-): typeof fetch {
+): (
+  params: { url: string },
+  abortController: AbortController
+) => Promise<ChronomapProtocolResult> {
   let cachePromise: Promise<Cache | null> | null = null;
   let writesSincePrune = 0;
 
   const getCache = (): Promise<Cache | null> => {
     if (!cacheStorage) return Promise.resolve(null);
     if (!cachePromise) {
-      cachePromise = cacheStorage
-        .open(TILE_CACHE_NAME)
-        .catch(() => null);
+      cachePromise = cacheStorage.open(TILE_CACHE_NAME).catch(() => null);
     }
     return cachePromise;
   };
 
-  return (async (
-    input: RequestInfo | URL,
-    init?: RequestInit
-  ): Promise<Response> => {
-    const method = (
-      init?.method ??
-      (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')
-    ).toUpperCase();
-
-    const urlStr =
-      typeof input === 'string'
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-
-    if (method !== 'GET' || !isCacheableTileUrl(urlStr)) {
-      return baseFetch(input, init);
-    }
-
+  return async (
+    params: { url: string },
+    abortController: AbortController
+  ): Promise<ChronomapProtocolResult> => {
+    const realUrl = stripChronomapProtocol(params.url);
     const cache = await getCache();
-    if (!cache) {
-      return baseFetch(input, init);
-    }
 
-    try {
-      const hit = await cache.match(urlStr);
-      if (hit) {
-        return hit.clone();
+    // 1. Sub-millisecond CacheStorage hit (zero network)
+    if (cache) {
+      try {
+        const hit = await cache.match(realUrl);
+        if (hit) {
+          const data = await hit.arrayBuffer();
+          return {
+            data,
+            cacheControl: hit.headers?.get?.('cache-control') ?? null,
+            expires: hit.headers?.get?.('expires') ?? null,
+          };
+        }
+      } catch {
+        // Fall through to network
       }
-    } catch {
-      // Fall through to network
     }
 
-    const response = await baseFetch(input, init);
-    if (response && (response.ok || response.type === 'opaque')) {
+    // 2. Network fetch respecting MapLibre's AbortController
+    const response = await baseFetch(realUrl, {
+      signal: abortController?.signal,
+    });
+
+    if (response.status === 204) {
+      return { data: null };
+    }
+    if (!response.ok) {
+      throw new Error(
+        `Tile fetch error ${response.status}: ${response.statusText || 'Failed'}`
+      );
+    }
+
+    if (cache) {
       try {
         const clone = response.clone();
-        void cache.put(urlStr, clone).then(() => {
-          writesSincePrune += 1;
-          if (writesSincePrune >= 120) {
-            writesSincePrune = 0;
-            void pruneCacheEntries(cache, maxEntries);
-          }
-        }).catch(() => {
-          // Ignore quota/storage errors
-        });
+        void cache
+          .put(realUrl, clone)
+          .then(() => {
+            writesSincePrune += 1;
+            if (writesSincePrune >= 160) {
+              writesSincePrune = 0;
+              void pruneCacheEntries(cache, maxEntries);
+            }
+          })
+          .catch(() => {
+            // Ignore quota/storage errors
+          });
       } catch {
-        // Ignore clone errors on already-consumed bodies
+        // Ignore clone errors
       }
     }
 
-    return response;
-  }) as typeof fetch;
+    const data = await response.arrayBuffer();
+    return {
+      data,
+      cacheControl: response.headers?.get?.('cache-control') ?? null,
+      expires: response.headers?.get?.('expires') ?? null,
+    };
+  };
 }
 
-const INTERCEPTOR_INSTALLED_FLAG = '__chronomapTileCacheInstalled';
+let protocolRegistered = false;
 
 /**
- * Installs the transparent `window.fetch` CacheStorage interceptor once at app startup.
+ * Registers MapLibre's native `chronomap://` protocol handler once at startup.
  */
-export function installTileCacheInterceptor(): boolean {
-  if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
-    return false;
-  }
-  const win = window as unknown as Record<string, unknown>;
-  if (win[INTERCEPTOR_INSTALLED_FLAG]) {
-    return false;
-  }
-  if (!('caches' in window) || !window.caches) {
-    return false;
-  }
+export function registerChronomapTileProtocol(): boolean {
+  if (protocolRegistered) return false;
+  if (typeof maplibregl?.addProtocol !== 'function') return false;
 
-  const nativeFetch = window.fetch.bind(window);
-  window.fetch = createCachedFetch(nativeFetch, window.caches, MAX_CACHED_TILES);
-  win[INTERCEPTOR_INSTALLED_FLAG] = true;
+  const nativeFetch =
+    typeof window !== 'undefined' && typeof window.fetch === 'function'
+      ? window.fetch.bind(window)
+      : fetch;
+  const cacheStorage =
+    typeof window !== 'undefined' && 'caches' in window ? window.caches : undefined;
+
+  const handler = createChronomapProtocolHandler(
+    nativeFetch,
+    cacheStorage,
+    MAX_CACHED_TILES
+  );
+  maplibregl.addProtocol(CHRONOMAP_PROTOCOL, handler);
+  protocolRegistered = true;
   return true;
 }
 
 /**
- * 10-Worker 3-Tier Pyramid Corridor Tile Pre-Downloader (v2.7.0):
- * 1. Tier 1 (`z11` + `z13` full day bbox + 2-tile margin): downloads FIRST so
- *    MapLibre always has instant roads, rivers, and city blocks underneath.
- * 2. Tier 2 (`z14` along 250m-densified corridor + 2-tile buffer): pre-fetches
- *    full-detail 3D building tiles across 10 concurrent workers within `3.5s` cap.
+ * 12-Worker 360° U-Turn & Multi-Zoom Corridor Tile Pre-Downloader (v2.8.0):
+ * - Tier 1: `z = 11, 12, 13` covering the full day bounding box + 2-tile margin.
+ * - Tier 2: `z = 14` along the `200m`-densified corridor (+ 2-tile halo) plus
+ *   3-tile (~4 km) 360° buffers around every `> 100°` reversal anchor.
+ * Runs across 12 concurrent workers with a hard `4.0s` timeout cap.
  */
 export async function precacheCorridorTiles(
   coords: Array<{ lat: number; lng: number }>,
@@ -594,6 +785,7 @@ export async function precacheCorridorTiles(
     percent: 100,
     tier1Total: 0,
     tier2Total: 0,
+    uTurnCount: 0,
   };
   if (coords.length === 0) {
     onProgress?.(empty);
@@ -632,6 +824,7 @@ export async function precacheCorridorTiles(
   let total = 0;
   let tier1Total = 0;
   let tier2Total = 0;
+  let uTurnCount = 0;
 
   try {
     const templates = await resolveStyleTileTemplates(
@@ -646,7 +839,12 @@ export async function precacheCorridorTiles(
       return empty;
     }
 
-    const { tier1, tier2 } = computePyramidCorridorTiles(coords, options.bounds);
+    const { tier1, tier2, uTurnAnchors } = computePyramidCorridorTiles(
+      coords,
+      options.bounds
+    );
+    uTurnCount = uTurnAnchors.length;
+
     const tier1Urls: string[] = [];
     const tier2Urls: string[] = [];
     const seenUrls = new Set<string>();
@@ -691,6 +889,7 @@ export async function precacheCorridorTiles(
         percent: total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 100,
         tier1Total,
         tier2Total,
+        uTurnCount,
       });
     };
 
@@ -728,7 +927,7 @@ export async function precacheCorridorTiles(
             // Ignore individual tile/abort errors so other workers proceed
           } finally {
             completed += 1;
-            if (completed % 8 === 0 || completed === total) emit();
+            if (completed % 10 === 0 || completed === total) emit();
           }
         }
       };
@@ -737,7 +936,7 @@ export async function precacheCorridorTiles(
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
     };
 
-    // Tier 1 first (instant z11 + z13 full-day backdrop), then Tier 2 (z14 corridor)
+    // Tier 1 first (z11/z12/z13 full-day backdrop), then Tier 2 (z14 corridor + 360° U-turn halos)
     await downloadBatch(tier1Urls);
     await downloadBatch(tier2Urls);
 
@@ -753,6 +952,7 @@ export async function precacheCorridorTiles(
       percent: total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 100,
       tier1Total,
       tier2Total,
+      uTurnCount,
     };
     onProgress?.(finalProgress);
     return finalProgress;

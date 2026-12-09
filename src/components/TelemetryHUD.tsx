@@ -184,10 +184,9 @@ export function TelemetryHUD({
         <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0">
           {solar && <SolarHorizonArc solar={solar} />}
           {seasonState && <SeasonBadge season={seasonState.season} compact />}
-          <RollingText
-            value={formatClock(frame.currentTimeMs)}
-            className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight whitespace-nowrap shrink-0"
-          />
+          <span className="text-xs sm:text-sm font-mono font-semibold text-white tracking-tight whitespace-nowrap leading-none tabular-nums shrink-0">
+            {formatClock(frame.currentTimeMs)}
+          </span>
         </div>
 
         <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />

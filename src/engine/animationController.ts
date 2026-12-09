@@ -28,17 +28,70 @@ import {
 } from './flightArcLayer';
 export {
   CAMERA_BAND_HOLD_MS,
+  CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CAMERA_PITCH_SMOOTH_TIME_SEC,
   CAMERA_ZOOM_SMOOTH_TIME_SEC,
+  computeTurnAwareForwardPaddingRatio,
   FAST_TRANSIT_THRESHOLD_MPS,
+  FORWARD_PADDING_TOP_RATIO,
   GROUND_SPEED_LPF_TAU_SEC,
   REGIONAL_SPRINT_THRESHOLD_MPS,
   resolveStabilizedCameraTargets,
   resolveStabilizedCameraTargetsInPlace,
+  UTURN_PADDING_TOP_RATIO,
+  UTURN_ZOOM_PULLBACK,
   type CameraAltitudeBand,
   type StabilizedCameraParams,
   type StabilizedCameraTarget,
 } from './springCamera';
+
+export const UTURN_LOOKAHEAD_METERS = 300;
+export const UTURN_HEADING_CHANGE_DEG = 100;
+
+/**
+ * Zero-allocation scan `300m` ahead (and `80m` behind for apex hold) in the
+ * pre-allocated `bearings` and `cumDistM` buffers for sharp `> 100°` reversals.
+ * Returns normalized U-turn proximity severity (`0..1`).
+ */
+export function scanAheadForSharpTurnSeverity(
+  baked: BakedTimeline,
+  startIdx: number,
+  lookaheadMeters = UTURN_LOOKAHEAD_METERS,
+  thresholdDeg = UTURN_HEADING_CHANGE_DEG
+): number {
+  const count = baked.count;
+  if (count < 3) return 0;
+
+  const idx = clamp(startIdx, 0, count - 1);
+  const baseDist = baked.cumDistM[idx];
+  const baseBearing = baked.bearings[idx];
+  const maxAheadDist = baseDist + lookaheadMeters;
+  const minBehindDist = baseDist - 80;
+
+  let maxDeltaDeg = 0;
+
+  // Scan forward 300m
+  for (let j = idx + 1; j < count; j++) {
+    const distM = baked.cumDistM[j];
+    if (distM > maxAheadDist) break;
+    // Skip stationary vertices (zero movement doesn't represent a turn)
+    if (distM - baseDist < 12) continue;
+    const diff = Math.abs(shortestAngleDiffDeg(baseBearing, baked.bearings[j]));
+    if (diff > maxDeltaDeg) maxDeltaDeg = diff;
+  }
+
+  // Also scan 80m behind so camera holds relaxed framing smoothly through the apex
+  for (let j = idx - 1; j >= 0; j--) {
+    const distM = baked.cumDistM[j];
+    if (distM < minBehindDist) break;
+    if (baseDist - distM < 12) continue;
+    const diff = Math.abs(shortestAngleDiffDeg(baked.bearings[j], baseBearing));
+    if (diff > maxDeltaDeg) maxDeltaDeg = diff;
+  }
+
+  if (maxDeltaDeg <= thresholdDeg) return 0;
+  return clamp((maxDeltaDeg - thresholdDeg) / 45, 0.35, 1);
+}
 
 /**
  * Computes effective screen-space ground traversal speed in meters/second
@@ -676,6 +729,7 @@ export class AnimationController {
   private smoothedSpeedKmh = 0;
   private smoothedClimbRateMs = 0;
   private smoothedLateralG = 0;
+  private smoothedUTurnProximity = 0;
   private hasSmoothed = false;
   private lastEffectiveMultiplier = 1;
 
@@ -713,6 +767,7 @@ export class AnimationController {
     isFlightArc: false,
     flightArcProgress: 0,
     flightArcIndex: -1,
+    uTurnProximity: 0,
   };
 
   private frameListeners = new Set<FrameListener>();
@@ -1346,14 +1401,25 @@ export class AnimationController {
 
     const altitudeM = groundElevationM + flightAltitudeAglM;
     const prevBearingForG = this.smoothedBearing;
+    const rawUTurnSeverity = isFlightArc
+      ? 0
+      : scanAheadForSharpTurnSeverity(b, i0, UTURN_LOOKAHEAD_METERS, UTURN_HEADING_CHANGE_DEG);
 
     if (snapSmoothing || !this.hasSmoothed || dtRealSec <= 0) {
       this.smoothedBearing = rawBearing;
       this.smoothedSpeedKmh = rawSpeedKmh;
       this.smoothedClimbRateMs = rawClimbRateMs;
       this.smoothedLateralG = 0;
+      this.smoothedUTurnProximity = rawUTurnSeverity;
       this.hasSmoothed = true;
     } else {
+      // Fast-attack / gentle-release envelope for smooth 180° U-turn camera choreography
+      const uTurnRate = rawUTurnSeverity > this.smoothedUTurnProximity ? 5.5 : 1.6;
+      this.smoothedUTurnProximity = lerp(
+        this.smoothedUTurnProximity,
+        rawUTurnSeverity,
+        1 - Math.exp(-dtRealSec * uTurnRate)
+      );
       // Shortest-angle wraparound [-180°, +180°] with strict 150°/sec real-time turn-rate clamp
       if (mode !== 'STILL') {
         const diff = shortestAngleDiffDeg(this.smoothedBearing, rawBearing);
@@ -1436,6 +1502,7 @@ export class AnimationController {
     f.isFlightArc = isFlightArc;
     f.flightArcProgress = flightArcProgress;
     f.flightArcIndex = flightArcIndex;
+    f.uTurnProximity = isFlightArc ? 0 : this.smoothedUTurnProximity;
 
     return f;
   }
