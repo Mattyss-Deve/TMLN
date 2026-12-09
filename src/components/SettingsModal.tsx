@@ -187,6 +187,10 @@ export function SettingsModal({
       cockpitHud: patch.cockpitHud ?? settings.graphics.cockpitHud,
       volumetricMist: patch.volumetricMist ?? settings.graphics.volumetricMist,
       mistIntensity: patch.mistIntensity ?? settings.graphics.mistIntensity,
+      transportCrafts3D:
+        patch.transportCrafts3D ?? settings.graphics.transportCrafts3D,
+      stopDioramas3D:
+        patch.stopDioramas3D ?? settings.graphics.stopDioramas3D,
     };
     const nextFrameRate = patch.frameRate ?? settings.graphics.frameRate;
     const nextGraphics: GraphicsSettings = {
@@ -913,6 +917,73 @@ export function SettingsModal({
                         accentPrimary={activeAccent.primary}
                         accentBorder={activeAccent.border}
                         ariaLabel="Toggle Volumetric Mist and Cloud Shadows"
+                      />
+                    </div>
+
+                    {/* 9. 3D Transport Crafts & Headlights */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            3D Transport Crafts &amp; Headlights
+                          </span>
+                          <PreviewChip
+                            label="3D Transport Crafts & Headlights"
+                            onPreview={() =>
+                              setActivePreviewId('transportCrafts3D')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Pitch-reactive mode crafts, banking roll, night beams &amp; brake flares
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.transportCrafts3D}
+                        onChange={() =>
+                          updateGraphics({
+                            transportCrafts3D: !settings.graphics.transportCrafts3D,
+                          })
+                        }
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle 3D Transport Crafts and Headlights"
+                      />
+                    </div>
+
+                    {/* 10. 3D Stop Dioramas */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            3D Stop Dioramas
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="3D Stop Dioramas"
+                            onPreview={() =>
+                              setActivePreviewId('stopDioramas3D')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Roof-tethered floating glass cards, visit streaks &amp; arrival hero orbit
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.stopDioramas3D}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('stop_dioramas');
+                            return;
+                          }
+                          updateGraphics({
+                            stopDioramas3D: !settings.graphics.stopDioramas3D,
+                          });
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle 3D Stop Dioramas"
                       />
                     </div>
                   </div>

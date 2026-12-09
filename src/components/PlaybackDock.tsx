@@ -15,8 +15,10 @@ import {
 import { SPEED_PRESETS } from '../engine/animationController';
 import type {
   AccentThemeId,
+  ActivitySubtype,
   SpeedPreset,
   TelemetryFrame,
+  TransportMode,
   Trip,
   UnitSystem,
 } from '../types/timeline';
@@ -26,11 +28,12 @@ import {
   formatDuration,
   formatShortTime,
 } from '../utils/format';
-import { clamp, MODE_COLORS } from '../utils/geo';
+import { clamp } from '../utils/geo';
 import {
   resetCrownDetent,
   triggerCrownTick,
   triggerSegmentPulse,
+  triggerStopDetent,
 } from '../utils/haptics';
 import { ACCENT_THEMES } from '../utils/settings';
 import { playScrubberTick, unlockAudioContext } from '../utils/soundEngine';
@@ -59,6 +62,88 @@ interface PlaybackDockProps {
   isExportingPostcard: boolean;
   onOpenRenderStudio: () => void;
   isRenderStudioActive: boolean;
+}
+
+export interface VernierStopDiamond {
+  id: string;
+  name: string;
+  progress: number; // 0..1 normalized arrival timestamp
+  dwellDurationMs: number;
+  roleBadge: 'HOME' | 'BASE' | 'TRANSFER' | null;
+}
+
+/**
+ * Resolves the Vernier Chapter Track color for a trip segment:
+ * Emerald Walk, Cyan Car/Bus, Amber Tram/Train, Violet Subway, Sky Flight.
+ */
+export function getVernierSegmentColor(
+  mode: TransportMode,
+  subtype?: ActivitySubtype,
+  isVisit = false
+): string {
+  if (isVisit || mode === 'STILL') return 'rgba(148, 163, 184, 0.24)';
+  if (subtype === 'SUBWAY') return '#8b5cf6'; // Violet Subway
+  if (mode === 'FLYING' || subtype === 'FLYING') return '#38bdf8'; // Sky Flight
+  if (subtype === 'TRAM' || subtype === 'TRAIN' || (mode === 'TRANSIT' && subtype !== 'BUS')) {
+    return '#fbbf24'; // Amber Tram/Train
+  }
+  if (mode === 'DRIVING' || subtype === 'BUS') return '#22d3ee'; // Cyan Car/Bus
+  if (mode === 'CYCLING' || subtype === 'CYCLING') return '#06b6d4'; // Cyan-teal Cycling
+  return '#34d399'; // Emerald Walk/Run
+}
+
+/**
+ * Pre-computes a static multi-stop CSS linear-gradient reflecting the day's
+ * transport modes along the Vernier scrubber track (zero per-frame work).
+ */
+export function buildVernierChapterGradient(trip: Trip): string {
+  const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
+  if (trip.segments.length === 0) {
+    return 'linear-gradient(to right, #34d399 0%, #22d3ee 100%)';
+  }
+
+  const stops: string[] = [];
+  let cursorPct = 0;
+  const sorted = [...trip.segments].sort((a, b) => a.startTimeMs - b.startTimeMs);
+
+  for (let i = 0; i < sorted.length; i++) {
+    const seg = sorted[i];
+    const startPct = clamp(((seg.startTimeMs - trip.startTimeMs) / totalSpan) * 100, 0, 100);
+    const endPct = clamp(((seg.endTimeMs - trip.startTimeMs) / totalSpan) * 100, startPct, 100);
+    const col = getVernierSegmentColor(seg.mode, seg.subtype, seg.kind === 'VISIT');
+
+    if (startPct > cursorPct + 0.15) {
+      stops.push(`rgba(148, 163, 184, 0.16) ${cursorPct.toFixed(2)}%`);
+      stops.push(`rgba(148, 163, 184, 0.16) ${startPct.toFixed(2)}%`);
+    }
+    const safeStart = Math.max(cursorPct, startPct);
+    const safeEnd = Math.max(safeStart, endPct);
+    stops.push(`${col} ${safeStart.toFixed(2)}%`);
+    stops.push(`${col} ${safeEnd.toFixed(2)}%`);
+    cursorPct = safeEnd;
+  }
+
+  if (cursorPct < 100) {
+    stops.push(`rgba(148, 163, 184, 0.18) ${cursorPct.toFixed(2)}%`);
+    stops.push('rgba(148, 163, 184, 0.18) 100%');
+  }
+
+  return `linear-gradient(to right, ${stops.join(', ')})`;
+}
+
+/**
+ * Extracts crisp Stop Diamonds at exact normalized arrival timestamps along
+ * the Vernier chapter track.
+ */
+export function extractVernierStopDiamonds(trip: Trip): VernierStopDiamond[] {
+  const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
+  return trip.visits.map((v) => ({
+    id: v.id,
+    name: v.name,
+    progress: clamp((v.startTimeMs - trip.startTimeMs) / totalSpan, 0, 1),
+    dwellDurationMs: v.dwellDurationMs,
+    roleBadge: v.intelligence?.roleBadge ?? null,
+  }));
 }
 
 function buildVelocitySparkline(trip: Trip): {
@@ -167,10 +252,12 @@ export function PlaybackDock({
   } | null>(null);
 
   const [dragProgress, setDragProgress] = useState<number | null>(null);
+  const [snappedStopName, setSnappedStopName] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [manualExpand, setManualExpand] = useState(false);
   const isScrubbingRef = useRef(false);
   const lastTickIndexRef = useRef<number>(-1);
+  const lastScrubProgressRef = useRef<number>(0);
 
   // Auto-collapse secondary controls when playback resumes
   useEffect(() => {
@@ -196,10 +283,31 @@ export function PlaybackDock({
     [trip]
   );
 
+  const chapterGradient = useMemo(
+    () => (trip ? buildVernierChapterGradient(trip) : ''),
+    [trip]
+  );
+
+  const stopDiamonds = useMemo(
+    () => (trip ? extractVernierStopDiamonds(trip) : []),
+    [trip]
+  );
+
+  const handleSnapToStopDiamond = (diamond: VernierStopDiamond) => {
+    unlockAudioContext();
+    triggerStopDetent();
+    playScrubberTick(diamond.progress);
+    onSeekProgress(diamond.progress);
+  };
+
   // Vernier Watch-Bezel Scrub Ruler: dragging glides the precision ruler smoothly
   // beneath the fixed center hairline needle; tapping jumps relative to center.
   const handleVernierPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!trip || !frame) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('[data-vernier-diamond="true"]')) {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
 
@@ -211,16 +319,43 @@ export function PlaybackDock({
 
     isScrubbingRef.current = true;
     lastTickIndexRef.current = Math.round(startProgress * VERNIER_TICKS);
+    lastScrubProgressRef.current = startProgress;
 
     const applyProgress = (nextP: number) => {
       const clamped = clamp(nextP, 0, 1);
+      const prevP = lastScrubProgressRef.current;
+      lastScrubProgressRef.current = clamped;
+
+      // Detect crossing any Stop Diamond during Vernier scrub for crisp watch-crown haptic detent
+      let crossedDiamond: VernierStopDiamond | null = null;
+      const lo = Math.min(prevP, clamped);
+      const hi = Math.max(prevP, clamped);
+      for (let i = 0; i < stopDiamonds.length; i++) {
+        const d = stopDiamonds[i];
+        if (d.progress >= lo && d.progress <= hi && Math.abs(hi - lo) > 0.0005) {
+          crossedDiamond = d;
+          break;
+        }
+        if (Math.abs(d.progress - clamped) <= 0.007) {
+          crossedDiamond = d;
+        }
+      }
+
       setDragProgress(clamped);
-      const tickIdx = Math.round(clamped * VERNIER_TICKS);
-      if (tickIdx !== lastTickIndexRef.current) {
-        lastTickIndexRef.current = tickIdx;
+      if (crossedDiamond) {
+        setSnappedStopName(crossedDiamond.name);
         unlockAudioContext();
-        triggerCrownTick(clamped);
-        playScrubberTick(clamped);
+        triggerStopDetent();
+        playScrubberTick(crossedDiamond.progress);
+      } else {
+        setSnappedStopName(null);
+        const tickIdx = Math.round(clamped * VERNIER_TICKS);
+        if (tickIdx !== lastTickIndexRef.current) {
+          lastTickIndexRef.current = tickIdx;
+          unlockAudioContext();
+          triggerCrownTick(clamped);
+          playScrubberTick(clamped);
+        }
       }
       onSeekProgress(clamped);
     };
@@ -237,12 +372,30 @@ export function PlaybackDock({
     const onUp = (ev: PointerEvent) => {
       isScrubbingRef.current = false;
       if (!moved && dialEl) {
-        // Direct tap on ruler jumps relative to the center needle
+        // Direct tap on ruler jumps relative to the center needle (magnetic snap to nearby stop diamond)
         const rect = dialEl.getBoundingClientRect();
         const relFromCenter = (ev.clientX - (rect.left + rect.width / 2)) / rect.width;
-        applyProgress(startProgress + relFromCenter);
+        const rawTarget = clamp(startProgress + relFromCenter, 0, 1);
+        const nearestDiamond = stopDiamonds.find(
+          (d) => Math.abs(d.progress - rawTarget) <= 0.018
+        );
+        if (nearestDiamond) {
+          handleSnapToStopDiamond(nearestDiamond);
+        } else {
+          applyProgress(rawTarget);
+        }
+      } else {
+        // Magnetic release snap if stopped directly atop a stop diamond
+        const finalP = lastScrubProgressRef.current;
+        const nearDiamond = stopDiamonds.find(
+          (d) => Math.abs(d.progress - finalP) <= 0.008
+        );
+        if (nearDiamond) {
+          onSeekProgress(nearDiamond.progress);
+        }
       }
       setDragProgress(null);
+      setSnappedStopName(null);
       resetCrownDetent();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -280,7 +433,6 @@ export function PlaybackDock({
 
   const displayProgress = dragProgress ?? frame.progress;
   const accent = ACCENT_THEMES[accentTheme];
-  const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
 
   const isAutoCompact = frame.isPlaying && !manualExpand && dragProgress === null;
   const multiplierPresets = SPEED_PRESETS.filter((p) => p.kind === 'MULTIPLIER');
@@ -435,29 +587,60 @@ export function PlaybackDock({
                 })}
               </div>
 
-              {/* Bottom Mode Color Ribbon */}
-              <div className="absolute left-0 right-0 bottom-0 h-1.5 flex">
-                {trip.segments.map((seg) => {
-                  const leftPct = ((seg.startTimeMs - trip.startTimeMs) / totalSpan) * 100;
-                  const widthPct = Math.max(
-                    0.6,
-                    ((seg.endTimeMs - seg.startTimeMs) / totalSpan) * 100
-                  );
-                  return (
-                    <div
-                      key={seg.id}
+              {/* Color-Coded Multi-Stop Vernier Chapter Track Ribbon */}
+              <div
+                className="absolute left-0 right-0 bottom-0 h-2 rounded-b-[6px] pointer-events-none"
+                style={{
+                  backgroundImage: chapterGradient,
+                  opacity: 0.92,
+                }}
+              />
+
+              {/* Interactive Stop Diamonds at Exact Normalized Arrival Timestamps */}
+              {stopDiamonds.map((diamond) => {
+                const isActiveStop = frame.activeVisit?.id === diamond.id;
+                const diamondColor =
+                  diamond.roleBadge === 'HOME'
+                    ? '#34d399'
+                    : diamond.roleBadge === 'BASE'
+                      ? '#22d3ee'
+                      : diamond.roleBadge === 'TRANSFER'
+                        ? '#fbbf24'
+                        : '#f8fafc';
+                return (
+                  <button
+                    key={diamond.id}
+                    type="button"
+                    data-vernier-diamond="true"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSnapToStopDiamond(diamond);
+                    }}
+                    style={{
+                      left: `${(diamond.progress * 100).toFixed(3)}%`,
+                    }}
+                    title={`Jump to ${diamond.name} (${formatDuration(diamond.dwellDurationMs)})`}
+                    aria-label={`Jump to stop ${diamond.name}`}
+                    className="group/diamond absolute bottom-[3px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-10 focus:outline-none"
+                  >
+                    <span
+                      className={`block rotate-45 transition-transform duration-150 group-hover/diamond:scale-125 ${
+                        isActiveStop ? 'w-2.5 h-2.5 scale-110' : 'w-2 h-2'
+                      }`}
                       style={{
-                        position: 'absolute',
-                        left: `${leftPct}%`,
-                        width: `${widthPct}%`,
-                        backgroundColor: MODE_COLORS[seg.mode],
-                        opacity: seg.kind === 'VISIT' ? 0.35 : 0.9,
+                        backgroundColor: isActiveStop ? '#34d399' : diamondColor,
+                        border: '1px solid rgba(4, 7, 15, 0.92)',
+                        boxShadow: isActiveStop
+                          ? '0 0 10px rgba(52, 211, 153, 0.95)'
+                          : `0 0 6px ${diamondColor}99`,
                       }}
-                      className="h-full border-r border-[#0A0D14]/60"
                     />
-                  );
-                })}
-              </div>
+                  </button>
+                );
+              })}
             </div>
 
             {/* Subtle Left/Right Optical Edge Fade on Vernier Window */}
@@ -492,8 +675,13 @@ export function PlaybackDock({
 
             {/* Live Scrub Readout Pill when dragging */}
             {dragProgress !== null && (
-              <div className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded bg-black/75 border border-white/10 text-[10px] font-mono text-white tabular-nums pointer-events-none">
-                {formatClock(frame.currentTimeMs)}
+              <div className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 text-[10px] font-mono text-white tabular-nums pointer-events-none flex items-center gap-1.5 max-w-[70%]">
+                {snappedStopName && (
+                  <span className="text-emerald-300 truncate max-w-[110px]">
+                    ◆ {snappedStopName}
+                  </span>
+                )}
+                <span>{formatClock(frame.currentTimeMs)}</span>
               </div>
             )}
           </div>

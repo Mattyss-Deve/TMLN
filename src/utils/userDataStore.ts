@@ -1,5 +1,6 @@
 import type {
   CachedTimelineSummary,
+  PlaceCategoryId,
   TimelineSummaryIndex,
   TimelineViewMode,
   UserDaysMetadata,
@@ -24,6 +25,7 @@ export function createEmptyUserDaysMetadata(): UserDaysMetadata {
     customDayTitles: {},
     deletedDayIds: [],
     placeNicknames: {},
+    placeCategories: {},
     updatedAtMs: 0,
   };
 }
@@ -75,6 +77,29 @@ function sanitizeStringRecord(val: unknown): Record<string, string> {
   return out;
 }
 
+const VALID_PLACE_CATEGORIES = new Set<PlaceCategoryId>([
+  'home',
+  'work',
+  'cafe',
+  'transit',
+  'landmark',
+]);
+
+function sanitizeCategoryRecord(val: unknown): Record<string, PlaceCategoryId> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return {};
+  const out: Record<string, PlaceCategoryId> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (
+      typeof k === 'string' &&
+      typeof v === 'string' &&
+      VALID_PLACE_CATEGORIES.has(v as PlaceCategoryId)
+    ) {
+      out[k] = v as PlaceCategoryId;
+    }
+  }
+  return out;
+}
+
 function normalizeMetadata(raw: unknown): UserDaysMetadata {
   if (!raw || typeof raw !== 'object') {
     return createEmptyUserDaysMetadata();
@@ -85,6 +110,7 @@ function normalizeMetadata(raw: unknown): UserDaysMetadata {
     customDayTitles: sanitizeStringRecord(obj.customDayTitles),
     deletedDayIds: sanitizeStringArray(obj.deletedDayIds),
     placeNicknames: sanitizeStringRecord(obj.placeNicknames),
+    placeCategories: sanitizeCategoryRecord(obj.placeCategories),
     updatedAtMs:
       typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs)
         ? obj.updatedAtMs
@@ -391,7 +417,8 @@ export function setPlaceNicknameMetadata(
   meta: UserDaysMetadata,
   lat: number,
   lng: number,
-  nickname: string
+  nickname: string,
+  category?: PlaceCategoryId | null
 ): UserDaysMetadata {
   const coordKey = getCoordKey(lat, lng);
   const trimmed = nickname.trim();
@@ -401,9 +428,20 @@ export function setPlaceNicknameMetadata(
   } else {
     delete nextNicknames[coordKey];
   }
+
+  let nextCategories = meta.placeCategories ? { ...meta.placeCategories } : {};
+  if (category !== undefined) {
+    if (category === null) {
+      delete nextCategories[coordKey];
+    } else if (VALID_PLACE_CATEGORIES.has(category)) {
+      nextCategories[coordKey] = category;
+    }
+  }
+
   return {
     ...meta,
     placeNicknames: nextNicknames,
+    placeCategories: nextCategories,
     updatedAtMs: Date.now(),
   };
 }

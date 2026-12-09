@@ -1,4 +1,5 @@
 import type {
+  ActivitySubtype,
   FlightArcSegment,
   FrameRateCap,
   PrebakedColorStop,
@@ -31,10 +32,17 @@ export {
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CAMERA_PITCH_SMOOTH_TIME_SEC,
   CAMERA_ZOOM_SMOOTH_TIME_SEC,
+  CINEMA_MAX_ACCEL_LAG_M,
+  CINEMA_MAX_CURVE_LEAD_DEG,
+  computeCinemaAccelLagMeters,
+  computeCinemaCurveLeadDeg,
   computeTurnAwareForwardPaddingRatio,
   FAST_TRANSIT_THRESHOLD_MPS,
   FORWARD_PADDING_TOP_RATIO,
   GROUND_SPEED_LPF_TAU_SEC,
+  HERO_ORBIT_BEARING_DEG_PER_SEC,
+  HERO_ORBIT_MIN_DWELL_MS,
+  HERO_ORBIT_PITCH_DEG,
   REGIONAL_SPRINT_THRESHOLD_MPS,
   resolveStabilizedCameraTargets,
   resolveStabilizedCameraTargetsInPlace,
@@ -43,6 +51,10 @@ export {
   type CameraAltitudeBand,
   type StabilizedCameraParams,
   type StabilizedCameraTarget,
+} from './springCamera';
+import {
+  computeCinemaAccelLagMeters,
+  computeCinemaCurveLeadDeg,
 } from './springCamera';
 
 export const UTURN_LOOKAHEAD_METERS = 300;
@@ -240,6 +252,81 @@ function buildStrictColorStops(
   return stops;
 }
 
+export const CRAFT_MAX_ROLL_DEG = 18;
+
+/**
+ * Computes physical cornering roll/bank angle (`±18°` max for Car/Bus/Cycling)
+ * directly from pre-allocated curvature buffer and real speed so roundabouts
+ * and highway curves visibly bank the 3D craft.
+ */
+export function computeCraftRollFromCurvature(
+  signedCurvatureDeg: number,
+  speedKmh: number,
+  mode: TransportMode,
+  subtype: ActivitySubtype
+): number {
+  if (mode === 'STILL' || speedKmh < 2.0) return 0;
+  const speedScale = clamp((speedKmh - 2) / 48, 0.12, 1);
+  if (mode === 'FLYING' || subtype === 'FLYING') {
+    return clamp((signedCurvatureDeg / 32) * CRAFT_MAX_ROLL_DEG * speedScale, -CRAFT_MAX_ROLL_DEG, CRAFT_MAX_ROLL_DEG);
+  }
+  if (mode === 'DRIVING' || mode === 'CYCLING' || subtype === 'BUS') {
+    // Full ±18° physical banking on roundabouts and highway curves
+    return clamp((signedCurvatureDeg / 28) * CRAFT_MAX_ROLL_DEG * speedScale, -CRAFT_MAX_ROLL_DEG, CRAFT_MAX_ROLL_DEG);
+  }
+  if (subtype === 'TRAM' || subtype === 'TRAIN' || mode === 'TRANSIT') {
+    // Subtle rail cant tilt (±7°)
+    return clamp((signedCurvatureDeg / 36) * 7 * speedScale, -7, 7);
+  }
+  // Subtle lean for walking/running (±5°)
+  return clamp((signedCurvatureDeg / 40) * 5 * speedScale, -5, 5);
+}
+
+/**
+ * Computes deceleration brake flare intensity (`0..1`) from instantaneous `dv/dt`
+ * inside the 120Hz frame loop, boosted when braking into sharp turns or stops.
+ */
+export function computeDecelerationBrakeFlare(
+  accelMps2: number,
+  curvatureDeg: number,
+  speedKmh: number,
+  approachingStop: boolean
+): number {
+  if (speedKmh < 1.2) {
+    return approachingStop ? 0.45 : 0;
+  }
+  let intensity = 0;
+  if (accelMps2 < -0.45) {
+    intensity = clamp((-accelMps2 - 0.45) / 2.2, 0, 1);
+  }
+  if (curvatureDeg > 32 && speedKmh > 14 && accelMps2 < 0.05) {
+    const turnBrake = clamp((curvatureDeg - 32) / 45, 0, 0.72);
+    if (turnBrake > intensity) intensity = turnBrake;
+  }
+  if (approachingStop && speedKmh > 3 && accelMps2 <= 0.1) {
+    intensity = Math.max(intensity, 0.78);
+  }
+  return clamp(intensity, 0, 1);
+}
+
+function defaultSubtypeForMode(mode: TransportMode): ActivitySubtype {
+  switch (mode) {
+    case 'WALKING':
+      return 'WALKING';
+    case 'DRIVING':
+      return 'DRIVING';
+    case 'CYCLING':
+      return 'CYCLING';
+    case 'FLYING':
+      return 'FLYING';
+    case 'TRANSIT':
+      return 'TRAIN';
+    case 'STILL':
+    default:
+      return 'STILL';
+  }
+}
+
 export interface BakedTimeline {
   count: number;
   times: Float64Array;
@@ -247,7 +334,8 @@ export interface BakedTimeline {
   lngs: Float64Array;
   coordPairs: [number, number][]; // Pre-allocated [lng, lat] pairs
   bearings: Float64Array;
-  curvatures: Float64Array; // Local turn angle (0..180 deg) for Smart Pacing
+  curvatures: Float64Array; // Local unsigned turn angle (0..180 deg) for Smart Pacing
+  signedCurvatures: Float64Array; // Signed turn angle (-180..+180 deg) for 3D roll & curve lead
   speeds: Float64Array;
   cumDistM: Float64Array;
   lineProgress: Float64Array;
@@ -469,6 +557,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
   }
   const bearings = new Float64Array(bearingsList);
   const curvatures = new Float64Array(count);
+  const signedCurvatures = new Float64Array(count);
   const speeds = new Float64Array(speedsList);
   const cumDistM = new Float64Array(cumDistList);
   const modeIndices = new Uint8Array(modeList);
@@ -494,10 +583,11 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     bearings[i] = lastValidBearing;
   }
 
-  // Compute local curvature (turn angle 0..180 deg) for Smart Pacing corner easing
+  // Compute local unsigned & signed curvature (turn angle) for Smart Pacing, craft banking & curve lead
   for (let i = 1; i + 1 < count; i++) {
     if (modeIndices[i] === MODE_TO_INDEX.STILL) {
       curvatures[i] = 0;
+      signedCurvatures[i] = 0;
       continue;
     }
     // Look ~10-15m backward and forward along the same mode to measure clean turn angle
@@ -523,7 +613,9 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     if (dIn >= 1 && dOut >= 1) {
       const bIn = computeBearing(lats[p], lngs[p], lats[i], lngs[i]);
       const bOut = computeBearing(lats[i], lngs[i], lats[q], lngs[q]);
-      curvatures[i] = Math.abs(shortestAngleDiffDeg(bIn, bOut));
+      const signed = shortestAngleDiffDeg(bIn, bOut);
+      signedCurvatures[i] = signed;
+      curvatures[i] = Math.abs(signed);
     }
   }
 
@@ -686,6 +778,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     coordPairs,
     bearings,
     curvatures,
+    signedCurvatures,
     speeds,
     cumDistM,
     lineProgress,
@@ -730,6 +823,13 @@ export class AnimationController {
   private smoothedClimbRateMs = 0;
   private smoothedLateralG = 0;
   private smoothedUTurnProximity = 0;
+  private smoothedCraftRollDeg = 0;
+  private smoothedAccelMps2 = 0;
+  private smoothedBrakeIntensity = 0;
+  private smoothedCinemaAccelLagM = 0;
+  private smoothedCinemaCurveLeadDeg = 0;
+  private prevRawSpeedKmh = 0;
+  private prevSampleTimeMs = 0;
   private hasSmoothed = false;
   private lastEffectiveMultiplier = 1;
 
@@ -768,6 +868,14 @@ export class AnimationController {
     flightArcProgress: 0,
     flightArcIndex: -1,
     uTurnProximity: 0,
+    activitySubtype: 'STILL',
+    signedCurvatureDeg: 0,
+    craftRollDeg: 0,
+    accelMps2: 0,
+    brakeIntensity: 0,
+    isSubway: false,
+    cinemaAccelLagM: 0,
+    cinemaCurveLeadDeg: 0,
   };
 
   private frameListeners = new Set<FrameListener>();
@@ -1358,12 +1466,37 @@ export class AnimationController {
       ? 'STILL'
       : activeSegment?.mode ?? MODE_LIST[b.modeIndices[i0]];
 
+    const activitySubtype: ActivitySubtype =
+      mode !== 'STILL'
+        ? activeSegment?.subtype ?? defaultSubtypeForMode(mode)
+        : 'STILL';
+    const isSubway =
+      !this.frameState.activeVisit && activitySubtype === 'SUBWAY';
+
     const rawBearing =
       mode === 'STILL'
         ? b.bearings[i0]
         : lerpAngle(b.bearings[i0], b.bearings[i1], localT);
     const rawSpeedKmh =
       mode === 'STILL' ? 0 : lerp(b.speeds[i0], b.speeds[i1], localT);
+    const rawSignedCurvatureDeg =
+      mode === 'STILL'
+        ? 0
+        : lerp(b.signedCurvatures[i0], b.signedCurvatures[i1], localT);
+    const rawUnsignedCurvatureDeg = Math.abs(rawSignedCurvatureDeg);
+
+    // O(1) check if approaching a scheduled VISIT stop within ~14s of timeline time
+    let approachingStop = false;
+    if (
+      activeSegment &&
+      activeSegment.kind === 'ACTIVITY' &&
+      activeSegmentIndex + 1 < this.trip.segments.length
+    ) {
+      const nextSeg = this.trip.segments[activeSegmentIndex + 1];
+      if (nextSeg.kind === 'VISIT' && nextSeg.startTimeMs - tMs <= 14_000) {
+        approachingStop = true;
+      }
+    }
 
     // Zero-allocation ground elevation & 3D parabolic flight arc altitude lookup
     const groundElevationM = lerp(b.elevations[i0], b.elevations[i1], localT);
@@ -1405,12 +1538,71 @@ export class AnimationController {
       ? 0
       : scanAheadForSharpTurnSeverity(b, i0, UTURN_LOOKAHEAD_METERS, UTURN_HEADING_CHANGE_DEG);
 
+    const effectiveMultiplier = this.computePacedMultiplierAt(i0);
+    this.lastEffectiveMultiplier = effectiveMultiplier;
+
+    const resolvedMode: TransportMode = isFlightArc ? 'FLYING' : mode;
+    const resolvedSubtype: ActivitySubtype = isFlightArc
+      ? 'FLYING'
+      : activitySubtype;
+
+    // Instantaneous longitudinal acceleration dv/dt (m/s²) inside 120Hz frame loop
+    let rawAccelMps2 = 0;
+    if (!snapSmoothing && this.hasSmoothed && dtRealSec > 0) {
+      const simDtSec = Math.max(
+        0.05,
+        Math.abs(tMs - this.prevSampleTimeMs) / 1000
+      );
+      const dvMps = (rawSpeedKmh - this.prevRawSpeedKmh) / 3.6;
+      // Combine simulated dv/dt and pre-baked forward vertex velocity gradient for responsive braking
+      let lookaheadDvDt = 0;
+      if (i1 > i0 && spanMs > 0) {
+        lookaheadDvDt = ((b.speeds[i1] - b.speeds[i0]) / 3.6) / Math.max(0.25, spanMs / 1000);
+      }
+      rawAccelMps2 = clamp(
+        (dvMps / simDtSec) * 0.65 + lookaheadDvDt * 0.35,
+        -6.0,
+        6.0
+      );
+    }
+    this.prevRawSpeedKmh = rawSpeedKmh;
+    this.prevSampleTimeMs = tMs;
+
+    const rawCraftRollDeg = computeCraftRollFromCurvature(
+      rawSignedCurvatureDeg,
+      rawSpeedKmh,
+      resolvedMode,
+      resolvedSubtype
+    );
+    const rawBrakeIntensity = computeDecelerationBrakeFlare(
+      rawAccelMps2,
+      rawUnsignedCurvatureDeg,
+      rawSpeedKmh,
+      approachingStop
+    );
+    const rawCinemaAccelLagM = computeCinemaAccelLagMeters(
+      rawAccelMps2,
+      rawSpeedKmh,
+      effectiveMultiplier,
+      true
+    );
+    const rawCinemaCurveLeadDeg = computeCinemaCurveLeadDeg(
+      rawSignedCurvatureDeg,
+      rawSpeedKmh,
+      isFlightArc ? 0 : this.smoothedUTurnProximity
+    );
+
     if (snapSmoothing || !this.hasSmoothed || dtRealSec <= 0) {
       this.smoothedBearing = rawBearing;
       this.smoothedSpeedKmh = rawSpeedKmh;
       this.smoothedClimbRateMs = rawClimbRateMs;
       this.smoothedLateralG = 0;
       this.smoothedUTurnProximity = rawUTurnSeverity;
+      this.smoothedCraftRollDeg = rawCraftRollDeg;
+      this.smoothedAccelMps2 = 0;
+      this.smoothedBrakeIntensity = rawBrakeIntensity;
+      this.smoothedCinemaAccelLagM = 0;
+      this.smoothedCinemaCurveLeadDeg = rawCinemaCurveLeadDeg;
       this.hasSmoothed = true;
     } else {
       // Fast-attack / gentle-release envelope for smooth 180° U-turn camera choreography
@@ -1440,6 +1632,34 @@ export class AnimationController {
         1 - Math.exp(-dtRealSec * 6)
       );
 
+      // Smooth physical craft roll (±18°), dv/dt acceleration, brake flares, and Cinema Chase micro-dynamics
+      this.smoothedCraftRollDeg = lerp(
+        this.smoothedCraftRollDeg,
+        rawCraftRollDeg,
+        1 - Math.exp(-dtRealSec * 11)
+      );
+      this.smoothedAccelMps2 = lerp(
+        this.smoothedAccelMps2,
+        rawAccelMps2,
+        1 - Math.exp(-dtRealSec * 8)
+      );
+      const brakeRate = rawBrakeIntensity > this.smoothedBrakeIntensity ? 14 : 6;
+      this.smoothedBrakeIntensity = lerp(
+        this.smoothedBrakeIntensity,
+        rawBrakeIntensity,
+        1 - Math.exp(-dtRealSec * brakeRate)
+      );
+      this.smoothedCinemaAccelLagM = lerp(
+        this.smoothedCinemaAccelLagM,
+        rawCinemaAccelLagM,
+        1 - Math.exp(-dtRealSec * 4.5)
+      );
+      this.smoothedCinemaCurveLeadDeg = lerp(
+        this.smoothedCinemaCurveLeadDeg,
+        rawCinemaCurveLeadDeg,
+        1 - Math.exp(-dtRealSec * 5.2)
+      );
+
       // Centripetal lateral cornering G: a_c = v * omega / g (using curvature + live turn rate)
       let rawLateralG = 0;
       if (mode !== 'STILL' && this.smoothedSpeedKmh > 2) {
@@ -1467,9 +1687,6 @@ export class AnimationController {
       );
     }
 
-    const effectiveMultiplier = this.computePacedMultiplierAt(i0);
-    this.lastEffectiveMultiplier = effectiveMultiplier;
-
     // Mutate pre-allocated frameState in-place (zero per-frame heap allocations)
     const f = this.frameState;
     f.tripId = this.trip.id;
@@ -1485,7 +1702,7 @@ export class AnimationController {
     f.lng = lng;
     f.bearing = this.smoothedBearing;
     f.speedKmh = mode === 'STILL' ? 0 : this.smoothedSpeedKmh;
-    f.mode = isFlightArc ? 'FLYING' : mode;
+    f.mode = resolvedMode;
     f.cumulativeDistanceM = cumulativeDistanceM;
     f.totalDistanceM = this.trip.distanceM;
     f.activeSegmentIndex = activeSegmentIndex;
@@ -1503,6 +1720,14 @@ export class AnimationController {
     f.flightArcProgress = flightArcProgress;
     f.flightArcIndex = flightArcIndex;
     f.uTurnProximity = isFlightArc ? 0 : this.smoothedUTurnProximity;
+    f.activitySubtype = resolvedSubtype;
+    f.signedCurvatureDeg = rawSignedCurvatureDeg;
+    f.craftRollDeg = mode === 'STILL' ? 0 : this.smoothedCraftRollDeg;
+    f.accelMps2 = mode === 'STILL' ? 0 : this.smoothedAccelMps2;
+    f.brakeIntensity = isFlightArc ? 0 : this.smoothedBrakeIntensity;
+    f.isSubway = isSubway;
+    f.cinemaAccelLagM = mode === 'STILL' || isFlightArc ? 0 : this.smoothedCinemaAccelLagM;
+    f.cinemaCurveLeadDeg = mode === 'STILL' || isFlightArc ? 0 : this.smoothedCinemaCurveLeadDeg;
 
     return f;
   }

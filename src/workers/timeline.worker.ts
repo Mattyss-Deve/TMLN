@@ -28,6 +28,7 @@ const SUBTYPE_LABELS: Record<ActivitySubtype, string> = {
   BUS: 'Bus',
   TRAIN: 'Train',
   WALKING: 'Walk',
+  RUNNING: 'Run',
   DRIVING: 'Car',
   CYCLING: 'Cycling',
   FLYING: 'Flight',

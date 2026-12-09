@@ -12,10 +12,23 @@ export type ActivitySubtype =
   | 'BUS'
   | 'TRAIN'
   | 'WALKING'
+  | 'RUNNING'
   | 'DRIVING'
   | 'CYCLING'
   | 'FLYING'
   | 'STILL';
+
+export type PlaceRoleBadge = 'HOME' | 'BASE' | 'TRANSFER';
+export type PlaceCategoryId = 'home' | 'work' | 'cafe' | 'transit' | 'landmark';
+
+export interface PlaceIntelligence {
+  clusterId: string;
+  totalVisits: number;
+  totalDwellMs: number;
+  overnightCount: number;
+  weekdayVisitCount: number;
+  roleBadge: PlaceRoleBadge | null;
+}
 
 export type TimelineSchemaFormat =
   | 'ON_DEVICE_TIMELINE'
@@ -65,6 +78,8 @@ export interface GraphicsSettings {
   cockpitHud: boolean; // Glass-Cockpit Avionics & Live Terrain Cross-Section HUD (Pro)
   volumetricMist: boolean; // Volumetric Valley Mist & Drifting Cloud Shadows (Pro)
   mistIntensity: number; // Mist & Cloud Shadow intensity (0..100%)
+  transportCrafts3D: boolean; // Pitch-Reactive 3D Transport Crafts & Volumetric Headlights
+  stopDioramas3D: boolean; // 3D Floating Glass Stop Dioramas (Pro)
 }
 
 export interface SoundSettings {
@@ -97,6 +112,7 @@ export interface UserDaysMetadata {
   customDayTitles: Record<string, string>;
   deletedDayIds: string[];
   placeNicknames: Record<string, string>;
+  placeCategories?: Record<string, PlaceCategoryId>;
   updatedAtMs: number;
 }
 
@@ -358,6 +374,7 @@ export interface PlaceVisit {
   startTimeMs: number;
   endTimeMs: number;
   dwellDurationMs: number;
+  intelligence?: PlaceIntelligence;
 }
 
 export interface TripSegment {
@@ -546,6 +563,14 @@ export interface TelemetryFrame {
   flightArcProgress: number; // 0..1 normalized progress along current flight arc
   flightArcIndex: number; // Active flight arc index (-1 if grounded)
   uTurnProximity: number; // 0..1 severity of sharp (>100°) heading reversal within 300m
+  activitySubtype: ActivitySubtype; // Fine-grained transit/movement subtype (SUBWAY, TRAM, BUS, RUNNING, etc.)
+  signedCurvatureDeg: number; // Signed local turn angle (-180..+180 deg, + right / - left)
+  craftRollDeg: number; // Physical cornering roll/bank angle (±18° max)
+  accelMps2: number; // Instantaneous longitudinal acceleration dv/dt (m/s²)
+  brakeIntensity: number; // 0..1 deceleration brake flare intensity
+  isSubway: boolean; // True while traversing an IN_SUBWAY subterranean conduit segment
+  cinemaAccelLagM: number; // Spring-damped acceleration lag offset (m) for Cinema Chase
+  cinemaCurveLeadDeg: number; // Gentle look-into-turn curve lead (±6°) for Cinema Chase
 }
 
 export type WorkerRequest =

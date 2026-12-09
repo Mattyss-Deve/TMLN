@@ -18,6 +18,11 @@ export const CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC = 95;
 export const UTURN_ZOOM_PULLBACK = 0.9;
 export const FORWARD_PADDING_TOP_RATIO = 0.34;
 export const UTURN_PADDING_TOP_RATIO = 0.14;
+export const CINEMA_MAX_ACCEL_LAG_M = 18;
+export const CINEMA_MAX_CURVE_LEAD_DEG = 6;
+export const HERO_ORBIT_MIN_DWELL_MS = 4 * 60_000;
+export const HERO_ORBIT_PITCH_DEG = 60;
+export const HERO_ORBIT_BEARING_DEG_PER_SEC = 7;
 
 export interface SpringScalarState {
   value: number;
@@ -37,6 +42,12 @@ export interface SpringCameraState {
   bandLockedUntilMs: number;
   smoothedGroundSpeedMps: number;
   lastSpeedSampleMs: number;
+  accelLagM: SpringScalarState;
+  curveLeadDeg: SpringScalarState;
+  heroOrbitActive: boolean;
+  heroOrbitVisitId: string | null;
+  heroOrbitBearingOffsetDeg: number;
+  heroOrbitBlend: number;
 }
 
 export function createSpringCameraState(): SpringCameraState {
@@ -53,6 +64,12 @@ export function createSpringCameraState(): SpringCameraState {
     bandLockedUntilMs: 0,
     smoothedGroundSpeedMps: 0,
     lastSpeedSampleMs: 0,
+    accelLagM: { value: 0, velocity: 0 },
+    curveLeadDeg: { value: 0, velocity: 0 },
+    heroOrbitActive: false,
+    heroOrbitVisitId: null,
+    heroOrbitBearingOffsetDeg: 0,
+    heroOrbitBlend: 0,
   };
 }
 
@@ -183,6 +200,54 @@ export function computeLookAheadMeters(
   const speedRatio = clamp((speedKmh - 3) / 82, 0, 1);
   const baseLeadM = 15 + speedRatio * 35; // 15m..50m at 1x
   return Number((baseLeadM * multTaper).toFixed(2));
+}
+
+/**
+ * Cinema Chase Micro-Dynamics (v2.9.0):
+ * Computes subtle acceleration lag offset in meters (positive values pull the
+ * camera target slightly behind the forward look-ahead during strong launches
+ * out of stops, creating a physical sense of forward thrust). Strictly bounded
+ * to <= 18m and tapered inversely with playbackMultiplier so the camera stays
+ * tightly inside v2.8.0's addProtocol pre-cached corridor.
+ */
+export function computeCinemaAccelLagMeters(
+  accelMps2: number,
+  speedKmh: number,
+  playbackMultiplier = 1,
+  isDrone = false
+): number {
+  if (!Number.isFinite(accelMps2) || accelMps2 <= 0.15 || speedKmh < 1.5) {
+    return 0;
+  }
+  const safeMult = Math.max(1, Number.isFinite(playbackMultiplier) ? playbackMultiplier : 1);
+  if (safeMult >= 60) return 0;
+
+  const multTaper = clamp(1 - Math.log10(safeMult) / Math.log10(60), 0, 1);
+  const accelNorm = clamp((accelMps2 - 0.15) / 2.6, 0, 1);
+  const maxLag = isDrone ? CINEMA_MAX_ACCEL_LAG_M : CINEMA_MAX_ACCEL_LAG_M * 0.78;
+  return Number((accelNorm * maxLag * multTaper).toFixed(2));
+}
+
+/**
+ * Cinema Chase Micro-Dynamics (v2.9.0):
+ * Computes gentle look-into-turn curve lead angle strictly bounded within
+ * [-6°, +6°], proportional to upcoming signed curvature and speed, and tapering
+ * cleanly to 0° during >100° U-turn reversals.
+ */
+export function computeCinemaCurveLeadDeg(
+  signedCurvatureDeg: number,
+  speedKmh: number,
+  uTurnProximity = 0
+): number {
+  if (!Number.isFinite(signedCurvatureDeg) || speedKmh < 3.5) {
+    return 0;
+  }
+  const speedFactor = clamp((speedKmh - 3.5) / 36, 0, 1);
+  const uTurnFade = 1 - clamp(Number.isFinite(uTurnProximity) ? uTurnProximity : 0, 0, 1);
+  const rawLead = (signedCurvatureDeg / 38) * CINEMA_MAX_CURVE_LEAD_DEG;
+  return Number(
+    clamp(rawLead * speedFactor * uTurnFade, -CINEMA_MAX_CURVE_LEAD_DEG, CINEMA_MAX_CURVE_LEAD_DEG).toFixed(2)
+  );
 }
 
 /**

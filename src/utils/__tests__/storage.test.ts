@@ -30,11 +30,15 @@ import {
 } from '../userDataStore';
 
 describe('Versioning, Graphics Presets & Starred Discovery Storage', () => {
-  it('exports semantic APP_VERSION matching v2.8.0 with fast defaults (smartPacing ON, cockpitHud OFF, Low/Med mist OFF)', () => {
-    expect(APP_VERSION).toBe('v2.8.0');
+  it('exports semantic APP_VERSION matching v2.9.0 with fast defaults (smartPacing ON, cockpitHud OFF, Low/Med mist OFF)', () => {
+    expect(APP_VERSION).toBe('v2.9.0');
     expect(DEFAULT_SETTINGS.smartPacing).toBe(true);
     expect(DEFAULT_GRAPHICS.cockpitHud).toBe(false);
+    expect(DEFAULT_GRAPHICS.transportCrafts3D).toBe(true);
+    expect(DEFAULT_GRAPHICS.stopDioramas3D).toBe(true);
     expect(GRAPHICS_PRESETS.LOW.values.cockpitHud).toBe(false);
+    expect(GRAPHICS_PRESETS.LOW.values.transportCrafts3D).toBe(false);
+    expect(GRAPHICS_PRESETS.LOW.values.stopDioramas3D).toBe(false);
     expect(GRAPHICS_PRESETS.MEDIUM.values.cockpitHud).toBe(false);
     expect(GRAPHICS_PRESETS.HIGH.values.cockpitHud).toBe(false);
     expect(GRAPHICS_PRESETS.VERY_HIGH.values.cockpitHud).toBe(false);
@@ -132,9 +136,10 @@ describe('Update-Safe User Days Metadata Store (chronomap_user_days_v1)', () => 
     expect(isDayDeleted(meta, dayItem)).toBe(false);
     expect(meta.deletedDayIds).toEqual([]);
 
-    // Place nickname
-    meta = setPlaceNicknameMetadata(meta, 50.0909, 14.4005, 'Castle Hill');
+    // Place nickname + category persistence
+    meta = setPlaceNicknameMetadata(meta, 50.0909, 14.4005, 'Castle Hill', 'landmark');
     expect(meta.placeNicknames['50.0909,14.4005']).toBe('Castle Hill');
+    expect(meta.placeCategories?.['50.0909,14.4005']).toBe('landmark');
   });
 });
 

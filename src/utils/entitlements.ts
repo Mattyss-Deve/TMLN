@@ -29,7 +29,9 @@ export type ProFeatureId =
   | 'lifetime_stats'
   | 'render_studio'
   | 'premium_theme'
-  | 'watermark_free_postcard';
+  | 'watermark_free_postcard'
+  | 'transport_crafts_pro'
+  | 'stop_dioramas';
 
 export interface PlanOfferInfo {
   readonly basePlanId: ProPlanId;
@@ -160,6 +162,14 @@ export const PRO_FEATURE_DESCRIPTIONS: Readonly<
     title: 'Watermark-Free Route Postcards',
     subtitle: 'Export clean 1080×1350 editorial postcards with zero corner branding.',
   },
+  transport_crafts_pro: {
+    title: '3D Transport Crafts, Subway Portals & Volumetric Night Lights',
+    subtitle: 'Swept-wing aircraft contrails, subterranean subway conduit portals, dual volumetric headlights, and brake flares.',
+  },
+  stop_dioramas: {
+    title: '3D Floating Stop Dioramas & Arrival Hero Orbit',
+    subtitle: 'Roof-tethered translucent glass landmark cards with offline visit streaks, 1-tap inline naming, and arrival hero orbits.',
+  },
 });
 
 export function isProMapStyle(style: MapStyleId): boolean {
@@ -219,6 +229,8 @@ export function sanitizeSettingsForEntitlement(
     cockpitHud: false,
     volumetricMist: false,
     mistIntensity: 0,
+    transportCrafts3D: settings.graphics.transportCrafts3D,
+    stopDioramas3D: false,
   };
 
   const detectedPreset = detectGraphicsPreset(sanitizedGraphicValues);

@@ -47,6 +47,22 @@ export function triggerCrownTick(progress?: number): void {
 }
 
 /**
+ * Crisp mechanical watch-crown detent tick when tapping or scrubbing across
+ * a Vernier Stop Diamond chapter anchor. Safely no-ops on desktop web.
+ */
+export function triggerStopDetent(): void {
+  if (!hapticsEnabled) return;
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (now - lastCrownTickMs < 18) {
+    return;
+  }
+  lastCrownTickMs = now;
+  void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {
+    // Web / unsupported device: ignore gracefully
+  });
+}
+
+/**
  * Medium tactile pulse when playback transitions between transport modes
  * or arrives at a Place Visit.
  */

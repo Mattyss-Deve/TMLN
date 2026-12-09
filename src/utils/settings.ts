@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.8.0';
+export const APP_VERSION = 'v2.9.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 
 export interface AccentThemeConfig {
@@ -97,6 +97,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       cockpitHud: false,
       volumetricMist: false,
       mistIntensity: 0,
+      transportCrafts3D: false,
+      stopDioramas3D: false,
     },
   },
   MEDIUM: {
@@ -115,6 +117,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       cockpitHud: false,
       volumetricMist: false,
       mistIntensity: 0,
+      transportCrafts3D: true,
+      stopDioramas3D: true,
     },
   },
   HIGH: {
@@ -133,6 +137,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       cockpitHud: false,
       volumetricMist: true,
       mistIntensity: 65,
+      transportCrafts3D: true,
+      stopDioramas3D: true,
     },
   },
   VERY_HIGH: {
@@ -151,6 +157,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       cockpitHud: false,
       volumetricMist: true,
       mistIntensity: 90,
+      transportCrafts3D: true,
+      stopDioramas3D: true,
     },
   },
 };
@@ -206,7 +214,9 @@ export function detectGraphicsPreset(
       g.pixelRatioCap === p.pixelRatioCap &&
       g.cockpitHud === p.cockpitHud &&
       g.volumetricMist === p.volumetricMist &&
-      g.mistIntensity === p.mistIntensity
+      g.mistIntensity === p.mistIntensity &&
+      g.transportCrafts3D === p.transportCrafts3D &&
+      g.stopDioramas3D === p.stopDioramas3D
     ) {
       return key;
     }
@@ -326,6 +336,14 @@ function normalizeGraphics(
       100,
       DEFAULT_GRAPHICS.mistIntensity
     ),
+    transportCrafts3D:
+      typeof raw.transportCrafts3D === 'boolean'
+        ? raw.transportCrafts3D
+        : DEFAULT_GRAPHICS.transportCrafts3D,
+    stopDioramas3D:
+      typeof raw.stopDioramas3D === 'boolean'
+        ? raw.stopDioramas3D
+        : DEFAULT_GRAPHICS.stopDioramas3D,
   };
 
   return {

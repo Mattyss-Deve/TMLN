@@ -3,6 +3,8 @@ import type {
   LifetimeStats,
   ModeBreakdownItem,
   ParsedTimelineResult,
+  PlaceIntelligence,
+  PlaceRoleBadge,
   PlaceVisit,
   TimelineSchemaFormat,
   TimelineSummaryIndex,
@@ -250,10 +252,12 @@ export function classifyActivitySubtype(
     ) {
       return 'TRAIN';
     }
+    if (upper.includes('RUN') || upper.includes('JOG')) {
+      return 'RUNNING';
+    }
     if (
       upper.includes('WALK') ||
       upper.includes('FOOT') ||
-      upper.includes('RUN') ||
       upper.includes('HIK')
     ) {
       return 'WALKING';
@@ -1918,11 +1922,238 @@ const SUBTYPE_LABELS: Record<ActivitySubtype, string> = {
   BUS: 'Bus',
   TRAIN: 'Train',
   WALKING: 'Walk',
+  RUNNING: 'Run',
   DRIVING: 'Driving',
   CYCLING: 'Cycling',
   FLYING: 'Flight',
   STILL: 'Stationary',
 };
+
+const SMART_PLACE_CLUSTER_RADIUS_M = 60;
+const SMART_PLACE_GRID_DEG = 0.0006; // ~66m latitude cell
+const TRANSFER_MAX_DWELL_MS = 5 * 60_000; // < 5 min brief hop -> Transfer node
+const OVERNIGHT_MIN_DWELL_MS = 3 * 60 * 60_000; // >= 3h overnight stay
+
+interface PlaceClusterAcc {
+  id: string;
+  centroidLat: number;
+  centroidLng: number;
+  latSum: number;
+  lngSum: number;
+  totalVisits: number;
+  totalDwellMs: number;
+  overnightCount: number;
+  overnightDwellMs: number;
+  weekdayVisitCount: number;
+  weekdayDays: Set<string>;
+  explicitHome: boolean;
+  explicitWork: boolean;
+  roleBadge: PlaceRoleBadge | null;
+}
+
+function isVisitOvernight(startTimeMs: number, endTimeMs: number): boolean {
+  const dwellMs = Math.max(0, endTimeMs - startTimeMs);
+  if (dwellMs < OVERNIGHT_MIN_DWELL_MS) return false;
+  const startDate = new Date(startTimeMs);
+  const endDate = new Date(endTimeMs);
+  const startHour = startDate.getHours();
+  const endHour = endDate.getHours();
+  // Spans local midnight or covers late-night / early-morning sleep hours
+  const crossesMidnight =
+    startDate.getFullYear() !== endDate.getFullYear() ||
+    startDate.getMonth() !== endDate.getMonth() ||
+    startDate.getDate() !== endDate.getDate();
+  if (crossesMidnight && (startHour >= 18 || endHour <= 10)) {
+    return true;
+  }
+  if (startHour >= 21 || startHour <= 4) {
+    return true;
+  }
+  if (endHour <= 8 && dwellMs >= 4 * 60 * 60_000) {
+    return true;
+  }
+  return false;
+}
+
+function isVisitWeekdayHub(startTimeMs: number, endTimeMs: number): boolean {
+  const dwellMs = Math.max(0, endTimeMs - startTimeMs);
+  if (dwellMs < 20 * 60_000) return false;
+  const startDate = new Date(startTimeMs);
+  const dayOfWeek = startDate.getDay(); // 1=Mon .. 5=Fri
+  if (dayOfWeek < 1 || dayOfWeek > 5) return false;
+  const midDate = new Date((startTimeMs + endTimeMs) * 0.5);
+  const midHour = midDate.getHours();
+  return midHour >= 7 && midHour <= 19;
+}
+
+/**
+ * 100% Offline Smart Place Intelligence (computed once in Worker):
+ * Clusters all cross-day visits within ~60m radius, aggregates total Visit Count,
+ * detects overnight dwell (`Home`), frequent weekday hubs (`Base`), and brief
+ * `< 5 min` hops (`Transfer`), attaching `PlaceIntelligence` to every visit.
+ */
+export function enrichVisitsWithSmartPlaceIntelligence(
+  dayTrips: Trip[],
+  trips: Trip[]
+): void {
+  const clusters: PlaceClusterAcc[] = [];
+  const grid = new Map<string, PlaceClusterAcc[]>();
+
+  const getCellCoords = (lat: number, lng: number): [number, number] => [
+    Math.floor(lat / SMART_PLACE_GRID_DEG),
+    Math.floor(lng / SMART_PLACE_GRID_DEG),
+  ];
+
+  const findNearestCluster = (lat: number, lng: number): PlaceClusterAcc | null => {
+    const [gx, gy] = getCellCoords(lat, lng);
+    let best: PlaceClusterAcc | null = null;
+    let bestDist = SMART_PLACE_CLUSTER_RADIUS_M;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const bucket = grid.get(`${gx + dx}:${gy + dy}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const c = bucket[k];
+          const d = haversineMeters(lat, lng, c.centroidLat, c.centroidLng);
+          if (d <= bestDist) {
+            bestDist = d;
+            best = c;
+          }
+        }
+      }
+    }
+    return best;
+  };
+
+  // Pass 1: Aggregate cross-day visit statistics across all dayTrips
+  for (let dIdx = 0; dIdx < dayTrips.length; dIdx++) {
+    const day = dayTrips[dIdx];
+    for (let vIdx = 0; vIdx < day.visits.length; vIdx++) {
+      const v = day.visits[vIdx];
+      let cluster = findNearestCluster(v.lat, v.lng);
+      if (!cluster) {
+        cluster = {
+          id: `place-${clusters.length}`,
+          centroidLat: v.lat,
+          centroidLng: v.lng,
+          latSum: 0,
+          lngSum: 0,
+          totalVisits: 0,
+          totalDwellMs: 0,
+          overnightCount: 0,
+          overnightDwellMs: 0,
+          weekdayVisitCount: 0,
+          weekdayDays: new Set<string>(),
+          explicitHome: false,
+          explicitWork: false,
+          roleBadge: null,
+        };
+        clusters.push(cluster);
+        const [gx, gy] = getCellCoords(v.lat, v.lng);
+        const cellKey = `${gx}:${gy}`;
+        const bucket = grid.get(cellKey);
+        if (bucket) {
+          bucket.push(cluster);
+        } else {
+          grid.set(cellKey, [cluster]);
+        }
+      }
+
+      cluster.latSum += v.lat;
+      cluster.lngSum += v.lng;
+      cluster.totalVisits += 1;
+      cluster.centroidLat = cluster.latSum / cluster.totalVisits;
+      cluster.centroidLng = cluster.lngSum / cluster.totalVisits;
+      cluster.totalDwellMs += v.dwellDurationMs;
+
+      const sem = (v.semanticType ?? '').trim().toUpperCase();
+      if (sem === 'HOME' || sem === 'INFERRED_HOME' || v.name === 'Home') {
+        cluster.explicitHome = true;
+      }
+      if (sem === 'WORK' || sem === 'INFERRED_WORK' || v.name === 'Work') {
+        cluster.explicitWork = true;
+      }
+
+      if (isVisitOvernight(v.startTimeMs, v.endTimeMs)) {
+        cluster.overnightCount += 1;
+        cluster.overnightDwellMs += v.dwellDurationMs;
+      }
+      if (isVisitWeekdayHub(v.startTimeMs, v.endTimeMs)) {
+        cluster.weekdayVisitCount += 1;
+        cluster.weekdayDays.add(day.dateKey);
+      }
+    }
+  }
+
+  // Pass 2: Classify cluster-level roles (Home via overnight dwell, Base via weekday hub)
+  let topOvernightCluster: PlaceClusterAcc | null = null;
+  for (const c of clusters) {
+    if (
+      c.overnightCount > 0 &&
+      (!topOvernightCluster || c.overnightDwellMs > topOvernightCluster.overnightDwellMs)
+    ) {
+      topOvernightCluster = c;
+    }
+  }
+
+  for (const c of clusters) {
+    if (
+      c.explicitHome ||
+      c === topOvernightCluster ||
+      c.overnightCount >= 2
+    ) {
+      c.roleBadge = 'HOME';
+    } else if (
+      c.explicitWork ||
+      c.weekdayDays.size >= 2 ||
+      c.weekdayVisitCount >= 3 ||
+      (c.totalVisits >= 3 && c.totalDwellMs / c.totalVisits >= 30 * 60_000)
+    ) {
+      c.roleBadge = 'BASE';
+    } else {
+      c.roleBadge = null;
+    }
+  }
+
+  // Pass 3: Attach PlaceIntelligence onto every visit in both dayTrips and individual journeys
+  const attachToTrips = (list: Trip[]) => {
+    for (let tIdx = 0; tIdx < list.length; tIdx++) {
+      const visits = list[tIdx].visits;
+      for (let vIdx = 0; vIdx < visits.length; vIdx++) {
+        const v = visits[vIdx];
+        const c = findNearestCluster(v.lat, v.lng);
+        const isBriefHop = v.dwellDurationMs < TRANSFER_MAX_DWELL_MS;
+        if (c) {
+          const roleBadge: PlaceRoleBadge | null =
+            isBriefHop && c.roleBadge !== 'HOME' && c.roleBadge !== 'BASE'
+              ? 'TRANSFER'
+              : c.roleBadge;
+          const intel: PlaceIntelligence = {
+            clusterId: c.id,
+            totalVisits: c.totalVisits,
+            totalDwellMs: c.totalDwellMs,
+            overnightCount: c.overnightCount,
+            weekdayVisitCount: c.weekdayVisitCount,
+            roleBadge,
+          };
+          v.intelligence = intel;
+        } else {
+          v.intelligence = {
+            clusterId: `place-solo-${v.id}`,
+            totalVisits: 1,
+            totalDwellMs: v.dwellDurationMs,
+            overnightCount: 0,
+            weekdayVisitCount: 0,
+            roleBadge: isBriefHop ? 'TRANSFER' : null,
+          };
+        }
+      }
+    }
+  };
+
+  attachToTrips(dayTrips);
+  attachToTrips(trips);
+}
 
 function computeLifetimeStats(dayTrips: Trip[], trips: Trip[]): LifetimeStats {
   const modeMap = new Map<ActivitySubtype, ModeBreakdownItem>();
@@ -2173,6 +2404,9 @@ function finalizeTripsAndDays(
   if (dayTrips.length === 0 && trips.length === 0) {
     throw new TimelineParseError('No valid trips could be constructed from this file.');
   }
+
+  onProgress?.(86, 'Computing offline Smart Place Intelligence...');
+  enrichVisitsWithSmartPlaceIntelligence(dayTrips, trips);
 
   onProgress?.(90, 'Computing lifetime statistics & heatmap...');
 

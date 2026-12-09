@@ -62,6 +62,7 @@ import type {
   PhotoImportSummary,
   PhotoPin,
   PhotoPinStatus,
+  PlaceCategoryId,
   RenderDiagnostics,
   RenderExportResult,
   RenderStudioConfig,
@@ -267,6 +268,7 @@ export default function App() {
 
   const accent = ACCENT_THEMES[effectiveSettings.accentTheme];
   const nicknames = userDaysMeta.placeNicknames;
+  const placeCategories = userDaysMeta.placeCategories ?? {};
 
   // Sync runtime haptics, frame rate governor, and Web Audio sound engine with settings
   useEffect(() => {
@@ -355,9 +357,9 @@ export default function App() {
   }, []);
 
   const handleSaveNickname = useCallback(
-    (lat: number, lng: number, nickname: string) => {
+    (lat: number, lng: number, nickname: string, category?: PlaceCategoryId) => {
       setUserDaysMeta((prev) => {
-        const next = setPlaceNicknameMetadata(prev, lat, lng, nickname);
+        const next = setPlaceNicknameMetadata(prev, lat, lng, nickname, category);
         saveUserDaysMetadata(next);
         return next;
       });
@@ -1655,7 +1657,9 @@ export default function App() {
         showHeatmap={showHeatmap && isPro}
         heatmapGeoJson={heatmapGeoJson}
         nicknames={nicknames}
+        placeCategories={placeCategories}
         geocodeCache={geocodeCache}
+        onSavePlaceCustomization={handleSaveNickname}
         photoStacks={activeDayConfirmedStacks}
         onSelectPhotoStack={handleOpenPhotoLightbox}
         cinemaMode={cinemaMode && isPro}

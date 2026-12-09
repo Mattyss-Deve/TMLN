@@ -35,14 +35,15 @@ export function ModeIcon({ mode, className = 'w-3.5 h-3.5' }: ModeIconProps) {
 }
 
 export const SUBTYPE_COLORS: Record<ActivitySubtype, string> = {
-  SUBWAY: '#fbbf24', // amber-400
+  SUBWAY: '#8b5cf6', // violet-500 (Subterranean Subway Conduit)
   TRAM: '#fb923c', // orange-400
-  BUS: '#f59e0b', // amber-500
-  TRAIN: '#eab308', // yellow-500
+  BUS: '#22d3ee', // cyan-400
+  TRAIN: '#fbbf24', // amber-400
   WALKING: '#34d399', // emerald-400
+  RUNNING: '#10b981', // emerald-500
   DRIVING: '#22d3ee', // cyan-400
   CYCLING: '#a3e635', // lime-400
-  FLYING: '#a78bfa', // violet-400
+  FLYING: '#38bdf8', // sky-400
   STILL: '#94a3b8', // slate-400
 };
 
@@ -52,6 +53,7 @@ export const SUBTYPE_LABELS: Record<ActivitySubtype, string> = {
   BUS: 'Bus',
   TRAIN: 'Train',
   WALKING: 'Walk',
+  RUNNING: 'Run',
   DRIVING: 'Car',
   CYCLING: 'Cycling',
   FLYING: 'Flight',
@@ -81,6 +83,7 @@ export function SubtypeIcon({
     case 'TRAIN':
       return <TrainTrack className={className} />;
     case 'WALKING':
+    case 'RUNNING':
       return <Footprints className={className} />;
     case 'DRIVING':
       return <Car className={className} />;

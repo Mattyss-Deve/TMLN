@@ -14,7 +14,9 @@ export type GraphicsPreviewId =
   | 'particleDensity'
   | 'nightIntensity'
   | 'cockpitHud'
-  | 'volumetricMist';
+  | 'volumetricMist'
+  | 'transportCrafts3D'
+  | 'stopDioramas3D';
 
 interface PreviewMeta {
   title: string;
@@ -100,6 +102,18 @@ export const GRAPHICS_PREVIEW_META: Record<GraphicsPreviewId, PreviewMeta> = {
     caption:
       'Casts soft drifting multi-octave cloud shadows across 3D terrain and settles dawn & autumn valley mist into low basins.',
     badge: 'Atmosphere',
+  },
+  transportCrafts3D: {
+    title: '3D Transport Crafts & Headlights',
+    caption:
+      'Pitch-reactive 3D mode crafts with physical cornering roll, subway conduit portals, volumetric night headlights, and deceleration brake flares.',
+    badge: '120Hz 3D Craft',
+  },
+  stopDioramas3D: {
+    title: '3D Floating Stop Dioramas',
+    caption:
+      'Roof-tethered translucent glass landmark cards with offline visit streaks, 1-tap inline naming, and low-angle arrival hero orbits.',
+    badge: 'Spatial Stops',
   },
 };
 
@@ -783,6 +797,212 @@ function drawPreviewFrame(
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = '#f8fafc';
       ctx.fillText('Dawn Valley Mist & Cloud Shadows', 14, 24);
+      break;
+    }
+
+    case 'transportCrafts3D': {
+      // Cycles smoothly: Banking Aero Craft w/ Headlights & Brakes -> Articulated Rail Pod -> Subway Conduit Portal
+      const modePhase = Math.floor(phase * 3) % 3;
+      const subT = (phase * 3) % 1;
+
+      // Curving night highway / conduit corridor
+      ctx.save();
+      ctx.strokeStyle = modePhase === 2 ? 'rgba(139, 92, 246, 0.55)' : 'rgba(34, 211, 238, 0.35)';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(22, 134);
+      ctx.bezierCurveTo(106, 132, 198, 56, w - 22, 62);
+      ctx.stroke();
+
+      ctx.strokeStyle = modePhase === 2 ? '#22d3ee' : modePhase === 1 ? '#fbbf24' : '#22d3ee';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+
+      // Craft position along curve
+      const cx = 42 + subT * (w - 84);
+      const cy = 128 - easeInOutSine(subT) * 62;
+      const bank = Math.sin(subT * Math.PI * 2) * 0.28;
+      const isBraking = modePhase === 0 && subT > 0.62;
+
+      if (modePhase === 2) {
+        // Subway station portal rings
+        for (const [px, py] of [
+          [56, 126],
+          [w - 56, 66],
+        ]) {
+          ctx.strokeStyle = '#a78bfa';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(px, py, 14, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(px, py, 8, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-0.34 + bank * 0.5);
+
+      // Dual volumetric headlight cones in Car & Rail modes
+      if (modePhase !== 2) {
+        const coneGrad = ctx.createLinearGradient(8, 0, 74, 0);
+        coneGrad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+        coneGrad.addColorStop(0.45, 'rgba(254, 240, 138, 0.34)');
+        coneGrad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+        ctx.fillStyle = coneGrad;
+        ctx.beginPath();
+        ctx.moveTo(10, -5);
+        ctx.lineTo(74, -22);
+        ctx.lineTo(74, -2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(10, 5);
+        ctx.lineTo(74, 2);
+        ctx.lineTo(74, 22);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Crimson brake light flares during deceleration
+      if (isBraking) {
+        const brakeGrad = ctx.createRadialGradient(-16, 0, 1, -16, 0, 16);
+        brakeGrad.addColorStop(0, 'rgba(255, 228, 230, 0.95)');
+        brakeGrad.addColorStop(0.45, 'rgba(244, 63, 94, 0.85)');
+        brakeGrad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+        ctx.fillStyle = brakeGrad;
+        ctx.beginPath();
+        ctx.arc(-16, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Craft body silhouette
+      ctx.globalAlpha = modePhase === 2 ? 0.68 : 1;
+      ctx.fillStyle =
+        modePhase === 0 ? '#22d3ee' : modePhase === 1 ? '#fbbf24' : '#a78bfa';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      if (modePhase === 1) {
+        ctx.roundRect(-18, -7, 36, 14, 5);
+      } else {
+        ctx.moveTo(18, 0);
+        ctx.lineTo(-14, -10);
+        ctx.lineTo(-10, 0);
+        ctx.lineTo(-14, 10);
+        ctx.closePath();
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText(
+        modePhase === 0
+          ? isBraking
+            ? 'Aero Craft · Brake Flare'
+            : 'Aero Craft · Headlights'
+          : modePhase === 1
+            ? 'Articulated Rail Pod'
+            : 'Subway Conduit Portals',
+        14,
+        24
+      );
+      break;
+    }
+
+    case 'stopDioramas3D': {
+      // Extruded architectural blocks + laser-tethered translucent Glass Diorama Cards
+      const orbitShift = Math.sin(phase * Math.PI * 2) * 14;
+      const blocks = [
+        { x: 46 + orbitShift * 0.4, y: 140, bw: 44, bh: 38 },
+        { x: 122 + orbitShift * 0.6, y: 146, bw: 56, bh: 52 },
+        { x: 214 + orbitShift * 0.4, y: 138, bw: 48, bh: 40 },
+      ];
+      for (const b of blocks) {
+        ctx.fillStyle = '#162235';
+        ctx.fillRect(b.x, b.y - b.bh, b.bw, b.bh);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(b.x, b.y - b.bh, b.bw, b.bh);
+      }
+
+      const cards = [
+        {
+          ax: 150 + orbitShift * 0.6,
+          ay: 108,
+          title: 'Prague Castle',
+          streak: '14×',
+          sub: '42m · LANDMARK',
+          highlight: true,
+        },
+        {
+          ax: 238 + orbitShift * 0.4,
+          ay: 112,
+          title: 'Home',
+          streak: '28×',
+          sub: '9h · HOME',
+          highlight: false,
+        },
+      ];
+
+      for (const card of cards) {
+        const stemTopY = card.ay - 36;
+        // Ground footprint dot
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(card.ax, card.ay, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Hairline vertical laser tether
+        const stemGrad = ctx.createLinearGradient(0, stemTopY, 0, card.ay);
+        stemGrad.addColorStop(0, card.highlight ? '#34d399' : '#22d3ee');
+        stemGrad.addColorStop(1, 'rgba(255,255,255,0.9)');
+        ctx.strokeStyle = stemGrad;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(card.ax, card.ay);
+        ctx.lineTo(card.ax, stemTopY);
+        ctx.stroke();
+
+        // Translucent floating Glass Diorama Card
+        const cw = card.highlight ? 116 : 94;
+        const ch = 34;
+        const cx = card.ax - cw / 2;
+        const cy = stemTopY - ch;
+        ctx.fillStyle = 'rgba(10, 15, 28, 0.84)';
+        ctx.strokeStyle = card.highlight
+          ? `rgba(52, 211, 153, ${(0.55 + eased * 0.4).toFixed(2)})`
+          : 'rgba(255, 255, 255, 0.24)';
+        ctx.lineWidth = card.highlight ? 1.5 : 1;
+        ctx.beginPath();
+        ctx.roundRect(cx, cy, cw, ch, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = '600 9.5px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(card.title, cx + 8, cy + 14);
+
+        ctx.font = '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#67e8f9';
+        ctx.fillText(card.streak, cx + cw - 24, cy + 14);
+
+        ctx.font = '500 8px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#34d399';
+        ctx.fillText(card.sub, cx + 8, cy + 26);
+      }
+
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#a7f3d0';
+      ctx.fillText('Arrival Hero Orbit · 60° Pitch', 14, 24);
       break;
     }
   }
