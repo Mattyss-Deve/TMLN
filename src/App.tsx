@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type maplibregl from 'maplibre-gl';
 import {
   Box,
+  Boxes,
   Camera,
   ChevronRight,
   Clapperboard,
@@ -46,6 +47,12 @@ import { TripSidebar } from './components/TripSidebar';
 import { createPragueDemoTimelineJson } from './data/pragueDemo';
 import { AnimationController } from './engine/animationController';
 import {
+  DEFAULT_ORBIT_DEG_PER_SEC,
+  FREE_MAX_KEYFRAMES,
+  generateAutoDirectorKeyframes,
+  normalizeBearingDeg,
+} from './engine/keyframeSpline';
+import {
   createDefaultRenderConfig,
   downloadRenderedVideo,
   runDeterministicRender,
@@ -54,8 +61,11 @@ import {
 import type {
   AppSettings,
   CachedTimelineSummary,
+  CameraKeyframe,
   CameraMode,
+  CorridorMatchResult,
   CorridorStagingState,
+  GhostMode,
   MapCanvasRenderHandle,
   MapStyleId,
   PhotoBurstStack,
@@ -85,7 +95,7 @@ import {
 } from './utils/entitlements';
 import { formatDistance, formatSchemaName } from './utils/format';
 import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
-import { setHapticsEnabled, triggerSuccessPulse } from './utils/haptics';
+import { setHapticsEnabled, triggerOvertakePulse, triggerSuccessPulse } from './utils/haptics';
 import {
   getAllPhotoPins,
   getDayCoverPhotoIds,
@@ -126,6 +136,7 @@ import {
   toggleFavoriteDayMetadata,
 } from './utils/userDataStore';
 import { usePhotoImportWorker } from './workers/PhotoImportWorker';
+import { selectGhostTableForMode } from './workers/corridorMatcher';
 import { useTimelineWorker, type WorkerParseResult } from './workers/TimelineWorker';
 
 export default function App() {
@@ -145,6 +156,7 @@ export default function App() {
     getTripPreview,
     getHeatmap,
     getFusionIndex,
+    matchCorridors,
     cancel: cancelParse,
   } = useTimelineWorker();
 
@@ -253,6 +265,17 @@ export default function App() {
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // v3.0.0 Chrono-Ghost Pace Racing & Recurring Corridor Duel state
+  const [corridorMatch, setCorridorMatch] = useState<CorridorMatchResult | null>(
+    null
+  );
+  const [ghostMode, setGhostMode] = useState<GhostMode>('OFF');
+  const corridorMatchSeqRef = useRef(0);
+
+  // v3.0.0 DJI-Style Cinematic Camera Keyframes & Bezier Flight Paths state
+  const [directorEnabled, setDirectorEnabled] = useState(false);
+  const [directorKeyframes, setDirectorKeyframes] = useState<CameraKeyframe[]>([]);
 
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
   const tripFetchSeqRef = useRef(0);
@@ -853,6 +876,230 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTrip]);
 
+  // v3.0.0: Background Worker Recurring Corridor Match + reset Director Keyframes on trip change
+  useEffect(() => {
+    const seq = ++corridorMatchSeqRef.current;
+    setGhostMode('OFF');
+    setCorridorMatch(null);
+    controller.setGhostTable(null);
+    setDirectorEnabled(false);
+    setDirectorKeyframes([]);
+    controller.setExternalSpeedScale(1);
+
+    if (!activeTrip) return;
+
+    void matchCorridors(activeTrip.id, viewMode)
+      .then((res) => {
+        if (seq !== corridorMatchSeqRef.current) return;
+        setCorridorMatch(res.matchCount > 0 ? res : null);
+      })
+      .catch(() => {
+        if (seq === corridorMatchSeqRef.current) {
+          setCorridorMatch(null);
+        }
+      });
+  }, [activeTrip, viewMode, matchCorridors, controller]);
+
+  // Keep AnimationController ghost LUT synced with active GhostMode & Pro entitlement
+  useEffect(() => {
+    const table = selectGhostTableForMode(corridorMatch, ghostMode, isPro);
+    controller.setGhostTable(table);
+  }, [corridorMatch, ghostMode, isPro, controller]);
+
+  const handleSelectGhostMode = useCallback(
+    (nextMode: GhostMode) => {
+      if (!isPro && (nextMode === 'BEST' || nextMode === 'PREV')) {
+        handleOpenPaywall('ghost_racing_pro');
+        return;
+      }
+      setGhostMode(nextMode);
+      triggerOvertakePulse();
+    },
+    [isPro, handleOpenPaywall]
+  );
+
+  const handleToggleSpaceTimeCube = useCallback(() => {
+    if (!isPro) {
+      handleOpenPaywall('space_time_cube');
+      return;
+    }
+    const nextCube = !settings.graphics.spaceTimeCube;
+    handleUpdateSettings({
+      enable3D: nextCube ? true : settings.enable3D,
+      graphics: {
+        ...settings.graphics,
+        spaceTimeCube: nextCube,
+      },
+    });
+    triggerOvertakePulse();
+  }, [isPro, handleOpenPaywall, settings.graphics, settings.enable3D, handleUpdateSettings]);
+
+  const handleToggleDirector = useCallback(() => {
+    if (!directorEnabled && directorKeyframes.length < 2) {
+      pushToast(
+        'info',
+        'Add 2+ Camera Keyframes',
+        'Use + Keyframe along the timeline or tap Auto-Director to fly a smooth Bezier path.'
+      );
+      return;
+    }
+    const next = !directorEnabled;
+    setDirectorEnabled(next);
+    if (next && cameraMode === 'FREE') {
+      setCameraMode('CHASE');
+    }
+    triggerOvertakePulse();
+  }, [directorEnabled, directorKeyframes.length, cameraMode, pushToast]);
+
+  const handleAddKeyframe = useCallback(() => {
+    if (!activeTrip) return;
+    if (!isPro && directorKeyframes.length >= FREE_MAX_KEYFRAMES) {
+      handleOpenPaywall('director_keyframes_pro');
+      return;
+    }
+    const map = mapInstanceRef.current;
+    const snap = controller.getSnapshot();
+    const progress = snap?.progress ?? 0;
+    const center = map?.getCenter();
+    const lng = center ? center.lng : snap?.lng ?? activeTrip.waypoints[0]?.lng ?? 0;
+    const lat = center ? center.lat : snap?.lat ?? activeTrip.waypoints[0]?.lat ?? 0;
+    const zoom = map ? map.getZoom() : 15.2;
+    const pitch = map ? map.getPitch() : effectiveSettings.enable3D ? 54 : 0;
+    const bearing = normalizeBearingDeg(map ? map.getBearing() : snap?.bearing ?? 0);
+
+    const newKf: CameraKeyframe = {
+      id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      progress,
+      lng,
+      lat,
+      zoom,
+      pitch,
+      bearing,
+      speedMultiplier: 1,
+      orbitDegPerSec: 0,
+    };
+
+    setDirectorKeyframes((prev) => {
+      const next = [...prev, newKf].sort((a, b) => a.progress - b.progress);
+      if (next.length >= 2) {
+        setDirectorEnabled(true);
+        if (cameraMode === 'FREE') {
+          setCameraMode('CHASE');
+        }
+      }
+      return next;
+    });
+    triggerOvertakePulse();
+  }, [
+    activeTrip,
+    isPro,
+    directorKeyframes.length,
+    handleOpenPaywall,
+    controller,
+    effectiveSettings.enable3D,
+    cameraMode,
+  ]);
+
+  const handleAutoDirector = useCallback(() => {
+    if (!activeTrip) return;
+    if (!isPro) {
+      handleOpenPaywall('director_keyframes_pro');
+      return;
+    }
+    const generated = generateAutoDirectorKeyframes(
+      activeTrip,
+      effectiveSettings.enable3D
+    );
+    if (generated.length < 2) return;
+    setDirectorKeyframes(generated);
+    setDirectorEnabled(true);
+    if (cameraMode === 'FREE') {
+      setCameraMode('CHASE');
+    }
+    triggerSuccessPulse();
+    pushToast(
+      'success',
+      'Auto-Director Path Ready',
+      '4 cinematic Bezier keyframes generated (Launch → Side-Track → Hero Orbit → Finale).'
+    );
+  }, [
+    activeTrip,
+    isPro,
+    handleOpenPaywall,
+    effectiveSettings.enable3D,
+    cameraMode,
+    pushToast,
+  ]);
+
+  const handleUpdateKeyframeAngle = useCallback(
+    (id: string) => {
+      const map = mapInstanceRef.current;
+      if (!map) return;
+      const center = map.getCenter();
+      const zoom = map.getZoom();
+      const pitch = map.getPitch();
+      const bearing = normalizeBearingDeg(map.getBearing());
+      setDirectorKeyframes((prev) =>
+        prev.map((kf) =>
+          kf.id === id
+            ? { ...kf, lng: center.lng, lat: center.lat, zoom, pitch, bearing }
+            : kf
+        )
+      );
+      triggerOvertakePulse();
+      pushToast('success', 'Keyframe angle updated');
+    },
+    [pushToast]
+  );
+
+  const handleToggleKeyframeOrbit = useCallback((id: string) => {
+    setDirectorKeyframes((prev) =>
+      prev.map((kf) =>
+        kf.id === id
+          ? {
+              ...kf,
+              orbitDegPerSec:
+                kf.orbitDegPerSec === 0 ? DEFAULT_ORBIT_DEG_PER_SEC : 0,
+            }
+          : kf
+      )
+    );
+    triggerOvertakePulse();
+  }, []);
+
+  const handleDeleteKeyframe = useCallback((id: string) => {
+    setDirectorKeyframes((prev) => {
+      const next = prev.filter((kf) => kf.id !== id);
+      if (next.length < 2) {
+        setDirectorEnabled(false);
+      }
+      return next;
+    });
+    triggerOvertakePulse();
+  }, []);
+
+  const handleJumpToKeyframe = useCallback(
+    (kf: CameraKeyframe) => {
+      controller.pause();
+      controller.seekToProgress(kf.progress);
+      const map = mapInstanceRef.current;
+      if (map) {
+        map.easeTo({
+          center: [kf.lng, kf.lat],
+          zoom: kf.zoom,
+          pitch: effectiveSettings.enable3D ? kf.pitch : 0,
+          bearing: kf.bearing,
+          duration: 380,
+        });
+      }
+    },
+    [controller, effectiveSettings.enable3D]
+  );
+
+  const handleDirectorManualOverride = useCallback(() => {
+    setDirectorEnabled(false);
+  }, []);
+
   // Subscribe to throttled HUD frames & destroy controller on unmount
   useEffect(() => {
     const unsub = controller.subscribeHud((nextFrame) => {
@@ -1161,6 +1408,12 @@ export default function App() {
       enable3D: settings.enable3D,
       seasonOverride: settings.seasonOverride,
       seasonalDecorations: settings.seasonalDecorations,
+      cameraRig:
+        directorEnabled && directorKeyframes.length >= 2
+          ? 'DIRECTOR_SPLINE'
+          : prev.cameraRig === 'DIRECTOR_SPLINE' && directorKeyframes.length < 2
+            ? 'DRONE_CHASE'
+            : prev.cameraRig,
     }));
     setRenderStudioStage('CONFIG');
     setRenderStudioOpen(true);
@@ -1173,6 +1426,8 @@ export default function App() {
     settings.enable3D,
     settings.seasonOverride,
     settings.seasonalDecorations,
+    directorEnabled,
+    directorKeyframes.length,
   ]);
 
   const handleCloseRenderStudio = useCallback(() => {
@@ -1232,6 +1487,10 @@ export default function App() {
         solarSync: effectiveSettings.solarSync,
         isPro,
         photoStacks: activeDayConfirmedStacks,
+        directorKeyframes,
+        useDirectorPath:
+          directorKeyframes.length >= 2 &&
+          (directorEnabled || renderConfig.cameraRig === 'DIRECTOR_SPLINE'),
         signal: abortController.signal,
         onDiagnostics: setRenderDiagnostics,
       });
@@ -1272,6 +1531,8 @@ export default function App() {
     effectiveSettings.solarSync,
     isPro,
     activeDayConfirmedStacks,
+    directorKeyframes,
+    directorEnabled,
     revokeRenderResultUrl,
     pushToast,
   ]);
@@ -1677,6 +1938,10 @@ export default function App() {
         onMapDoubleTap={handleCinemaPlayPause}
         onStagingChange={setStaging}
         onMapError={handleMapError}
+        ghostMode={ghostMode}
+        directorEnabled={directorEnabled}
+        directorKeyframes={directorKeyframes}
+        onDirectorManualOverride={handleDirectorManualOverride}
       />
 
       {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay (Pro Atmosphere Engine) */}
@@ -1819,6 +2084,13 @@ export default function App() {
         onShareVideo={() => void handleShareRenderedVideo()}
         onResetToConfig={handleResetRenderToConfig}
         onClose={handleCloseRenderStudio}
+        directorKeyframes={directorKeyframes}
+        directorEnabled={directorEnabled}
+        onToggleDirector={handleToggleDirector}
+        onAddKeyframe={handleAddKeyframe}
+        onAutoDirector={handleAutoDirector}
+        onDeleteKeyframe={handleDeleteKeyframe}
+        onJumpToKeyframe={handleJumpToKeyframe}
       />
 
       {/* Unified Top Safe-Area Instrument Strip (fits comfortably inside 360px mobile screens) */}
@@ -1946,6 +2218,44 @@ export default function App() {
               >
                 <Box className="hidden sm:inline w-3.5 h-3.5" />
                 <span>3D</span>
+              </button>
+
+              {/* 3D Space-Time Cube Vertical Time-Extrusion Toggle (Pro) */}
+              <button
+                type="button"
+                onClick={handleToggleSpaceTimeCube}
+                className="relative w-6 h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
+                style={{
+                  backgroundColor:
+                    isPro && effectiveSettings.graphics.spaceTimeCube
+                      ? 'rgba(34, 211, 238, 0.22)'
+                      : 'transparent',
+                  borderColor:
+                    isPro && effectiveSettings.graphics.spaceTimeCube
+                      ? 'rgba(34, 211, 238, 0.55)'
+                      : 'transparent',
+                  color:
+                    isPro && effectiveSettings.graphics.spaceTimeCube
+                      ? '#a5f3fc'
+                      : '#94a3b8',
+                }}
+                title={
+                  isPro
+                    ? 'Toggle 3D Space-Time Cube (Vertical Time-Extrusion)'
+                    : '3D Space-Time Cube (Pro)'
+                }
+                aria-label="Toggle 3D Space-Time Cube"
+              >
+                <Boxes className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden lg:inline">Cube</span>
+                {!isPro && (
+                  <span
+                    className="absolute top-0.5 right-0.5 lg:static w-1.5 h-1.5 lg:w-auto lg:h-auto lg:px-1 lg:py-0.5 rounded-full lg:rounded bg-amber-400 lg:bg-amber-400/20 lg:border lg:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
+                    aria-hidden="true"
+                  >
+                    <span className="hidden lg:inline">PRO</span>
+                  </span>
+                )}
               </button>
 
               {/* Camera, Cinema, Photos & Postcard Controls (when trip loaded) */}
@@ -2140,6 +2450,9 @@ export default function App() {
               nicknames={nicknames}
               geocodeCache={geocodeCache}
               onSaveNickname={handleSaveNickname}
+              corridorMatch={corridorMatch}
+              ghostMode={ghostMode}
+              onSelectGhostMode={handleSelectGhostMode}
             />
           </div>
         </div>
@@ -2223,6 +2536,15 @@ export default function App() {
           isExportingPostcard={isExportingPostcard}
           onOpenRenderStudio={handleOpenRenderStudio}
           isRenderStudioActive={renderStudioOpen}
+          directorEnabled={directorEnabled}
+          directorKeyframes={directorKeyframes}
+          onToggleDirector={handleToggleDirector}
+          onAddKeyframe={handleAddKeyframe}
+          onAutoDirector={handleAutoDirector}
+          onUpdateKeyframeAngle={handleUpdateKeyframeAngle}
+          onToggleKeyframeOrbit={handleToggleKeyframeOrbit}
+          onDeleteKeyframe={handleDeleteKeyframe}
+          onJumpToKeyframe={handleJumpToKeyframe}
         />
       )}
 

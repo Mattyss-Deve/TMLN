@@ -80,6 +80,7 @@ export interface GraphicsSettings {
   mistIntensity: number; // Mist & Cloud Shadow intensity (0..100%)
   transportCrafts3D: boolean; // Pitch-Reactive 3D Transport Crafts & Volumetric Headlights
   stopDioramas3D: boolean; // 3D Floating Glass Stop Dioramas (Pro)
+  spaceTimeCube: boolean; // 3D Space-Time Cube Vertical Time-Extrusion (Pro)
 }
 
 export interface SoundSettings {
@@ -183,11 +184,63 @@ export type RenderBitrateBps = 6_000_000 | 12_000_000 | 20_000_000;
 export type RenderFps = 24 | 30 | 60;
 export type RenderTrimRange = 'FULL_DAY' | 'ACTIVE_JOURNEY';
 export type RenderMapStyleChoice = 'CURRENT' | MapStyleId;
+export type GhostProfileKind = 'AVG' | 'BEST' | 'PREV';
+export type GhostMode = 'OFF' | GhostProfileKind;
+
+export interface GhostPaceTable {
+  kind: GhostProfileKind;
+  label: string;
+  sourceTripId: string;
+  sourceDateKey: string;
+  totalDurationMs: number;
+  distanceM: number;
+  overlapRatio: number;
+  runCount: number;
+  targetStartTimeMs: number;
+  targetEndTimeMs: number;
+  steps: number; // 1000
+  elapsedMsAtProgress: Float64Array; // length steps + 1 (monotonic non-decreasing)
+  modeAtProgress: Uint8Array; // length steps + 1
+}
+
+export interface CorridorMatchSummary {
+  tripId: string;
+  dateKey: string;
+  title: string;
+  durationMs: number;
+  distanceM: number;
+  overlapRatio: number;
+  subCorridorStartProgress: number;
+  subCorridorEndProgress: number;
+}
+
+export interface CorridorMatchResult {
+  targetTripId: string;
+  matchCount: number;
+  matches: CorridorMatchSummary[];
+  avgGhost: GhostPaceTable | null;
+  bestGhost: GhostPaceTable | null;
+  prevGhost: GhostPaceTable | null;
+}
+
+export interface CameraKeyframe {
+  id: string;
+  progress: number; // 0..1 normalized timeline progress
+  lng: number;
+  lat: number;
+  zoom: number;
+  pitch: number;
+  bearing: number; // 0..360 deg
+  speedMultiplier: number; // 0.25..4.0
+  orbitDegPerSec: number; // 0 or deg/sec for 360° orbit
+}
+
 export type RenderCameraRig =
   | 'DRONE_CHASE'
   | 'DIRECTOR_ORBIT'
   | 'TOP_DOWN'
-  | 'CINEMATIC_SWEEP';
+  | 'CINEMATIC_SWEEP'
+  | 'DIRECTOR_SPLINE';
 export type RenderCameraPitch = 'AUTO' | 0 | 35 | 55 | 65;
 export type RenderMotionCurve = 'SMOOTH_EASE' | 'LINEAR' | 'SPEED_ADAPTIVE';
 
@@ -299,6 +352,9 @@ export interface DeterministicCameraConfig {
   frameIndex: number;
   totalFrames: number;
   bounds: [[number, number], [number, number]];
+  directorKeyframes?: CameraKeyframe[];
+  useDirectorPath?: boolean;
+  durationSeconds?: number;
 }
 
 export interface RenderDiagnostics {
@@ -340,6 +396,7 @@ export interface MapCanvasRenderHandle {
       bloomMultiplier: number;
       seasonOverride?: SeasonOverride;
       seasonalDecorations?: boolean;
+      keyframeViewpoints?: Array<{ lat: number; lng: number; zoom?: number }>;
       timeoutMs?: number;
     },
     signal?: AbortSignal
@@ -571,6 +628,14 @@ export interface TelemetryFrame {
   isSubway: boolean; // True while traversing an IN_SUBWAY subterranean conduit segment
   cinemaAccelLagM: number; // Spring-damped acceleration lag offset (m) for Cinema Chase
   cinemaCurveLeadDeg: number; // Gentle look-into-turn curve lead (±6°) for Cinema Chase
+  ghostActive: boolean; // True when Chrono-Ghost pace duel is active
+  ghostProgress: number; // 0..1 spatial progress of ghost craft along active corridor
+  ghostLat: number;
+  ghostLng: number;
+  ghostBearing: number;
+  ghostMode: TransportMode;
+  ghostDeltaSeconds: number; // activeElapsed - ghostElapsedAtSameProgress (<0 ahead emerald, >0 behind amber)
+  ghostOvertakeSeq: number; // Increments whenever player overtakes ghost (delta crosses 0)
 }
 
 export type WorkerRequest =
@@ -584,7 +649,13 @@ export type WorkerRequest =
       viewMode: TimelineViewMode;
     }
   | { id: number; type: 'GET_FUSION_INDEX' }
-  | { id: number; type: 'GET_HEATMAP' };
+  | { id: number; type: 'GET_HEATMAP' }
+  | {
+      id: number;
+      type: 'MATCH_CORRIDORS';
+      tripId: string;
+      viewMode: TimelineViewMode;
+    };
 
 export type WorkerResponse =
   | { id: number; type: 'PROGRESS'; percent: number; stage: string }
@@ -599,6 +670,7 @@ export type WorkerResponse =
   | { id: number; type: 'TRIP_PREVIEW_DATA'; preview: TripPreviewData | null }
   | { id: number; type: 'FUSION_INDEX_DATA'; days: TimelineFusionDay[] }
   | { id: number; type: 'HEATMAP_DATA'; geojson: GeoJSON.FeatureCollection }
+  | { id: number; type: 'CORRIDOR_MATCHES_DATA'; result: CorridorMatchResult }
   | { id: number; type: 'ERROR'; message: string };
 
 export interface ToastMessage {

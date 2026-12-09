@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CorridorMatchResult,
   TimelineFusionDay,
   TimelineSummaryIndex,
   TimelineViewMode,
@@ -22,7 +23,13 @@ export interface WorkerParseResult {
 }
 
 interface PendingEntry {
-  kind: 'PARSE' | 'GET_TRIP' | 'GET_TRIP_PREVIEW' | 'GET_FUSION_INDEX' | 'GET_HEATMAP';
+  kind:
+    | 'PARSE'
+    | 'GET_TRIP'
+    | 'GET_TRIP_PREVIEW'
+    | 'GET_FUSION_INDEX'
+    | 'GET_HEATMAP'
+    | 'MATCH_CORRIDORS';
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   onProgress?: (percent: number, stage: string) => void;
@@ -72,6 +79,8 @@ export class TimelineWorkerClient {
           entry.resolve(msg.days);
         } else if (msg.type === 'HEATMAP_DATA') {
           entry.resolve(msg.geojson);
+        } else if (msg.type === 'CORRIDOR_MATCHES_DATA') {
+          entry.resolve(msg.result);
         } else if (msg.type === 'ERROR') {
           entry.reject(new Error(msg.message));
         }
@@ -156,6 +165,17 @@ export class TimelineWorkerClient {
     return this.dispatch<GeoJSON.FeatureCollection>(
       { id, type: 'GET_HEATMAP' },
       'GET_HEATMAP'
+    );
+  }
+
+  public matchCorridors(
+    tripId: string,
+    viewMode: TimelineViewMode
+  ): Promise<CorridorMatchResult> {
+    const id = this.nextRequestId++;
+    return this.dispatch<CorridorMatchResult>(
+      { id, type: 'MATCH_CORRIDORS', tripId, viewMode },
+      'MATCH_CORRIDORS'
     );
   }
 
@@ -277,6 +297,26 @@ export function useTimelineWorker() {
     return clientRef.current.getHeatmap();
   }, []);
 
+  const matchCorridors = useCallback(
+    async (
+      tripId: string,
+      viewMode: TimelineViewMode
+    ): Promise<CorridorMatchResult> => {
+      if (!clientRef.current) {
+        return {
+          targetTripId: tripId,
+          matchCount: 0,
+          matches: [],
+          avgGhost: null,
+          bestGhost: null,
+          prevGhost: null,
+        };
+      }
+      return clientRef.current.matchCorridors(tripId, viewMode);
+    },
+    []
+  );
+
   const cancel = useCallback(() => {
     clientRef.current?.cancel();
     setState({ isParsing: false, progress: 0, stage: '' });
@@ -290,6 +330,7 @@ export function useTimelineWorker() {
     getTripPreview,
     getFusionIndex,
     getHeatmap,
+    matchCorridors,
     cancel,
   };
 }

@@ -16,7 +16,8 @@ export type GraphicsPreviewId =
   | 'cockpitHud'
   | 'volumetricMist'
   | 'transportCrafts3D'
-  | 'stopDioramas3D';
+  | 'stopDioramas3D'
+  | 'spaceTimeCube';
 
 interface PreviewMeta {
   title: string;
@@ -114,6 +115,12 @@ export const GRAPHICS_PREVIEW_META: Record<GraphicsPreviewId, PreviewMeta> = {
     caption:
       'Roof-tethered translucent glass landmark cards with offline visit streaks, 1-tap inline naming, and low-angle arrival hero orbits.',
     badge: 'Spatial Stops',
+  },
+  spaceTimeCube: {
+    title: '3D Space-Time Cube',
+    caption:
+      'Vertical WebGL Z-extrusion lifts your journey from 35m to 560m over the day with a translucent ground curtain, glass dwell monoliths, and a live sky-beacon.',
+    badge: 'Z-Extrusion',
   },
 };
 
@@ -1003,6 +1010,103 @@ function drawPreviewFrame(
       ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = '#a7f3d0';
       ctx.fillText('Arrival Hero Orbit · 60° Pitch', 14, 24);
+      break;
+    }
+
+    case 'spaceTimeCube': {
+      // Isometric street base grid
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 6; i++) {
+        const y = 112 + i * 11;
+        ctx.beginPath();
+        ctx.moveTo(22 + i * 10, y);
+        ctx.lineTo(w - 22 - i * 4, y - 16);
+        ctx.stroke();
+      }
+
+      // Compute rising time-ribbon points (ground projection + sky elevation)
+      const pts: Array<{ gx: number; gy: number; sy: number; col: string }> = [];
+      const steps = 28;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const gx = 32 + u * (w - 64);
+        const gy = 148 - Math.sin(u * Math.PI * 1.4) * 18 - u * 10;
+        const lift = 14 + u * 86;
+        const sy = gy - lift;
+        const col = u < 0.35 ? '#34d399' : u < 0.72 ? '#22d3ee' : '#fbbf24';
+        pts.push({ gx, gy, sy, col });
+      }
+
+      // 1. Translucent vertical ground curtain (alpha ~0.12 for legibility on mini canvas)
+      ctx.beginPath();
+      ctx.moveTo(pts[0].gx, pts[0].gy);
+      for (let i = 0; i < pts.length; i++) {
+        ctx.lineTo(pts[i].gx, pts[i].sy);
+      }
+      for (let i = pts.length - 1; i >= 0; i--) {
+        ctx.lineTo(pts[i].gx, pts[i].gy);
+      }
+      ctx.closePath();
+      const curtainGrad = ctx.createLinearGradient(0, 42, 0, 152);
+      curtainGrad.addColorStop(0, 'rgba(34, 211, 238, 0.22)');
+      curtainGrad.addColorStop(1, 'rgba(34, 211, 238, 0.04)');
+      ctx.fillStyle = curtainGrad;
+      ctx.fill();
+
+      // 2. Two 3D Glass Dwell Monoliths rising from street to departure altitude
+      const monoliths = [
+        { idx: 9, w: 18 },
+        { idx: 20, w: 22 },
+      ];
+      for (const m of monoliths) {
+        const pt = pts[m.idx];
+        const mh = pt.gy - pt.sy + 8;
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.24)';
+        ctx.strokeStyle = 'rgba(103, 232, 249, 0.75)';
+        ctx.lineWidth = 1.1;
+        ctx.fillRect(pt.gx - m.w / 2, pt.gy - mh, m.w, mh);
+        ctx.strokeRect(pt.gx - m.w / 2, pt.gy - mh, m.w, mh);
+        // Glowing top cap
+        ctx.fillStyle = 'rgba(110, 231, 183, 0.9)';
+        ctx.fillRect(pt.gx - m.w / 2 - 1, pt.gy - mh - 2, m.w + 2, 4);
+      }
+
+      // 3. Elevated mode-colored 3D time-ribbon
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < pts.length - 1; i++) {
+        ctx.strokeStyle = pts[i].col;
+        ctx.beginPath();
+        ctx.moveTo(pts[i].gx, pts[i].sy);
+        ctx.lineTo(pts[i + 1].gx, pts[i + 1].sy);
+        ctx.stroke();
+      }
+
+      // 4. Live Sky-Beacon 3D sphere + vertical hairline laser plumb-line
+      const activeIdx = Math.min(pts.length - 1, Math.floor(phase * (pts.length - 1)));
+      const bp = pts[activeIdx];
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(bp.gx, bp.sy);
+      ctx.lineTo(bp.gx, bp.gy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+      ctx.beginPath();
+      ctx.arc(bp.gx, bp.sy, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(bp.gx, bp.sy, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#a5f3fc';
+      ctx.fillText('Space-Time Cube · 35m → 560m', 14, 24);
       break;
     }
   }

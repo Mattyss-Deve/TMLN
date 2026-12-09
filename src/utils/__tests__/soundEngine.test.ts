@@ -79,8 +79,9 @@ describe('Procedural Web Audio Sound Engine & Frame Rate Governor (v2.2.0)', () 
         'volumetricMist',
         'transportCrafts3D',
         'stopDioramas3D',
+        'spaceTimeCube',
       ])
     );
-    expect(keys).toHaveLength(15);
+    expect(keys).toHaveLength(16);
   });
 });

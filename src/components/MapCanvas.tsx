@@ -6,6 +6,18 @@ import {
   FlightArcWebGLLayer,
 } from '../engine/flightArcLayer';
 import {
+  compileCameraSpline,
+  createMutableCameraPose,
+  evaluateCameraSplineInPlace,
+  extractKeyframeViewpoints,
+  type CompiledCameraSpline,
+  type EvaluatedCameraPose,
+} from '../engine/keyframeSpline';
+import {
+  SPACE_TIME_CUBE_LAYER_ID,
+  SpaceTimeCubeWebGLLayer,
+} from '../engine/spaceTimeCubeLayer';
+import {
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CAMERA_PITCH_SMOOTH_TIME_SEC,
   CAMERA_ZOOM_SMOOTH_TIME_SEC,
@@ -27,9 +39,11 @@ import {
 } from '../engine/springCamera';
 import type {
   AppSettings,
+  CameraKeyframe,
   CameraMode,
   CorridorStagingState,
   DeterministicCameraConfig,
+  GhostMode,
   GraphicsSettings,
   MapCanvasRenderHandle,
   MapStyleId,
@@ -45,6 +59,10 @@ import type {
   Trip,
 } from '../types/timeline';
 import {
+  createGhostCraftRig,
+  type GhostCraftRigHandle,
+} from './GhostCraft';
+import {
   buildSubwayPortalsGeoJson,
   createPlayerCraftRig,
   type PlayerCraftRigHandle,
@@ -57,7 +75,11 @@ import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
 import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, computeBearing, haversineMeters, MODE_COLORS } from '../utils/geo';
-import { triggerSegmentPulse, triggerSuccessPulse } from '../utils/haptics';
+import {
+  triggerOvertakePulse,
+  triggerSegmentPulse,
+  triggerSuccessPulse,
+} from '../utils/haptics';
 import {
   buildCasingGradientExpression,
   buildCometGradientExpression,
@@ -241,6 +263,44 @@ function syncFlightArcLayer(
     if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
       try {
         map.removeLayer(FLIGHT_ARC_LAYER_ID);
+      } catch {
+        // Ignore transient style removal errors
+      }
+    }
+  }
+}
+
+function syncSpaceTimeCubeLayer(
+  map: maplibregl.Map,
+  trip: Trip | null,
+  controller: AnimationController,
+  cubeLayer: SpaceTimeCubeWebGLLayer,
+  enabled: boolean
+): void {
+  const baked = controller.getBakedTimeline();
+  const active = Boolean(enabled && trip && baked && baked.count >= 2);
+
+  if (active && trip && baked) {
+    if (!map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+      try {
+        map.addLayer(cubeLayer);
+      } catch {
+        // Ignore headless WebGL context errors
+      }
+    }
+    cubeLayer.setTimelineData({
+      trip,
+      count: baked.count,
+      times: baked.times,
+      lats: baked.lats,
+      lngs: baked.lngs,
+      modeIndices: baked.modeIndices,
+    });
+  } else {
+    cubeLayer.setTimelineData(null);
+    if (map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+      try {
+        map.removeLayer(SPACE_TIME_CUBE_LAYER_ID);
       } catch {
         // Ignore transient style removal errors
       }
@@ -1036,6 +1096,10 @@ interface MapCanvasProps {
   onMapDoubleTap?: () => void;
   onStagingChange?: (state: CorridorStagingState) => void;
   onMapError?: (message: string) => void;
+  ghostMode?: GhostMode;
+  directorEnabled?: boolean;
+  directorKeyframes?: CameraKeyframe[];
+  onDirectorManualOverride?: () => void;
 }
 
 interface VisitMarkerHandle {
@@ -1094,6 +1158,10 @@ export function MapCanvas({
   onMapDoubleTap,
   onStagingChange,
   onMapError,
+  ghostMode = 'OFF',
+  directorEnabled = false,
+  directorKeyframes = [],
+  onDirectorManualOverride,
 }: MapCanvasProps) {
   // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
   // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
@@ -1201,10 +1269,37 @@ export function MapCanvas({
     rig: PlayerCraftRigHandle;
   } | null>(null);
 
+  const ghostPuckRef = useRef<{
+    marker: maplibregl.Marker;
+    rig: GhostCraftRigHandle;
+  } | null>(null);
+  const ghostModeRef = useRef<GhostMode>(ghostMode);
+  ghostModeRef.current = ghostMode;
+  const lastGhostOvertakeSeqRef = useRef(0);
+
+  const directorEnabledRef = useRef<boolean>(directorEnabled);
+  directorEnabledRef.current = directorEnabled;
+  const directorKeyframesRef = useRef<CameraKeyframe[]>(directorKeyframes);
+  directorKeyframesRef.current = directorKeyframes;
+  const onDirectorManualOverrideRef = useRef(onDirectorManualOverride);
+  onDirectorManualOverrideRef.current = onDirectorManualOverride;
+  const compiledSplineRef = useRef<CompiledCameraSpline | null>(null);
+  const directorPoseRef = useRef<EvaluatedCameraPose>(createMutableCameraPose());
+  const directorOrbitAccumRef = useRef(0);
+  const directorLastPerfMsRef = useRef<number | null>(null);
+  const zeroPaddingRef = useRef({ top: 0, bottom: 0, left: 0, right: 0 });
+  const renderSplineCacheRef = useRef<{
+    keyframes: CameraKeyframe[];
+    spline: CompiledCameraSpline;
+  } | null>(null);
+
   const dioramaOverlayRef = useRef<StopDioramaOverlayHandle | null>(null);
   const lastSubwayPortalsKeyRef = useRef<string>('');
 
   const flightArcLayerRef = useRef<FlightArcWebGLLayer>(new FlightArcWebGLLayer());
+  const spaceTimeCubeLayerRef = useRef<SpaceTimeCubeWebGLLayer>(
+    new SpaceTimeCubeWebGLLayer()
+  );
 
   const visitHandlesRef = useRef<VisitMarkerHandle[]>([]);
   const photoHandlesRef = useRef<PhotoMarkerHandle[]>([]);
@@ -1892,12 +1987,13 @@ export function MapCanvas({
 
       // 3b. Direct 120Hz Pitch-Reactive 3D Transport Craft Rig, Volumetric Headlights & Brake Flares
       const puck = puckRef.current;
+      const currentPitchDeg = typeof map.getPitch === 'function' ? map.getPitch() : 0;
       if (puck) {
         puck.marker.setLngLat([frame.lng, frame.lat]);
         puck.marker.setRotation(frame.bearing);
         puck.rig.update({
           frame,
-          mapPitchDeg: typeof map.getPitch === 'function' ? map.getPitch() : 0,
+          mapPitchDeg: currentPitchDeg,
           enable3D: effectiveEnable3D,
           mapStyle: effectiveStyle,
           solarElevationDeg: solar.elevationDeg,
@@ -1912,9 +2008,87 @@ export function MapCanvas({
         });
       }
 
-      // 4. Critically Damped Spring-Damper Camera Physics with Cinema Chase Micro-Dynamics & Arrival Hero Orbit
+      // 3c. Direct 120Hz Translucent 3D Ghost Craft Rig & Overtake Shimmer + Light Haptic
+      const ghostPuck = ghostPuckRef.current;
+      if (ghostPuck) {
+        const showGhost = frame.ghostActive && ghostModeRef.current !== 'OFF';
+        if (showGhost) {
+          ghostPuck.marker.setLngLat([frame.ghostLng, frame.ghostLat]);
+          ghostPuck.marker.setRotation(frame.ghostBearing);
+          if (frame.ghostOvertakeSeq > lastGhostOvertakeSeqRef.current) {
+            lastGhostOvertakeSeqRef.current = frame.ghostOvertakeSeq;
+            ghostPuck.rig.triggerOvertakeShimmer(nowPerf);
+            if (!isDeterministicRenderRef.current) {
+              triggerOvertakePulse();
+            }
+          }
+        }
+        ghostPuck.rig.update({
+          visible: showGhost,
+          mode: frame.ghostMode,
+          ghostProfile: ghostModeRef.current,
+          mapPitchDeg: currentPitchDeg,
+          enable3D: effectiveEnable3D,
+          nowPerfMs: nowPerf,
+        });
+      }
+
+      // 3d. Conditional 3D Space-Time Cube WebGL Sky-Beacon & Laser Plumb-Line (ZERO GPU cost when OFF)
+      const cubeActive = proActive && curSettings.graphics.spaceTimeCube;
+      if (cubeActive && map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+        spaceTimeCubeLayerRef.current.setLiveState(
+          frame.progress,
+          frame.lng,
+          frame.lat,
+          frame.mode,
+          true
+        );
+      }
+
+      // 4. DJI-Style Bezier Director Camera Spline OR Critically Damped Spring-Damper Camera Physics
       if (!isStagingRef.current && !isDeterministicRenderRef.current) {
         const mode = cameraModeRef.current;
+        const activeSpline = compiledSplineRef.current;
+        const useDirectorSpline =
+          directorEnabledRef.current &&
+          Boolean(activeSpline && activeSpline.keyframes.length >= 2) &&
+          mode !== 'FREE';
+
+        if (useDirectorSpline && activeSpline) {
+          const dtSec =
+            directorLastPerfMsRef.current !== null
+              ? clamp((nowPerf - directorLastPerfMsRef.current) / 1000, 0, 0.05)
+              : 0;
+          directorLastPerfMsRef.current = nowPerf;
+          if (!frame.isPlaying) {
+            directorOrbitAccumRef.current = 0;
+          }
+          const pose = directorPoseRef.current;
+          if (
+            evaluateCameraSplineInPlace(
+              activeSpline,
+              frame.progress,
+              directorOrbitAccumRef.current,
+              pose
+            )
+          ) {
+            if (frame.isPlaying && pose.orbitDegPerSec !== 0) {
+              directorOrbitAccumRef.current += pose.orbitDegPerSec * dtSec;
+            }
+            controller.setExternalSpeedScale(pose.speedMultiplier);
+            map.jumpTo({
+              center: [pose.lng, pose.lat],
+              zoom: pose.zoom,
+              pitch: curSettings.enable3D ? pose.pitch : 0,
+              bearing: pose.bearing,
+              padding: zeroPaddingRef.current,
+            });
+          }
+        } else {
+          controller.setExternalSpeedScale(1);
+          directorLastPerfMsRef.current = null;
+          directorOrbitAccumRef.current = 0;
+
         const inCinemaDirector = cinemaModeRef.current && mode !== 'FREE';
         if (mode === 'CHASE' || mode === 'DRONE' || inCinemaDirector) {
           const cam = springCamRef.current;
@@ -2139,6 +2313,7 @@ export function MapCanvas({
               padding: pad,
             });
           }
+        }
         }
       }
 
@@ -2847,6 +3022,25 @@ export function MapCanvas({
         );
       }
 
+      // 6b. Conditional Custom 3D Space-Time Cube WebGL Layer (ONLY when Space-Time Cube mode is ON)
+      const cubeEnabled = isProRef.current && curSettings.graphics.spaceTimeCube;
+      syncSpaceTimeCubeLayer(
+        map,
+        tripRef.current,
+        controller,
+        spaceTimeCubeLayerRef.current,
+        cubeEnabled
+      );
+      if (cubeEnabled && snap && map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+        spaceTimeCubeLayerRef.current.setLiveState(
+          snap.progress,
+          snap.lng,
+          snap.lat,
+          snap.mode,
+          true
+        );
+      }
+
       // Rewrite every vector & raster source's tiles to `chronomap://https://` (excluding glyphs & sprite)
       rewriteStyleSourcesToChronomapProtocol(map);
 
@@ -2885,6 +3079,23 @@ export function MapCanvas({
         puckRef.current = {
           marker: puckMarker,
           rig,
+        };
+      }
+
+      if (!ghostPuckRef.current) {
+        const ghostRig = createGhostCraftRig();
+        const ghostMarker = new maplibregl.Marker({
+          element: ghostRig.root,
+          anchor: 'center',
+          pitchAlignment: 'map',
+          rotationAlignment: 'map',
+        })
+          .setLngLat([-122.42, 37.79])
+          .addTo(map);
+
+        ghostPuckRef.current = {
+          marker: ghostMarker,
+          rig: ghostRig,
         };
       }
 
@@ -3117,6 +3328,7 @@ export function MapCanvas({
                 | Record<string, unknown>
                 | undefined,
               liveTemplates,
+              keyframeViewpoints: extractKeyframeViewpoints(directorKeyframesRef.current),
               timeoutMs: PRECACHE_TIMEOUT_MS,
               signal: stagingAbortCtrl.signal,
             }
@@ -3451,6 +3663,9 @@ export function MapCanvas({
 
     const unlockToFreeMode = (ev: { originalEvent?: unknown }) => {
       if (!ev.originalEvent || isStagingRef.current) return;
+      if (directorEnabledRef.current) {
+        onDirectorManualOverrideRef.current?.();
+      }
       if (cameraModeRef.current === 'CHASE' || cameraModeRef.current === 'DRONE') {
         onCameraModeChangeRef.current('FREE');
       }
@@ -3512,6 +3727,8 @@ export function MapCanvas({
       photoHandlesRef.current = [];
       puckRef.current?.marker.remove();
       puckRef.current = null;
+      ghostPuckRef.current?.marker.remove();
+      ghostPuckRef.current = null;
       map.off('move', syncDioramasOnCameraMove);
       map.remove();
       mapRef.current = null;
@@ -3634,12 +3851,71 @@ export function MapCanvas({
     settings.graphics.mistIntensity,
     settings.graphics.transportCrafts3D,
     settings.graphics.stopDioramas3D,
+    settings.graphics.spaceTimeCube,
     settings.mapStyle,
     styleRevision,
     controller,
     updateActiveRouteTrail,
     applyFrameToMap,
   ]);
+
+  // Compile DJI Camera Keyframe Spline ONLY when keyframes are added/edited (never in RAF)
+  // and pre-cache keyframe viewpoints into CacheStorage (`chronomap-tiles-v2`)
+  useEffect(() => {
+    compiledSplineRef.current =
+      directorKeyframes.length > 0 ? compileCameraSpline(directorKeyframes) : null;
+    directorOrbitAccumRef.current = 0;
+    directorLastPerfMsRef.current = null;
+
+    const map = mapRef.current;
+    const activeTrip = tripRef.current;
+    if (
+      map &&
+      styleLoadedRef.current &&
+      activeTrip &&
+      directorKeyframes.length > 0
+    ) {
+      const viewpoints = extractKeyframeViewpoints(directorKeyframes);
+      const liveTemplates = extractLiveStyleTileTemplates(map);
+      void precacheCorridorTiles(
+        viewpoints.map((v) => ({ lat: v.lat, lng: v.lng })),
+        settingsRef.current.mapStyle,
+        undefined,
+        {
+          styleSources: map.getStyle()?.sources as
+            | Record<string, unknown>
+            | undefined,
+          liveTemplates,
+          keyframeViewpoints: viewpoints,
+          timeoutMs: 2500,
+        }
+      );
+    }
+  }, [directorKeyframes]);
+
+  // Activate / deactivate 3D Space-Time Cube WebGL layer dynamically (ZERO GPU cost when OFF)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current || styleRevision === 0) return;
+    const active = isPro && settings.graphics.spaceTimeCube && Boolean(trip);
+    syncSpaceTimeCubeLayer(
+      map,
+      trip,
+      controller,
+      spaceTimeCubeLayerRef.current,
+      active
+    );
+    const snap = controller.getSnapshot();
+    if (active && snap && map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+      spaceTimeCubeLayerRef.current.setLiveState(
+        snap.progress,
+        snap.lng,
+        snap.lat,
+        snap.mode,
+        true
+      );
+    }
+  }, [isPro, settings.graphics.spaceTimeCube, trip, styleRevision, controller]);
 
   // Update Route Thickness, Glow Intensity (0..150%), and Accent Theme live on GPU
   useEffect(() => {
@@ -3741,6 +4017,7 @@ export function MapCanvas({
 
     if (!trip) {
       syncFlightArcLayer(map, null, controller, flightArcLayerRef.current);
+      syncSpaceTimeCubeLayer(map, null, controller, spaceTimeCubeLayerRef.current, false);
       lastStagedTripIdRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
@@ -3863,6 +4140,13 @@ export function MapCanvas({
 
     // Register custom 3D flight arc WebGL layer ONLY if active trip contains a FLYING segment
     syncFlightArcLayer(map, trip, controller, flightArcLayerRef.current);
+    syncSpaceTimeCubeLayer(
+      map,
+      trip,
+      controller,
+      spaceTimeCubeLayerRef.current,
+      isProRef.current && settingsRef.current.graphics.spaceTimeCube
+    );
 
     // Only run blocking Corridor Pre-Staging when loading a genuinely NEW trip/day;
     // style switches on the active trip re-attach sources & solar lighting instantaneously.
@@ -4256,6 +4540,27 @@ export function MapCanvas({
           bearing: 0,
         });
 
+        // Pre-cache all Director camera keyframe viewpoints before reel recording starts
+        if (options.keyframeViewpoints && options.keyframeViewpoints.length > 0) {
+          const liveTemplates = extractLiveStyleTileTemplates(map);
+          await precacheCorridorTiles(
+            options.keyframeViewpoints.map((v) => ({ lat: v.lat, lng: v.lng })),
+            targetStyle,
+            undefined,
+            {
+              bounds,
+              styleSources: map.getStyle()?.sources as
+                | Record<string, unknown>
+                | undefined,
+              liveTemplates,
+              keyframeViewpoints: options.keyframeViewpoints,
+              timeoutMs: Math.min(2000, options.timeoutMs ?? 2500),
+              signal,
+            }
+          );
+          if (signal?.aborted) return;
+        }
+
         const timeoutMs = options.timeoutMs ?? 2500;
         await new Promise<void>((resolve) => {
           let settled = false;
@@ -4324,6 +4629,38 @@ export function MapCanvas({
           cameraConfig.totalFrames > 1
             ? clamp(cameraConfig.frameIndex / (cameraConfig.totalFrames - 1), 0, 1)
             : 1;
+
+        // DJI Bezier Director Path: exported 9:16 / 16:9 reels follow the exact same spline
+        if (
+          (cameraConfig.useDirectorPath || cameraConfig.rig === 'DIRECTOR_SPLINE') &&
+          cameraConfig.directorKeyframes &&
+          cameraConfig.directorKeyframes.length >= 2
+        ) {
+          let cached = renderSplineCacheRef.current;
+          if (!cached || cached.keyframes !== cameraConfig.directorKeyframes) {
+            cached = {
+              keyframes: cameraConfig.directorKeyframes,
+              spline: compileCameraSpline(cameraConfig.directorKeyframes),
+            };
+            renderSplineCacheRef.current = cached;
+          }
+          const pose = directorPoseRef.current;
+          const videoSec = u * (cameraConfig.durationSeconds ?? 15);
+          // First evaluate base orbit rate, then apply deterministic cumulative orbit spin
+          evaluateCameraSplineInPlace(cached.spline, progress, 0, pose);
+          const orbitSpinDeg = pose.orbitDegPerSec * videoSec;
+          evaluateCameraSplineInPlace(cached.spline, progress, orbitSpinDeg, pose);
+
+          map.jumpTo({
+            center: [pose.lng, pose.lat],
+            zoom: pose.zoom,
+            pitch: cameraConfig.enable3D ? pose.pitch : 0,
+            bearing: pose.bearing,
+          });
+          await waitForWebGLPaintFlush(map, 110);
+          return frame;
+        }
+
         const breathing = computeSpeedBreathingTargets(
           frame.speedKmh,
           frame.mode,

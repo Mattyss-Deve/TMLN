@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Check, Edit3, MapPin, X } from 'lucide-react';
+import { Check, Edit3, Ghost, MapPin, X } from 'lucide-react';
 import type {
   AccentThemeId,
+  CorridorMatchResult,
+  GhostMode,
   SeasonOverride,
   SolarState,
   TelemetryFrame,
   UnitSystem,
 } from '../types/timeline';
+import { formatSplitDelta } from '../workers/corridorMatcher';
 import {
   formatClock,
   formatDistance,
@@ -31,6 +34,9 @@ interface TelemetryHUDProps {
   nicknames: Record<string, string>;
   geocodeCache: Record<string, string>;
   onSaveNickname: (lat: number, lng: number, nickname: string) => void;
+  corridorMatch?: CorridorMatchResult | null;
+  ghostMode?: GhostMode;
+  onSelectGhostMode?: (mode: GhostMode) => void;
 }
 
 /**
@@ -146,6 +152,9 @@ export function TelemetryHUD({
   nicknames,
   geocodeCache,
   onSaveNickname,
+  corridorMatch = null,
+  ghostMode = 'OFF',
+  onSelectGhostMode,
 }: TelemetryHUDProps) {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -226,6 +235,79 @@ export function TelemetryHUD({
           </span>
         </div>
       </div>
+
+      {/* Compact Chrono-Ghost Pace Racing Pill & Live Split Delta (only when >= 1 recurring corridor match exists) */}
+      {corridorMatch && corridorMatch.matchCount >= 1 && onSelectGhostMode && (
+        <div className="pointer-events-auto instrument-surface rounded-xl px-2 py-1 flex flex-nowrap items-center gap-1.5 whitespace-nowrap">
+          <Ghost className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+          <div className="flex items-center p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07]">
+            {(
+              [
+                { id: 'OFF' as GhostMode, label: 'Off', proOnly: false },
+                { id: 'AVG' as GhostMode, label: 'Avg', proOnly: false },
+                { id: 'BEST' as GhostMode, label: 'Best', proOnly: true },
+                ...(corridorMatch.prevGhost &&
+                corridorMatch.bestGhost &&
+                corridorMatch.prevGhost.sourceTripId !==
+                  corridorMatch.bestGhost.sourceTripId
+                  ? [{ id: 'PREV' as GhostMode, label: 'Prev', proOnly: true }]
+                  : []),
+              ] as const
+            ).map((opt) => {
+              const locked = !isPro && opt.proOnly;
+              const active = !locked && ghostMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSelectGhostMode(opt.id)}
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold transition-all whitespace-nowrap flex items-center gap-1 ${
+                    active
+                      ? opt.id === 'BEST'
+                        ? 'bg-amber-500/25 text-amber-200 border border-amber-400/45'
+                        : opt.id === 'OFF'
+                          ? 'bg-white/15 text-white border border-white/20'
+                          : 'bg-violet-500/25 text-violet-200 border border-violet-400/45'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                  title={
+                    locked
+                      ? `${opt.label} Ghost Pace (Pro)`
+                      : `Chrono-Ghost: ${opt.label}`
+                  }
+                >
+                  <span>{opt.label}</span>
+                  {locked && (
+                    <span className="text-[7px] font-mono text-amber-300 uppercase leading-none">
+                      PRO
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {ghostMode !== 'OFF' && frame.ghostActive && (
+            <>
+              <div className="w-px h-3 bg-white/[0.1] shrink-0" />
+              <span
+                className={`text-xs font-mono font-semibold whitespace-nowrap tabular-nums shrink-0 ${
+                  frame.ghostDeltaSeconds <= 0
+                    ? 'text-emerald-300'
+                    : 'text-amber-300'
+                }`}
+                title={
+                  frame.ghostDeltaSeconds <= 0
+                    ? 'Ahead of Ghost pace'
+                    : 'Behind Ghost pace'
+                }
+              >
+                {formatSplitDelta(frame.ghostDeltaSeconds)}
+              </span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Compact Visit Chip */}
       {activeVisit && (

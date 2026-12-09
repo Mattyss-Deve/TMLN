@@ -2,6 +2,7 @@ import type {
   ActivitySubtype,
   FlightArcSegment,
   FrameRateCap,
+  GhostPaceTable,
   PrebakedColorStop,
   PrebakedRoute,
   SpeedPreset,
@@ -21,6 +22,11 @@ import {
   MODE_COLORS,
 } from '../utils/geo';
 import { collapseStationaryClusters } from '../workers/timelineParser';
+import {
+  computeGhostSplitDeltaSeconds,
+  queryGhostModeAtProgress,
+  queryGhostProgressAtElapsedMs,
+} from '../workers/corridorMatcher';
 import {
   computeParabolicAltitudeM,
   computeParabolicClimbRateMs,
@@ -832,6 +838,10 @@ export class AnimationController {
   private prevSampleTimeMs = 0;
   private hasSmoothed = false;
   private lastEffectiveMultiplier = 1;
+  private activeGhostTable: GhostPaceTable | null = null;
+  private lastGhostDeltaSeconds: number | null = null;
+  private ghostOvertakeSeq = 0;
+  private externalSpeedScale = 1;
 
   // Pre-allocated mutable frame state reused in-place on every 120Hz RAF tick (zero GC churn)
   private readonly frameState: TelemetryFrame = {
@@ -876,6 +886,14 @@ export class AnimationController {
     isSubway: false,
     cinemaAccelLagM: 0,
     cinemaCurveLeadDeg: 0,
+    ghostActive: false,
+    ghostProgress: 0,
+    ghostLat: 0,
+    ghostLng: 0,
+    ghostBearing: 0,
+    ghostMode: 'WALKING',
+    ghostDeltaSeconds: 0,
+    ghostOvertakeSeq: 0,
   };
 
   private frameListeners = new Set<FrameListener>();
@@ -905,6 +923,9 @@ export class AnimationController {
     this.baked = trip ? prebakeTripTimeline(trip) : null;
     this.isPlaying = false;
     this.hasSmoothed = false;
+    this.activeGhostTable = null;
+    this.lastGhostDeltaSeconds = null;
+    this.externalSpeedScale = 1;
 
     if (trip) {
       this.currentTimeMs = trip.startTimeMs;
@@ -938,6 +959,20 @@ export class AnimationController {
 
   public notifyElevationsUpdated(): void {
     this.emitCurrent(false, true);
+  }
+
+  public setGhostTable(table: GhostPaceTable | null): void {
+    this.activeGhostTable = table;
+    this.lastGhostDeltaSeconds = null;
+    this.emitCurrent(false, true);
+  }
+
+  public getGhostTable(): GhostPaceTable | null {
+    return this.activeGhostTable;
+  }
+
+  public setExternalSpeedScale(scale: number): void {
+    this.externalSpeedScale = clamp(Number.isFinite(scale) ? scale : 1, 0.25, 4.0);
   }
 
   /**
@@ -1200,8 +1235,9 @@ export class AnimationController {
   }
 
   private computePacedMultiplierAt(bakedIdx: number): number {
+    const extScale = this.externalSpeedScale;
     if (!this.smartPacing || !this.baked || this.baked.count === 0) {
-      return this.getBaseMultiplier();
+      return this.getBaseMultiplier() * extScale;
     }
 
     const b = this.baked;
@@ -1220,7 +1256,7 @@ export class AnimationController {
           : SMART_DWELL_PLAYBACK_MS;
 
       if (dwellMs > SMART_DWELL_THRESHOLD_MS) {
-        return Math.max(1, dwellMs / Math.max(250, perDwellMs));
+        return Math.max(1, dwellMs / Math.max(250, perDwellMs)) * extScale;
       }
 
       const activeBudget = Math.max(1000, targetMs - dwellBudget);
@@ -1228,14 +1264,14 @@ export class AnimationController {
         b.smartTotalActiveWeightedMs > 0
           ? Math.max(1, b.smartTotalActiveWeightedMs / activeBudget)
           : this.getBaseMultiplier();
-      return activeBase * b.smartPaceFactors[i];
+      return activeBase * b.smartPaceFactors[i] * extScale;
     }
 
     const base = this.speedPreset.multiplier;
     if (dwellMs > SMART_DWELL_THRESHOLD_MS) {
-      return Math.max(base, dwellMs / SMART_DWELL_PLAYBACK_MS);
+      return Math.max(base, dwellMs / SMART_DWELL_PLAYBACK_MS) * extScale;
     }
-    return base * b.smartPaceFactors[i];
+    return base * b.smartPaceFactors[i] * extScale;
   }
 
   public getEffectiveMultiplier(): number {
@@ -1326,7 +1362,7 @@ export class AnimationController {
         }
         this.lastEffectiveMultiplier = lastMult;
       } else {
-        const multiplier = this.getBaseMultiplier();
+        const multiplier = this.getBaseMultiplier() * this.externalSpeedScale;
         this.lastEffectiveMultiplier = multiplier;
         this.currentTimeMs += dtRealMs * multiplier;
       }
@@ -1728,6 +1764,62 @@ export class AnimationController {
     f.isSubway = isSubway;
     f.cinemaAccelLagM = mode === 'STILL' || isFlightArc ? 0 : this.smoothedCinemaAccelLagM;
     f.cinemaCurveLeadDeg = mode === 'STILL' || isFlightArc ? 0 : this.smoothedCinemaCurveLeadDeg;
+
+    // Zero-allocation O(1) Chrono-Ghost pace duel evaluation
+    const ghostTable = this.activeGhostTable;
+    if (ghostTable && b.count >= 2) {
+      const activeElapsedMs = Math.max(0, tMs - ghostTable.targetStartTimeMs);
+      const pGhost = queryGhostProgressAtElapsedMs(ghostTable, activeElapsedMs);
+      const deltaSeconds = computeGhostSplitDeltaSeconds(
+        activeElapsedMs,
+        ghostTable,
+        lineProgress
+      );
+
+      // Binary search baked lineProgress for exact ghost geographic coordinates (zero alloc)
+      let gLo = 0;
+      let gHi = b.count - 1;
+      while (gLo < gHi) {
+        const gMid = (gLo + gHi + 1) >>> 1;
+        if (b.lineProgress[gMid] <= pGhost) {
+          gLo = gMid;
+        } else {
+          gHi = gMid - 1;
+        }
+      }
+      const gIdx0 = gLo;
+      const gIdx1 = gIdx0 + 1 < b.count ? gIdx0 + 1 : gIdx0;
+      const gSpan = b.lineProgress[gIdx1] - b.lineProgress[gIdx0];
+      const gAlpha = gSpan > 1e-7 ? clamp((pGhost - b.lineProgress[gIdx0]) / gSpan, 0, 1) : 0;
+
+      if (
+        !snapSmoothing &&
+        this.lastGhostDeltaSeconds !== null &&
+        this.lastGhostDeltaSeconds > 0 &&
+        deltaSeconds <= 0
+      ) {
+        this.ghostOvertakeSeq += 1;
+      }
+      this.lastGhostDeltaSeconds = deltaSeconds;
+
+      f.ghostActive = true;
+      f.ghostProgress = pGhost;
+      f.ghostLat = lerp(b.lats[gIdx0], b.lats[gIdx1], gAlpha);
+      f.ghostLng = lerp(b.lngs[gIdx0], b.lngs[gIdx1], gAlpha);
+      f.ghostBearing = lerpAngle(b.bearings[gIdx0], b.bearings[gIdx1], gAlpha);
+      f.ghostMode = queryGhostModeAtProgress(ghostTable, pGhost);
+      f.ghostDeltaSeconds = deltaSeconds;
+      f.ghostOvertakeSeq = this.ghostOvertakeSeq;
+    } else {
+      f.ghostActive = false;
+      f.ghostProgress = 0;
+      f.ghostLat = lat;
+      f.ghostLng = lng;
+      f.ghostBearing = this.smoothedBearing;
+      f.ghostMode = 'STILL';
+      f.ghostDeltaSeconds = 0;
+      f.ghostOvertakeSeq = this.ghostOvertakeSeq;
+    }
 
     return f;
   }

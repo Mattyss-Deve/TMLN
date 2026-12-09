@@ -74,6 +74,17 @@ export function triggerSegmentPulse(): void {
 }
 
 /**
+ * Subtle light haptic pulse when the active player craft overtakes the Chrono-Ghost
+ * craft or snaps onto a Director Camera Keyframe diamond.
+ */
+export function triggerOvertakePulse(): void {
+  if (!hapticsEnabled) return;
+  void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {
+    // Web / unsupported device: ignore gracefully
+  });
+}
+
+/**
  * Crisp success haptic notification when Corridor Pre-Staging or
  * Postcard / 9:16 Video Reel export completes.
  */

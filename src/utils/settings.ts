@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v2.9.0';
+export const APP_VERSION = 'v3.0.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 
 export interface AccentThemeConfig {
@@ -99,6 +99,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       mistIntensity: 0,
       transportCrafts3D: false,
       stopDioramas3D: false,
+      spaceTimeCube: false,
     },
   },
   MEDIUM: {
@@ -119,6 +120,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       mistIntensity: 0,
       transportCrafts3D: true,
       stopDioramas3D: true,
+      spaceTimeCube: false,
     },
   },
   HIGH: {
@@ -139,6 +141,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       mistIntensity: 65,
       transportCrafts3D: true,
       stopDioramas3D: true,
+      spaceTimeCube: false,
     },
   },
   VERY_HIGH: {
@@ -159,6 +162,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       mistIntensity: 90,
       transportCrafts3D: true,
       stopDioramas3D: true,
+      spaceTimeCube: false,
     },
   },
 };
@@ -216,7 +220,8 @@ export function detectGraphicsPreset(
       g.volumetricMist === p.volumetricMist &&
       g.mistIntensity === p.mistIntensity &&
       g.transportCrafts3D === p.transportCrafts3D &&
-      g.stopDioramas3D === p.stopDioramas3D
+      g.stopDioramas3D === p.stopDioramas3D &&
+      g.spaceTimeCube === p.spaceTimeCube
     ) {
       return key;
     }
@@ -344,6 +349,10 @@ function normalizeGraphics(
       typeof raw.stopDioramas3D === 'boolean'
         ? raw.stopDioramas3D
         : DEFAULT_GRAPHICS.stopDioramas3D,
+    spaceTimeCube:
+      typeof raw.spaceTimeCube === 'boolean'
+        ? raw.spaceTimeCube
+        : DEFAULT_GRAPHICS.spaceTimeCube,
   };
 
   return {

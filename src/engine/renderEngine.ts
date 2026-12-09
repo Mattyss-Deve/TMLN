@@ -5,6 +5,7 @@ import {
 } from '../components/SeasonalParticles';
 import type {
   AccentThemeId,
+  CameraKeyframe,
   DeterministicCameraConfig,
   MapCanvasRenderHandle,
   MapStyleId,
@@ -21,6 +22,7 @@ import type {
   Trip,
   UnitSystem,
 } from '../types/timeline';
+import { extractKeyframeViewpoints } from './keyframeSpline';
 import {
   formatClock,
   formatDate,
@@ -909,6 +911,8 @@ export interface DeterministicRenderRequest {
   solarSync: boolean;
   isPro?: boolean;
   photoStacks?: PhotoBurstStack[];
+  directorKeyframes?: CameraKeyframe[];
+  useDirectorPath?: boolean;
   signal: AbortSignal;
   onDiagnostics: (diag: RenderDiagnostics) => void;
 }
@@ -931,6 +935,8 @@ export async function runDeterministicRender({
   solarSync,
   isPro = true,
   photoStacks,
+  directorKeyframes,
+  useDirectorPath = false,
   signal,
   onDiagnostics,
 }: DeterministicRenderRequest): Promise<RenderExportResult | null> {
@@ -1046,6 +1052,11 @@ export async function runDeterministicRender({
       }
     }
 
+    const activeDirectorKeyframes =
+      directorKeyframes && directorKeyframes.length >= 2 && (useDirectorPath || config.cameraRig === 'DIRECTOR_SPLINE')
+        ? directorKeyframes
+        : undefined;
+
     // Stage 1: Corridor Pre-Staging Pass (0% -> 10%, 2.5s timeout cap)
     emitDiag('Pre-staging corridor tiles...', 0, 3, false);
     await renderHandle.prestageCorridor(
@@ -1056,6 +1067,9 @@ export async function runDeterministicRender({
         bloomMultiplier: config.bloomMultiplier,
         seasonOverride: config.seasonOverride,
         seasonalDecorations: config.seasonalDecorations,
+        keyframeViewpoints: activeDirectorKeyframes
+          ? extractKeyframeViewpoints(activeDirectorKeyframes)
+          : undefined,
         timeoutMs: 2500,
       },
       signal
@@ -1124,6 +1138,9 @@ export async function runDeterministicRender({
         frameIndex: frameIdx,
         totalFrames,
         bounds: trim.bounds,
+        directorKeyframes: activeDirectorKeyframes,
+        useDirectorPath: Boolean(activeDirectorKeyframes),
+        durationSeconds: config.durationSeconds,
       };
 
       const telemetry = await renderHandle.seekDeterministicFrame(

@@ -2,20 +2,29 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronUp,
+  Clapperboard,
   Film,
   Loader2,
   MoreHorizontal,
+  Orbit,
   Pause,
   Play,
+  Plus,
+  RefreshCw,
   Repeat,
   SkipBack,
   SkipForward,
   Sparkles,
+  Trash2,
+  Wand2,
+  X,
 } from 'lucide-react';
 import { SPEED_PRESETS } from '../engine/animationController';
+import { FREE_MAX_KEYFRAMES } from '../engine/keyframeSpline';
 import type {
   AccentThemeId,
   ActivitySubtype,
+  CameraKeyframe,
   SpeedPreset,
   TelemetryFrame,
   TransportMode,
@@ -32,6 +41,7 @@ import { clamp } from '../utils/geo';
 import {
   resetCrownDetent,
   triggerCrownTick,
+  triggerOvertakePulse,
   triggerSegmentPulse,
   triggerStopDetent,
 } from '../utils/haptics';
@@ -62,6 +72,15 @@ interface PlaybackDockProps {
   isExportingPostcard: boolean;
   onOpenRenderStudio: () => void;
   isRenderStudioActive: boolean;
+  directorEnabled?: boolean;
+  directorKeyframes?: CameraKeyframe[];
+  onToggleDirector?: () => void;
+  onAddKeyframe?: () => void;
+  onAutoDirector?: () => void;
+  onUpdateKeyframeAngle?: (id: string) => void;
+  onToggleKeyframeOrbit?: (id: string) => void;
+  onDeleteKeyframe?: (id: string) => void;
+  onJumpToKeyframe?: (kf: CameraKeyframe) => void;
 }
 
 export interface VernierStopDiamond {
@@ -242,6 +261,15 @@ export function PlaybackDock({
   isExportingPostcard,
   onOpenRenderStudio,
   isRenderStudioActive,
+  directorEnabled = false,
+  directorKeyframes = [],
+  onToggleDirector,
+  onAddKeyframe,
+  onAutoDirector,
+  onUpdateKeyframeAngle,
+  onToggleKeyframeOrbit,
+  onDeleteKeyframe,
+  onJumpToKeyframe,
 }: PlaybackDockProps) {
   const dialRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -255,6 +283,7 @@ export function PlaybackDock({
   const [snappedStopName, setSnappedStopName] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [manualExpand, setManualExpand] = useState(false);
+  const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
   const isScrubbingRef = useRef(false);
   const lastTickIndexRef = useRef<number>(-1);
   const lastScrubProgressRef = useRef<number>(0);
@@ -264,8 +293,20 @@ export function PlaybackDock({
     if (frame?.isPlaying) {
       setManualExpand(false);
       setMenuOpen(false);
+      setSelectedKeyframeId(null);
     }
   }, [frame?.isPlaying]);
+
+  const selectedKeyframe = useMemo(
+    () => directorKeyframes.find((kf) => kf.id === selectedKeyframeId) ?? null,
+    [directorKeyframes, selectedKeyframeId]
+  );
+
+  useEffect(() => {
+    if (selectedKeyframeId && !selectedKeyframe) {
+      setSelectedKeyframeId(null);
+    }
+  }, [selectedKeyframeId, selectedKeyframe]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -298,6 +339,18 @@ export function PlaybackDock({
     triggerStopDetent();
     playScrubberTick(diamond.progress);
     onSeekProgress(diamond.progress);
+  };
+
+  const handleTapKeyframeDiamond = (kf: CameraKeyframe) => {
+    unlockAudioContext();
+    triggerOvertakePulse();
+    playScrubberTick(kf.progress);
+    setSelectedKeyframeId((prev) => (prev === kf.id ? null : kf.id));
+    if (onJumpToKeyframe) {
+      onJumpToKeyframe(kf);
+    } else {
+      onSeekProgress(kf.progress);
+    }
   };
 
   // Vernier Watch-Bezel Scrub Ruler: dragging glides the precision ruler smoothly
@@ -462,10 +515,70 @@ export function PlaybackDock({
         onPointerCancel={() => {
           dockSwipeRef.current = null;
         }}
-        className={`pointer-events-auto w-full instrument-surface rounded-xl px-3 py-2 transition-all duration-300 ${
+        className={`relative pointer-events-auto w-full instrument-surface rounded-xl px-3 py-2 transition-all duration-300 ${
           isAutoCompact ? 'max-w-[560px]' : 'max-w-[680px]'
         }`}
       >
+        {/* Tiny Inline Keyframe Popover (Update Angle / Toggle 360° Orbit / Delete) */}
+        {selectedKeyframe && (
+          <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-30 instrument-surface-strong rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 whitespace-nowrap shadow-xl border border-amber-400/35">
+            <span className="text-[10px] font-mono font-semibold text-amber-300 tabular-nums px-1">
+              ◆ {Math.round(selectedKeyframe.progress * 100)}%
+            </span>
+            <div className="w-px h-3.5 bg-white/10" />
+            {onUpdateKeyframeAngle && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateKeyframeAngle(selectedKeyframe.id);
+                  setSelectedKeyframeId(null);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-medium text-slate-100 active:scale-[0.97] transition-all"
+                title="Capture current map camera angle into this keyframe"
+              >
+                <RefreshCw className="w-3 h-3 text-cyan-300" />
+                <span>Update Angle</span>
+              </button>
+            )}
+            {onToggleKeyframeOrbit && (
+              <button
+                type="button"
+                onClick={() => onToggleKeyframeOrbit(selectedKeyframe.id)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium active:scale-[0.97] transition-all ${
+                  selectedKeyframe.orbitDegPerSec !== 0
+                    ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                    : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white'
+                }`}
+                title="Toggle 360° Orbit spin at this keyframe"
+              >
+                <Orbit className="w-3 h-3" />
+                <span>360° Orbit</span>
+              </button>
+            )}
+            {onDeleteKeyframe && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteKeyframe(selectedKeyframe.id);
+                  setSelectedKeyframeId(null);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-[10px] font-medium text-rose-200 active:scale-[0.97] transition-all"
+                title="Delete keyframe"
+                aria-label="Delete keyframe"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedKeyframeId(null)}
+              className="p-1 rounded-lg text-slate-400 hover:text-white"
+              aria-label="Close keyframe controls"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
         {/* Auto-Breathing Header Row (collapses smoothly during playback) */}
         <div
           className={`overflow-hidden transition-all duration-300 ${
@@ -595,6 +708,49 @@ export function PlaybackDock({
                   opacity: 0.92,
                 }}
               />
+
+              {/* Golden DJI Camera Keyframe Diamonds along the Vernier Ruler */}
+              {directorKeyframes.map((kf, idx) => {
+                const isSelected = selectedKeyframeId === kf.id;
+                const hasOrbit = kf.orbitDegPerSec !== 0;
+                return (
+                  <button
+                    key={kf.id}
+                    type="button"
+                    data-vernier-diamond="true"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTapKeyframeDiamond(kf);
+                    }}
+                    style={{
+                      left: `${(kf.progress * 100).toFixed(3)}%`,
+                    }}
+                    title={`Camera Keyframe #${idx + 1} (${Math.round(kf.progress * 100)}%${
+                      hasOrbit ? ' · 360° Orbit' : ''
+                    }) — tap to edit`}
+                    aria-label={`Camera Keyframe ${idx + 1}`}
+                    className="group/kf absolute top-[2px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-20 focus:outline-none"
+                  >
+                    <span
+                      className={`block rotate-45 transition-transform duration-150 group-hover/kf:scale-125 ${
+                        isSelected ? 'w-3 h-3 scale-110' : 'w-2.5 h-2.5'
+                      }`}
+                      style={{
+                        backgroundColor: hasOrbit ? '#fde047' : '#fbbf24',
+                        border: isSelected
+                          ? '1.5px solid #ffffff'
+                          : '1px solid rgba(4, 7, 15, 0.92)',
+                        boxShadow: isSelected
+                          ? '0 0 12px rgba(251, 191, 36, 1)'
+                          : '0 0 8px rgba(251, 191, 36, 0.85)',
+                      }}
+                    />
+                  </button>
+                );
+              })}
 
               {/* Interactive Stop Diamonds at Exact Normalized Arrival Timestamps */}
               {stopDiamonds.map((diamond) => {
@@ -729,7 +885,7 @@ export function PlaybackDock({
           className={`transition-all duration-300 ${
             isAutoCompact
               ? 'max-h-0 opacity-0 overflow-hidden mt-0 pointer-events-none'
-              : 'max-h-24 opacity-100 mt-2 overflow-visible'
+              : 'max-h-36 opacity-100 mt-2 overflow-visible'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -858,6 +1014,78 @@ export function PlaybackDock({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {/* DJI-Style Director Camera Spline Controls */}
+              {onToggleDirector && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={onToggleDirector}
+                    aria-pressed={directorEnabled}
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border"
+                    style={{
+                      backgroundColor: directorEnabled
+                        ? 'rgba(245, 158, 11, 0.2)'
+                        : 'rgba(255,255,255,0.03)',
+                      borderColor: directorEnabled
+                        ? 'rgba(251, 191, 36, 0.55)'
+                        : 'rgba(255,255,255,0.08)',
+                      color: directorEnabled ? '#fde68a' : '#94a3b8',
+                    }}
+                    title="Director Path: fly camera smoothly along your golden Bezier keyframes"
+                  >
+                    <Clapperboard className="w-3 h-3 shrink-0" />
+                    <span>Director</span>
+                    {directorKeyframes.length > 0 && (
+                      <span className="text-[9px] font-mono tabular-nums opacity-85">
+                        {directorKeyframes.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {onAddKeyframe && (
+                    <button
+                      type="button"
+                      onClick={onAddKeyframe}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border bg-amber-500/10 hover:bg-amber-500/20 border-amber-400/35 text-amber-200"
+                      title={
+                        !isPro && directorKeyframes.length >= FREE_MAX_KEYFRAMES
+                          ? 'Pro unlocks unlimited Bezier camera keyframes'
+                          : 'Add golden Camera Keyframe at current progress & map angle'
+                      }
+                    >
+                      <Plus className="w-3 h-3 shrink-0" />
+                      <span>Keyframe</span>
+                      {!isPro && (
+                        <span className="text-[9px] font-mono tabular-nums opacity-80">
+                          {directorKeyframes.length}/{FREE_MAX_KEYFRAMES}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {onAutoDirector && (
+                    <button
+                      type="button"
+                      onClick={onAutoDirector}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.1] text-slate-200"
+                      title={
+                        isPro
+                          ? '1-Tap Auto-Director: generate 4-keyframe cinema flight path'
+                          : '1-Tap Auto-Director (Pro)'
+                      }
+                    >
+                      <Wand2 className="w-3 h-3 shrink-0 text-amber-300" />
+                      <span className="hidden sm:inline">Auto-Director</span>
+                      {!isPro && (
+                        <span className="text-[8px] font-mono font-bold text-amber-300 uppercase leading-none">
+                          PRO
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Logarithmic Smart Pacing toggle pill (compresses >2m dwells & eases turns) */}
               <button
                 type="button"

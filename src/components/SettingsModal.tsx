@@ -191,6 +191,8 @@ export function SettingsModal({
         patch.transportCrafts3D ?? settings.graphics.transportCrafts3D,
       stopDioramas3D:
         patch.stopDioramas3D ?? settings.graphics.stopDioramas3D,
+      spaceTimeCube:
+        patch.spaceTimeCube ?? settings.graphics.spaceTimeCube,
     };
     const nextFrameRate = patch.frameRate ?? settings.graphics.frameRate;
     const nextGraphics: GraphicsSettings = {
@@ -984,6 +986,44 @@ export function SettingsModal({
                         accentPrimary={activeAccent.primary}
                         accentBorder={activeAccent.border}
                         ariaLabel="Toggle 3D Stop Dioramas"
+                      />
+                    </div>
+
+                    {/* 11. 3D Space-Time Cube Mode */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            3D Space-Time Cube
+                          </span>
+                          {!isPro && <ProBadge />}
+                          <PreviewChip
+                            label="3D Space-Time Cube"
+                            onPreview={() =>
+                              setActivePreviewId('spaceTimeCube')
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Vertical Z-extrusion time-ribbon, glass dwell monoliths &amp; sky-beacon
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.spaceTimeCube}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('space_time_cube');
+                            return;
+                          }
+                          const nextVal = !settings.graphics.spaceTimeCube;
+                          updateGraphics({ spaceTimeCube: nextVal });
+                          if (nextVal && !settings.enable3D) {
+                            onUpdateSettings({ enable3D: true });
+                          }
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle 3D Space-Time Cube"
                       />
                     </div>
                   </div>

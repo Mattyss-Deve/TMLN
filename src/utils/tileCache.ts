@@ -33,6 +33,7 @@ export interface PrecacheCorridorOptions {
   bounds?: [[number, number], [number, number]];
   styleSources?: Record<string, unknown>;
   liveTemplates?: string[];
+  keyframeViewpoints?: Array<{ lat: number; lng: number; zoom?: number }>;
   timeoutMs?: number;
   concurrency?: number;
   signal?: AbortSignal;
@@ -864,6 +865,32 @@ export async function precacheCorridorTiles(
         if (!seenUrls.has(u)) {
           seenUrls.add(u);
           tier2Urls.push(u);
+        }
+      }
+    }
+
+    // Feed DJI Director Camera Keyframe (lng, lat, zoom) viewpoints into CacheStorage pre-staging
+    if (options.keyframeViewpoints && options.keyframeViewpoints.length > 0) {
+      for (let k = 0; k < options.keyframeViewpoints.length; k++) {
+        const vp = options.keyframeViewpoints[k];
+        if (!Number.isFinite(vp.lat) || !Number.isFinite(vp.lng)) continue;
+        const vpZoom = clamp(Math.round(vp.zoom ?? 14), 11, 14);
+        const n = Math.pow(2, vpZoom);
+        const centerTile = lngLatToTile(vp.lng, vp.lat, vpZoom);
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const nx = ((centerTile.x + dx) % n + n) % n;
+            const ny = centerTile.y + dy;
+            if (ny < 0 || ny >= n) continue;
+            const tile: TileCoord = { z: vpZoom, x: nx, y: ny };
+            for (let s = 0; s < templates.length; s++) {
+              const u = formatTileUrl(templates[s], tile);
+              if (!seenUrls.has(u)) {
+                seenUrls.add(u);
+                tier2Urls.push(u);
+              }
+            }
+          }
         }
       }
     }

@@ -31,7 +31,10 @@ export type ProFeatureId =
   | 'premium_theme'
   | 'watermark_free_postcard'
   | 'transport_crafts_pro'
-  | 'stop_dioramas';
+  | 'stop_dioramas'
+  | 'ghost_racing_pro'
+  | 'space_time_cube'
+  | 'director_keyframes_pro';
 
 export interface PlanOfferInfo {
   readonly basePlanId: ProPlanId;
@@ -170,6 +173,18 @@ export const PRO_FEATURE_DESCRIPTIONS: Readonly<
     title: '3D Floating Stop Dioramas & Arrival Hero Orbit',
     subtitle: 'Roof-tethered translucent glass landmark cards with offline visit streaks, 1-tap inline naming, and arrival hero orbits.',
   },
+  ghost_racing_pro: {
+    title: 'Chrono-Ghost Personal Best & Previous Run Duels',
+    subtitle: 'Race translucent 3D Ghost Crafts from your fastest personal best or previous recurring corridor run with live split deltas.',
+  },
+  space_time_cube: {
+    title: '3D Space-Time Cube Vertical Time-Extrusion',
+    subtitle: 'Architectural WebGL Z-extrusion lifting your day into the sky with elevated mode ribbons, glass dwell monoliths, and sky-beacon.',
+  },
+  director_keyframes_pro: {
+    title: 'DJI-Style Bezier Camera Keyframes & Auto-Director',
+    subtitle: 'Unlimited C1-continuous camera spline keyframes, 360° stop orbits, and 1-tap Auto-Director cinema sequences for playback & Render Studio.',
+  },
 });
 
 export function isProMapStyle(style: MapStyleId): boolean {
@@ -231,6 +246,7 @@ export function sanitizeSettingsForEntitlement(
     mistIntensity: 0,
     transportCrafts3D: settings.graphics.transportCrafts3D,
     stopDioramas3D: false,
+    spaceTimeCube: false,
   };
 
   const detectedPreset = detectGraphicsPreset(sanitizedGraphicValues);

@@ -11,6 +11,7 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from '../types/timeline';
+import { matchRecurringCorridors } from './corridorMatcher';
 import { parseTimelineText } from './timelineParser';
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -233,6 +234,28 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       id: req.id,
       type: 'HEATMAP_DATA',
       geojson: cachedHeatmapGeoJson,
+    };
+    self.postMessage(response);
+    return;
+  }
+
+  if (req.type === 'MATCH_CORRIDORS') {
+    const store = req.viewMode === 'DAY' ? dayTripCache : journeyTripCache;
+    const targetTrip = store.get(req.tripId) ?? null;
+    const result = targetTrip
+      ? matchRecurringCorridors(targetTrip, store.values())
+      : {
+          targetTripId: req.tripId,
+          matchCount: 0,
+          matches: [],
+          avgGhost: null,
+          bestGhost: null,
+          prevGhost: null,
+        };
+    const response: WorkerResponse = {
+      id: req.id,
+      type: 'CORRIDOR_MATCHES_DATA',
+      result,
     };
     self.postMessage(response);
     return;

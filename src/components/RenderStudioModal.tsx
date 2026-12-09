@@ -2,17 +2,22 @@ import { useMemo, useState } from 'react';
 import {
   Camera,
   Check,
+  Clapperboard,
   Clock,
   Download,
   Film,
   Gauge,
   Layers,
   Loader2,
+  Orbit,
   Play,
+  Plus,
   RotateCcw,
   Share2,
   Sliders,
   Sparkles,
+  Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -22,6 +27,7 @@ import {
 } from '../engine/renderEngine';
 import type {
   AccentThemeId,
+  CameraKeyframe,
   RenderAspectRatio,
   RenderBitrateBps,
   RenderCameraPitch,
@@ -61,6 +67,13 @@ interface RenderStudioModalProps {
   onShareVideo: () => void;
   onResetToConfig: () => void;
   onClose: () => void;
+  directorKeyframes?: CameraKeyframe[];
+  directorEnabled?: boolean;
+  onToggleDirector?: () => void;
+  onAddKeyframe?: () => void;
+  onAutoDirector?: () => void;
+  onDeleteKeyframe?: (id: string) => void;
+  onJumpToKeyframe?: (kf: CameraKeyframe) => void;
 }
 
 const DURATION_PRESETS = [10, 15, 30, 60] as const;
@@ -105,6 +118,7 @@ const CAMERA_RIG_OPTIONS: { id: RenderCameraRig; label: string; sub: string }[] 
   { id: 'DIRECTOR_ORBIT', label: 'Director Orbit', sub: '360° revolve' },
   { id: 'TOP_DOWN', label: 'Tactical Top-Down', sub: 'North-up map' },
   { id: 'CINEMATIC_SWEEP', label: 'Cinematic Sweep', sub: 'Crane arc' },
+  { id: 'DIRECTOR_SPLINE', label: 'Director Keyframes', sub: 'Bezier spline' },
 ];
 
 const PITCH_OPTIONS: { value: RenderCameraPitch; label: string }[] = [
@@ -187,6 +201,13 @@ export function RenderStudioModal({
   onShareVideo,
   onResetToConfig,
   onClose,
+  directorKeyframes = [],
+  directorEnabled = false,
+  onToggleDirector,
+  onAddKeyframe,
+  onAutoDirector,
+  onDeleteKeyframe,
+  onJumpToKeyframe,
 }: RenderStudioModalProps) {
   const [activeTab, setActiveTab] = useState<ConfigTab>('LENGTH');
   const accent = ACCENT_THEMES[accentTheme];
@@ -1001,6 +1022,137 @@ export function RenderStudioModal({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Mirrored DJI Bezier Camera Keyframe Track */}
+              <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Clapperboard className="w-3.5 h-3.5 text-amber-300" />
+                    <span className="text-xs font-medium text-slate-200">
+                      Director Bezier Keyframes
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-[9px] font-mono tabular-nums text-amber-200">
+                      {directorKeyframes.length} pts
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {onAutoDirector && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAutoDirector();
+                          onUpdateConfig({ cameraRig: 'DIRECTOR_SPLINE' });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[10px] font-semibold text-amber-200 active:scale-[0.97] transition-all"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        <span>Auto-Director</span>
+                      </button>
+                    )}
+                    {onAddKeyframe && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAddKeyframe();
+                          onUpdateConfig({ cameraRig: 'DIRECTOR_SPLINE' });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[10px] font-semibold text-slate-200 active:scale-[0.97] transition-all"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Mini Keyframe Ruler Preview */}
+                <div className="relative h-8 rounded-lg bg-white/[0.03] border border-white/[0.08] px-3 flex items-center">
+                  <div className="relative w-full h-1 rounded-full bg-white/[0.08]">
+                    {directorKeyframes.length >= 2 && (
+                      <div
+                        className="absolute inset-y-0 rounded-full"
+                        style={{
+                          left: `${(directorKeyframes[0].progress * 100).toFixed(1)}%`,
+                          right: `${(
+                            (1 - directorKeyframes[directorKeyframes.length - 1].progress) *
+                            100
+                          ).toFixed(1)}%`,
+                          background:
+                            'linear-gradient(to right, rgba(251,191,36,0.45), rgba(34,211,238,0.65), rgba(251,191,36,0.45))',
+                        }}
+                      />
+                    )}
+                    {directorKeyframes.map((kf, idx) => (
+                      <button
+                        key={kf.id}
+                        type="button"
+                        onClick={() => onJumpToKeyframe?.(kf)}
+                        style={{ left: `${(kf.progress * 100).toFixed(2)}%` }}
+                        title={`KF #${idx + 1} · ${Math.round(kf.progress * 100)}%${
+                          kf.orbitDegPerSec ? ' · 360° Orbit' : ''
+                        }`}
+                        className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center group"
+                      >
+                        <span
+                          className="block w-2.5 h-2.5 rotate-45 group-hover:scale-125 transition-transform"
+                          style={{
+                            backgroundColor: kf.orbitDegPerSec ? '#fde047' : '#fbbf24',
+                            border: '1px solid #04070f',
+                            boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+                          }}
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {directorKeyframes.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {directorKeyframes.map((kf, idx) => (
+                      <div
+                        key={kf.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-[10px] font-mono text-slate-300 tabular-nums"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onJumpToKeyframe?.(kf)}
+                          className="hover:text-amber-200 transition-colors"
+                        >
+                          #{idx + 1} · {Math.round(kf.progress * 100)}%
+                        </button>
+                        {kf.orbitDegPerSec !== 0 && (
+                          <Orbit className="w-2.5 h-2.5 text-amber-300" />
+                        )}
+                        {onDeleteKeyframe && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteKeyframe(kf.id)}
+                            className="text-slate-500 hover:text-rose-300 ml-0.5"
+                            aria-label={`Delete keyframe ${idx + 1}`}
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
+                    <span>
+                      Tap <strong className="text-amber-200">Auto-Director</strong> or add keyframes to record a custom Bezier flight path.
+                    </span>
+                    {onToggleDirector && directorEnabled && (
+                      <button
+                        type="button"
+                        onClick={onToggleDirector}
+                        className="text-amber-300 underline ml-2 shrink-0"
+                      >
+                        Disable
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Animation Scale / Zoom Slider */}
