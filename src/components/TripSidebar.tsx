@@ -7,7 +7,9 @@ import {
   ChevronUp,
   Compass,
   Database,
+  Film,
   Flame,
+  Frame,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -92,6 +94,8 @@ interface TripSidebarProps {
   isPro?: boolean;
   showHeatmap: boolean;
   onOpenStatsModal: () => void;
+  onOpenYearInMotion?: () => void;
+  onOpenPrintStudio?: () => void;
   userDaysMeta: UserDaysMetadata;
   onToggleFavorite: (item: TripSummary) => void;
   onRenameDay: (item: TripSummary, nextTitle: string) => void;
@@ -481,6 +485,8 @@ export function TripSidebar({
   isPro = true,
   showHeatmap,
   onOpenStatsModal,
+  onOpenYearInMotion,
+  onOpenPrintStudio,
   userDaysMeta,
   onToggleFavorite,
   onRenameDay,
@@ -984,6 +990,28 @@ export function TripSidebar({
               >
                 <Search className="w-4 h-4" />
               </button>
+              {onOpenYearInMotion && (
+                <button
+                  type="button"
+                  onClick={onOpenYearInMotion}
+                  className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
+                  title="Year-in-Motion 60s Montage"
+                  aria-label="Year-in-Motion 60s Montage"
+                >
+                  <Film className="w-4 h-4" style={{ color: accent.primary }} />
+                </button>
+              )}
+              {onOpenPrintStudio && (
+                <button
+                  type="button"
+                  onClick={onOpenPrintStudio}
+                  className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
+                  title="4K Cartographic Print Studio"
+                  aria-label="4K Cartographic Print Studio"
+                >
+                  <Frame className="w-4 h-4 text-amber-300" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenStatsModal}
@@ -1026,6 +1054,37 @@ export function TripSidebar({
           </button>
         </div>
       </div>
+
+      {/* Quick-Launch Studio Actions Strip (Year-in-Motion 60s + 4K Print Studio) */}
+      {index && (onOpenYearInMotion || onOpenPrintStudio) && (
+        <div className="px-3 py-2 border-b border-white/[0.06] bg-white/[0.015] flex items-center gap-1.5">
+          {onOpenYearInMotion && (
+            <button
+              type="button"
+              onClick={onOpenYearInMotion}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold active:scale-[0.98] transition-all"
+              style={{
+                backgroundColor: accent.softBg,
+                borderColor: accent.border,
+                color: accent.text,
+              }}
+            >
+              <Film className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Year-in-Motion 60s</span>
+            </button>
+          )}
+          {onOpenPrintStudio && (
+            <button
+              type="button"
+              onClick={onOpenPrintStudio}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-[11px] font-semibold text-slate-200 active:scale-[0.98] transition-all shrink-0"
+            >
+              <Frame className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Print Studio</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Dedicated Full-Width Slide-Open Search Bar Row directly beneath Header */}
       {index && searchOpen && (

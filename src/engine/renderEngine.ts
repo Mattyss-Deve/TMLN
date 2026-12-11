@@ -34,6 +34,11 @@ import { clamp, computeBounds, lerp, MODE_COLORS, MODE_LABELS } from '../utils/g
 import { computeSeasonState } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
 import { computeSolarState, getSolarPhaseAccent } from '../utils/solar';
+import {
+  getAudioStream,
+  spatialFoleyEngine,
+  updateSpatialFoleyTelemetry,
+} from '../utils/spatialFoleyEngine';
 
 const LONG_STOP_THRESHOLD_MS = 3 * 60_000; // > 3 min visits compressed when enabled
 const COMPRESSED_STOP_SEC = 0.8; // brisk 0.8s pulse per long visit
@@ -1082,16 +1087,36 @@ export async function runDeterministicRender({
     emitDiag('Initializing hardware encoder...', 0, 10, false);
 
     // Stage 2: Manual Frame-Stepping Capture (`captureStream(0)` + `requestFrame()`)
-    stream = outCanvas.captureStream(0);
-    const videoTrack = stream.getVideoTracks()[0] as
+    const canvasStream = outCanvas.captureStream(0);
+    const videoTrack = canvasStream.getVideoTracks()[0] as
       | (MediaStreamTrack & { requestFrame?: () => void })
       | undefined;
+
+    // Attach synchronized 3D Spatial Foley audio bus when active & supported
+    const foleyAudioStream =
+      isPro && spatialFoleyEngine.isFoleyActive() ? getAudioStream() : null;
+    const foleyAudioTracks = foleyAudioStream?.getAudioTracks() ?? [];
+    const combinedTracks: MediaStreamTrack[] = [...canvasStream.getTracks()];
+    let audioAttached = false;
+    if (foleyAudioTracks.length > 0 && typeof MediaStream !== 'undefined') {
+      stream = new MediaStream([...combinedTracks, ...foleyAudioTracks]);
+      audioAttached = true;
+    } else {
+      stream = canvasStream;
+    }
 
     const recorderOptions: MediaRecorderOptions = codec.mimeType
       ? { mimeType: codec.mimeType, videoBitsPerSecond: config.bitrateBps }
       : { videoBitsPerSecond: config.bitrateBps };
 
-    recorder = new MediaRecorder(stream, recorderOptions);
+    try {
+      recorder = new MediaRecorder(stream, recorderOptions);
+    } catch {
+      // Fallback cleanly to video-only capture if codec rejects muxed audio track
+      stream = canvasStream;
+      audioAttached = false;
+      recorder = new MediaRecorder(stream, recorderOptions);
+    }
     const chunks: BlobPart[] = [];
 
     recorder.ondataavailable = (ev) => {
@@ -1156,6 +1181,20 @@ export async function runDeterministicRender({
 
       const mapCanvas = renderHandle.getCanvas();
       if (mapCanvas && telemetry) {
+        if (audioAttached) {
+          updateSpatialFoleyTelemetry({
+            isPlaying: true,
+            speedKmh: telemetry.speedKmh,
+            effectiveMultiplier: telemetry.effectiveMultiplier,
+            mode: telemetry.mode,
+            activitySubtype: telemetry.activitySubtype,
+            isSubway: telemetry.isSubway,
+            signedCurvatureDeg: telemetry.signedCurvatureDeg,
+            accelMps2: telemetry.accelMps2,
+            brakeIntensity: telemetry.brakeIntensity,
+            renderMonitorSilent: true,
+          });
+        }
         compositeStudioFrame(
           ctx,
           width,
@@ -1239,10 +1278,17 @@ export async function runDeterministicRender({
       }
     }
     if (stream) {
-      for (const track of stream.getTracks()) {
+      for (const track of stream.getVideoTracks()) {
         track.stop();
       }
     }
+    updateSpatialFoleyTelemetry({
+      isPlaying: false,
+      speedKmh: 0,
+      mode: 'STILL',
+      force: true,
+      renderMonitorSilent: false,
+    });
     // Always unlock and restore MapLibre interactive state cleanly
     await renderHandle.restoreInteractiveState(initialProgress);
   }

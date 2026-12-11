@@ -95,6 +95,10 @@ import {
 import { ACCENT_THEMES } from '../utils/settings';
 import { playArrivalChime } from '../utils/soundEngine';
 import {
+  computeScreenSpacePan,
+  triggerSpatialCue,
+} from '../utils/spatialFoleyEngine';
+import {
   computeSolarAtmosphere,
   computeSolarState,
   computeValleyMistFactor,
@@ -1684,6 +1688,11 @@ export function MapCanvas({
         if (modeChanged || arrivedAtVisit) {
           triggerSegmentPulse();
           playArrivalChime(arrivedAtVisit ? 'visit' : 'mode');
+          if (arrivedAtVisit && frame.activeVisit && isProRef.current) {
+            const pt = map.project([frame.activeVisit.lng, frame.activeVisit.lat]);
+            const vw = map.getCanvas()?.clientWidth || window.innerWidth || 1;
+            triggerSpatialCue('diorama', computeScreenSpacePan(pt.x, vw));
+          }
         }
       }
       lastHapticRef.current = {
@@ -2020,6 +2029,11 @@ export function MapCanvas({
             ghostPuck.rig.triggerOvertakeShimmer(nowPerf);
             if (!isDeterministicRenderRef.current) {
               triggerOvertakePulse();
+              if (proActive) {
+                const gpt = map.project([frame.ghostLng, frame.ghostLat]);
+                const vw = map.getCanvas()?.clientWidth || window.innerWidth || 1;
+                triggerSpatialCue('ghost_overtake', computeScreenSpacePan(gpt.x, vw));
+              }
             }
           }
         }

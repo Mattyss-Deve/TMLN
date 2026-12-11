@@ -34,6 +34,7 @@ import { PaywallModal } from './components/PaywallModal';
 import { PhotoImportModal } from './components/PhotoImportModal';
 import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
 import { PlaybackDock } from './components/PlaybackDock';
+import { PrintStudioModal } from './components/PrintStudioModal';
 import {
   RenderStudioModal,
   type RenderStudioStage,
@@ -44,6 +45,7 @@ import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
 import { ToastNotification } from './components/ToastNotification';
 import { TripSidebar } from './components/TripSidebar';
+import { YearInMotionModal } from './components/YearInMotionModal';
 import { createPragueDemoTimelineJson } from './data/pragueDemo';
 import { AnimationController } from './engine/animationController';
 import {
@@ -114,6 +116,7 @@ import {
   unlockAudioContext,
   updateAmbientSoundscape,
 } from './utils/soundEngine';
+import { updateSpatialFoleyTelemetry } from './utils/spatialFoleyEngine';
 import { ChronoMapBinaryArchive } from './utils/chronomapFormat';
 import {
   exportChronoMapBinaryFile,
@@ -240,6 +243,8 @@ export default function App() {
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
+  const [yearInMotionOpen, setYearInMotionOpen] = useState(false);
+  const [printStudioOpen, setPrintStudioOpen] = useState(false);
 
   // Free vs Pro Entitlements & Paywall state (v2.1.0)
   const {
@@ -323,8 +328,8 @@ export default function App() {
   }, [controller, settings.smartPacing]);
 
   useEffect(() => {
-    setSoundSettings(effectiveSettings.sounds);
-  }, [effectiveSettings.sounds]);
+    setSoundSettings(effectiveSettings.sounds, isPro);
+  }, [effectiveSettings.sounds, isPro]);
 
   useEffect(() => {
     const onGesture = () => unlockAudioContext();
@@ -560,6 +565,24 @@ export default function App() {
     }
     setIsStatsOpen(true);
   }, [isPro, handleOpenPaywall]);
+
+  const handleOpenYearInMotion = useCallback(() => {
+    controller.pause();
+    setSidebarOpen(false);
+    setIsSettingsOpen(false);
+    setIsStatsOpen(false);
+    setPrintStudioOpen(false);
+    setYearInMotionOpen(true);
+  }, [controller]);
+
+  const handleOpenPrintStudio = useCallback(() => {
+    controller.pause();
+    setSidebarOpen(false);
+    setIsSettingsOpen(false);
+    setIsStatsOpen(false);
+    setYearInMotionOpen(false);
+    setPrintStudioOpen(true);
+  }, [controller]);
 
   const pendingPhotoCount = useMemo(
     () => allPhotoPins.filter((p) => p.status === 'pending').length,
@@ -844,6 +867,8 @@ export default function App() {
       renderStudioOpen ||
       isSettingsOpen ||
       isStatsOpen ||
+      yearInMotionOpen ||
+      printStudioOpen ||
       isPhotoModalOpen ||
       lightboxStack !== null ||
       paywallOpen ||
@@ -860,6 +885,8 @@ export default function App() {
     renderStudioOpen,
     isSettingsOpen,
     isStatsOpen,
+    yearInMotionOpen,
+    printStudioOpen,
     isPhotoModalOpen,
     lightboxStack,
     paywallOpen,
@@ -2103,12 +2130,16 @@ export default function App() {
 
   // Sync Dynamic Ambient Soundscape with active playback, speed & solar phase
   useEffect(() => {
+    const canPlayLiveAudio =
+      Boolean(frame?.isPlaying) &&
+      !showLaunchHub &&
+      !isRenderActive &&
+      !paywallOpen &&
+      !yearInMotionOpen &&
+      !printStudioOpen;
+
     updateAmbientSoundscape({
-      isPlaying:
-        Boolean(frame?.isPlaying) &&
-        !showLaunchHub &&
-        !isRenderActive &&
-        !paywallOpen,
+      isPlaying: canPlayLiveAudio,
       speedKmh: frame?.speedKmh ?? 0,
       solarElevationDeg: liveSolar.elevationDeg,
     });
@@ -2119,6 +2150,51 @@ export default function App() {
     showLaunchHub,
     isRenderActive,
     paywallOpen,
+    yearInMotionOpen,
+    printStudioOpen,
+  ]);
+
+  // Strict 20Hz (`50ms`) zero-allocation control-rate Spatial Foley DSP driver
+  useEffect(() => {
+    const muteLivePlayback =
+      showLaunchHub ||
+      isRenderActive ||
+      paywallOpen ||
+      yearInMotionOpen ||
+      printStudioOpen;
+
+    if (muteLivePlayback) {
+      if (!isRenderActive && !yearInMotionOpen) {
+        updateSpatialFoleyTelemetry({
+          isPlaying: false,
+          speedKmh: 0,
+          mode: 'STILL',
+          force: true,
+        });
+      }
+      return;
+    }
+
+    return controller.subscribeControlRate((ctrlFrame) => {
+      updateSpatialFoleyTelemetry({
+        isPlaying: ctrlFrame.isPlaying,
+        speedKmh: ctrlFrame.speedKmh,
+        effectiveMultiplier: ctrlFrame.effectiveMultiplier,
+        mode: ctrlFrame.mode,
+        activitySubtype: ctrlFrame.activitySubtype,
+        isSubway: ctrlFrame.isSubway,
+        signedCurvatureDeg: ctrlFrame.signedCurvatureDeg,
+        accelMps2: ctrlFrame.accelMps2,
+        brakeIntensity: ctrlFrame.brakeIntensity,
+      });
+    });
+  }, [
+    controller,
+    showLaunchHub,
+    isRenderActive,
+    paywallOpen,
+    yearInMotionOpen,
+    printStudioOpen,
   ]);
 
   return (
@@ -2720,6 +2796,8 @@ export default function App() {
           isPro={isPro}
           showHeatmap={showHeatmap && isPro}
           onOpenStatsModal={handleOpenStatsModal}
+          onOpenYearInMotion={handleOpenYearInMotion}
+          onOpenPrintStudio={handleOpenPrintStudio}
           userDaysMeta={userDaysMeta}
           onToggleFavorite={handleToggleFavorite}
           onRenameDay={handleRenameDay}
@@ -2824,6 +2902,37 @@ export default function App() {
         nicknames={nicknames}
         geocodeCache={geocodeCache}
         onSaveNickname={handleSaveNickname}
+        onOpenYearInMotion={handleOpenYearInMotion}
+        onOpenPrintStudio={handleOpenPrintStudio}
+      />
+
+      {/* Year-in-Motion 60s Hyperlapse Montage Modal (v3.2.0) */}
+      <YearInMotionModal
+        isOpen={yearInMotionOpen}
+        onClose={() => setYearInMotionOpen(false)}
+        index={summaryIndex}
+        favoriteDayIds={userDaysMeta.favoriteDayIds}
+        units={effectiveSettings.units}
+        accentTheme={effectiveSettings.accentTheme}
+        mapStyle={effectiveSettings.mapStyle}
+        isPro={isPro}
+        getTrip={getTrip}
+        onOpenPaywall={handleOpenPaywall}
+        onNotify={pushToast}
+      />
+
+      {/* 4K Cartographic Print Studio Modal (v3.2.0) */}
+      <PrintStudioModal
+        isOpen={printStudioOpen}
+        onClose={() => setPrintStudioOpen(false)}
+        activeTrip={activeTrip}
+        index={summaryIndex}
+        units={effectiveSettings.units}
+        accentTheme={effectiveSettings.accentTheme}
+        isPro={isPro}
+        getTrip={getTrip}
+        onOpenPaywall={handleOpenPaywall}
+        onNotify={pushToast}
       />
 
       {/* Google Takeout Photo Co-Import & Burst-Moment Triage Modal */}

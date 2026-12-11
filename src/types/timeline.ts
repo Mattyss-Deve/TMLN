@@ -91,6 +91,8 @@ export interface SoundSettings {
   arrivalChimes: boolean; // Stop Arrival & Mode Chimes
   ambientSoundscape: boolean; // Dynamic Ambient Soundscape
   uiFeedback: boolean; // UI & Cinema Feedback
+  spatialFoley: boolean; // Velocity-Reactive 3D Spatial Foley & Acoustic Environments (Pro)
+  foleyIntensity: number; // 0..100 (%)
 }
 
 export interface AppSettings {

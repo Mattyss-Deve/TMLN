@@ -1,6 +1,12 @@
 import type { SoundSettings } from '../types/timeline';
 import { clamp } from './geo';
 import { DEFAULT_SOUNDS } from './settings';
+import {
+  getAudioStream as getSpatialFoleyAudioStream,
+  spatialFoleyEngine,
+} from './spatialFoleyEngine';
+
+export { getSpatialFoleyAudioStream as getAudioStream };
 
 export type UiFeedbackSoundKind = 'play' | 'pause' | 'cinema' | 'success' | 'tap';
 
@@ -125,10 +131,12 @@ export function unlockAudioContext(): void {
       // Ignore autoplay lock errors
     });
   }
+  spatialFoleyEngine.unlock();
 }
 
-export function setSoundSettings(next: SoundSettings): void {
+export function setSoundSettings(next: SoundSettings, isPro?: boolean): void {
   currentSounds = { ...next };
+  spatialFoleyEngine.setSettings(next, isPro);
   applyAmbientState(lastAmbientState);
 }
 
@@ -340,8 +348,14 @@ function applyAmbientState(state: {
   solarElevationDeg: number;
 }): void {
   const master = getMasterGainScalar();
+  // When full 3D Spatial Foley is active, let the procedural foley graph own the
+  // continuous slipstream & acoustic bed to avoid low-mid muddiness.
+  const foleyOwnsBed = spatialFoleyEngine.isFoleyActive();
   const shouldPlay =
-    state.isPlaying && master > 0 && currentSounds.ambientSoundscape;
+    state.isPlaying &&
+    master > 0 &&
+    currentSounds.ambientSoundscape &&
+    !foleyOwnsBed;
 
   if (!shouldPlay) {
     if (ambientRunning && audioCtx && ambientMasterGain) {
@@ -401,4 +415,5 @@ export function destroySoundEngine(): void {
     });
     audioCtx = null;
   }
+  spatialFoleyEngine.destroy();
 }

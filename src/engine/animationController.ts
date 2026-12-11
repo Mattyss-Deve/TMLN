@@ -1093,6 +1093,7 @@ export class AnimationController {
 
   private frameListeners = new Set<FrameListener>();
   private hudListeners = new Set<FrameListener>();
+  private controlListeners = new Set<FrameListener>();
 
   public subscribeFrame(listener: FrameListener): () => void {
     this.frameListeners.add(listener);
@@ -1109,6 +1110,20 @@ export class AnimationController {
     if (snap) listener(snap);
     return () => {
       this.hudListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Zero-allocation 20Hz (`50ms`) control-rate telemetry subscription used by
+   * the persistent Web Audio Spatial Foley DSP graph (receives pre-allocated frameState).
+   */
+  public subscribeControlRate(listener: FrameListener): () => void {
+    this.controlListeners.add(listener);
+    if (this.trip && this.baked) {
+      listener(this.frameState);
+    }
+    return () => {
+      this.controlListeners.delete(listener);
     };
   }
 
@@ -1486,6 +1501,7 @@ export class AnimationController {
     this.stopRaf();
     this.frameListeners.clear();
     this.hudListeners.clear();
+    this.controlListeners.clear();
     this.trip = null;
     this.baked = null;
   }
@@ -1616,6 +1632,12 @@ export class AnimationController {
     // Zero-allocation hot path for 120Hz WebGL & camera listeners
     for (const listener of this.frameListeners) {
       listener(frame);
+    }
+    // 20Hz zero-allocation control-rate tick (Spatial Foley DSP graph)
+    if (emitHud && this.controlListeners.size > 0) {
+      for (const listener of this.controlListeners) {
+        listener(frame);
+      }
     }
     // 20Hz throttled shallow copy so React HUD & PlaybackDock re-render cleanly
     if (emitHud && this.hudListeners.size > 0) {

@@ -1,5 +1,10 @@
-import { useEffect, useRef } from 'react';
-import { Play, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Play, Volume2, VolumeX, X } from 'lucide-react';
+import type { ActivitySubtype, TransportMode } from '../types/timeline';
+import {
+  computeSlipstreamParams,
+  spatialFoleyEngine,
+} from '../utils/spatialFoleyEngine';
 
 export type GraphicsPreviewId =
   | 'scenery3D'
@@ -19,11 +24,40 @@ export type GraphicsPreviewId =
   | 'stopDioramas3D'
   | 'spaceTimeCube';
 
+export type SoundPreviewId = 'spatialFoley';
+export type SettingPreviewId = GraphicsPreviewId | SoundPreviewId;
+
 interface PreviewMeta {
   title: string;
   caption: string;
   badge: string;
 }
+
+export const SOUND_PREVIEW_META: Record<SoundPreviewId, PreviewMeta> = {
+  spatialFoley: {
+    title: '3D Spatial Foley & Acoustics',
+    caption:
+      'Physics-driven procedural slipstream, mode-specific rail/footstep/subway tunnel resonance, and stereo-panned 3D diorama & ghost overtake cues.',
+    badge: '3D Spatial DSP',
+  },
+};
+
+interface FoleyPreviewModeSpec {
+  id: string;
+  label: string;
+  mode: TransportMode;
+  subtype: ActivitySubtype;
+  defaultSpeedKmh: number;
+  color: string;
+}
+
+const FOLEY_PREVIEW_MODES: FoleyPreviewModeSpec[] = [
+  { id: 'walk', label: 'Walk', mode: 'WALKING', subtype: 'WALKING', defaultSpeedKmh: 6, color: '#10b981' },
+  { id: 'tram', label: 'Tram', mode: 'TRANSIT', subtype: 'TRAM', defaultSpeedKmh: 38, color: '#22d3ee' },
+  { id: 'subway', label: 'Subway', mode: 'TRANSIT', subtype: 'SUBWAY', defaultSpeedKmh: 58, color: '#a78bfa' },
+  { id: 'drive', label: 'Road', mode: 'DRIVING', subtype: 'DRIVING', defaultSpeedKmh: 76, color: '#f59e0b' },
+  { id: 'fly', label: 'Flight', mode: 'FLYING', subtype: 'FLYING', defaultSpeedKmh: 220, color: '#f43f5e' },
+];
 
 export const GRAPHICS_PREVIEW_META: Record<GraphicsPreviewId, PreviewMeta> = {
   scenery3D: {
@@ -125,7 +159,7 @@ export const GRAPHICS_PREVIEW_META: Record<GraphicsPreviewId, PreviewMeta> = {
 };
 
 interface SettingPreviewModalProps {
-  previewId: GraphicsPreviewId | null;
+  previewId: SettingPreviewId | null;
   onClose: () => void;
 }
 
@@ -139,8 +173,9 @@ function drawPreviewFrame(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  previewId: GraphicsPreviewId,
-  elapsedSec: number
+  previewId: SettingPreviewId,
+  elapsedSec: number,
+  foleyState?: { modeSpec: FoleyPreviewModeSpec; speedKmh: number; pan: number; audioOn: boolean }
 ): void {
   const phase = (elapsedSec % LOOP_SECONDS) / LOOP_SECONDS; // 0..1 continuous seamless loop
   const wave = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2); // 0 -> 1 -> 0 smooth cycle
@@ -1109,6 +1144,73 @@ function drawPreviewFrame(
       ctx.fillText('Space-Time Cube · 35m → 560m', 14, 24);
       break;
     }
+
+    case 'spatialFoley': {
+      const modeSpec = foleyState?.modeSpec ?? FOLEY_PREVIEW_MODES[1];
+      const speed = foleyState?.speedKmh ?? 42;
+      const slip = computeSlipstreamParams(speed);
+      const pan = foleyState?.pan ?? Math.sin(elapsedSec * 1.4) * 0.72;
+      const audioOn = foleyState?.audioOn ?? false;
+
+      // Deep acoustic chamber background
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#070b14');
+      bg.addColorStop(1, '#0b1220');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Stereo field concentric arcs
+      const cx = w / 2;
+      const cy = h * 0.56;
+      for (let r = 24; r <= 120; r += 24) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, Math.PI, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Dynamic velocity-reactive acoustic waveform
+      const amp = 10 + Math.min(28, (speed / 120) * 26);
+      const freq = 0.03 + (slip.frequencyHz / 920) * 0.07;
+      ctx.strokeStyle = modeSpec.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let x = 16; x <= w - 16; x += 3) {
+        const env = Math.sin(((x - 16) / (w - 32)) * Math.PI);
+        const y =
+          cy +
+          Math.sin(x * freq + elapsedSec * (4 + speed * 0.08)) * amp * env +
+          Math.cos(x * freq * 1.8 - elapsedSec * 6.5) * (amp * 0.32) * env;
+        if (x === 16) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Stereo pan emitter orb
+      const orbX = cx + pan * (w * 0.34);
+      const orbY = cy - 28;
+      ctx.fillStyle = `${modeSpec.color}33`;
+      ctx.beginPath();
+      ctx.arc(orbX, orbY, 13 + eased * 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = modeSpec.color;
+      ctx.beginPath();
+      ctx.arc(orbX, orbY, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText('L', 14, h - 12);
+      ctx.fillText('R', w - 22, h - 12);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(
+        `${modeSpec.label.toUpperCase()} · ${Math.round(speed)} km/h · ${Math.round(slip.frequencyHz)}Hz${audioOn ? ' · LIVE' : ''}`,
+        14,
+        22
+      );
+      break;
+    }
   }
 }
 
@@ -1117,6 +1219,40 @@ export function SettingPreviewModal({
   onClose,
 }: SettingPreviewModalProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [foleyModeIdx, setFoleyModeIdx] = useState(1);
+  const [foleySpeed, setFoleySpeed] = useState(FOLEY_PREVIEW_MODES[1].defaultSpeedKmh);
+  const [foleyAudioOn, setFoleyAudioOn] = useState(false);
+  const [foleyPan, setFoleyPan] = useState(0);
+  const foleyStateRef = useRef({
+    modeSpec: FOLEY_PREVIEW_MODES[1],
+    speedKmh: FOLEY_PREVIEW_MODES[1].defaultSpeedKmh,
+    pan: 0,
+    audioOn: false,
+  });
+
+  useEffect(() => {
+    const spec = FOLEY_PREVIEW_MODES[foleyModeIdx] ?? FOLEY_PREVIEW_MODES[1];
+    foleyStateRef.current = {
+      modeSpec: spec,
+      speedKmh: foleySpeed,
+      pan: foleyPan,
+      audioOn: foleyAudioOn,
+    };
+    if (previewId === 'spatialFoley' && foleyAudioOn) {
+      spatialFoleyEngine.startPreview(spec.mode, spec.subtype, foleySpeed);
+    }
+  }, [previewId, foleyModeIdx, foleySpeed, foleyPan, foleyAudioOn]);
+
+  useEffect(() => {
+    if (previewId !== 'spatialFoley') {
+      setFoleyAudioOn(false);
+      spatialFoleyEngine.stopPreview();
+      return;
+    }
+    return () => {
+      spatialFoleyEngine.stopPreview();
+    };
+  }, [previewId]);
 
   useEffect(() => {
     if (!previewId) return;
@@ -1153,7 +1289,8 @@ export function SettingPreviewModal({
         logicalW,
         logicalH,
         previewId,
-        (nowMs - startedMs) / 1000
+        (nowMs - startedMs) / 1000,
+        foleyStateRef.current
       );
       rafId = window.requestAnimationFrame(tick);
     };
@@ -1168,7 +1305,10 @@ export function SettingPreviewModal({
 
   if (!previewId) return null;
 
-  const meta = GRAPHICS_PREVIEW_META[previewId];
+  const isSpatialFoley = previewId === 'spatialFoley';
+  const meta = isSpatialFoley
+    ? SOUND_PREVIEW_META.spatialFoley
+    : GRAPHICS_PREVIEW_META[previewId];
 
   return (
     <div
@@ -1181,7 +1321,13 @@ export function SettingPreviewModal({
       <div
         className="w-full max-w-[356px] rounded-2xl border border-white/[0.14] overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
         style={{ backgroundColor: 'rgba(10, 13, 20, 0.94)' }}
-        onClick={onClose}
+        onClick={(e) => {
+          if (isSpatialFoley) {
+            e.stopPropagation();
+          } else {
+            onClose();
+          }
+        }}
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
@@ -1217,12 +1363,115 @@ export function SettingPreviewModal({
             />
           </div>
 
+          {isSpatialFoley && (
+            <div className="space-y-2.5 pt-0.5">
+              <div className="flex items-center gap-1 flex-wrap">
+                {FOLEY_PREVIEW_MODES.map((m, idx) => {
+                  const active = idx === foleyModeIdx;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setFoleyModeIdx(idx);
+                        setFoleySpeed(m.defaultSpeedKmh);
+                        setFoleyAudioOn(true);
+                      }}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold border transition-all"
+                      style={{
+                        backgroundColor: active ? `${m.color}22` : 'rgba(255,255,255,0.04)',
+                        borderColor: active ? `${m.color}88` : 'rgba(255,255,255,0.09)',
+                        color: active ? '#f8fafc' : '#94a3b8',
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">Velocity sweep</span>
+                  <span className="font-mono text-cyan-200 tabular-nums">
+                    {Math.round(foleySpeed)} km/h
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={240}
+                  step={2}
+                  value={foleySpeed}
+                  onChange={(e) => {
+                    setFoleySpeed(Number(e.target.value));
+                    if (!foleyAudioOn) setFoleyAudioOn(true);
+                  }}
+                  className="w-full cursor-pointer"
+                  style={{ accentColor: '#22d3ee' }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !foleyAudioOn;
+                    setFoleyAudioOn(next);
+                    if (!next) {
+                      spatialFoleyEngine.stopPreview();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25"
+                >
+                  {foleyAudioOn ? (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5" />
+                      <span>Mute Preview</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Listen Live</span>
+                    </>
+                  )}
+                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFoleyAudioOn(true);
+                      setFoleyPan(-0.8);
+                      spatialFoleyEngine.unlock();
+                      spatialFoleyEngine.triggerStereoCue('diorama', -0.8);
+                    }}
+                    className="px-2 py-1.5 rounded-lg text-[10px] font-mono font-semibold border border-white/10 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]"
+                  >
+                    Diorama L
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFoleyAudioOn(true);
+                      setFoleyPan(0.85);
+                      spatialFoleyEngine.unlock();
+                      spatialFoleyEngine.triggerStereoCue('ghost_overtake', 0.85);
+                    }}
+                    className="px-2 py-1.5 rounded-lg text-[10px] font-mono font-semibold border border-emerald-400/30 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    Ghost R
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <p className="text-[13px] text-slate-300 leading-relaxed">
             {meta.caption}
           </p>
 
           <div className="text-center text-[11px] font-mono text-slate-500">
-            Tap anywhere to close
+            {isSpatialFoley ? 'Tap outside or X to close' : 'Tap anywhere to close'}
           </div>
         </div>
       </div>

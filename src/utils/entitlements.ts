@@ -34,7 +34,10 @@ export type ProFeatureId =
   | 'stop_dioramas'
   | 'ghost_racing_pro'
   | 'space_time_cube'
-  | 'director_keyframes_pro';
+  | 'director_keyframes_pro'
+  | 'spatial_foley'
+  | 'year_in_motion_export'
+  | 'print_studio_4k';
 
 export interface PlanOfferInfo {
   readonly basePlanId: ProPlanId;
@@ -185,6 +188,18 @@ export const PRO_FEATURE_DESCRIPTIONS: Readonly<
     title: 'DJI-Style Bezier Camera Keyframes & Auto-Director',
     subtitle: 'Unlimited C1-continuous camera spline keyframes, 360° stop orbits, and 1-tap Auto-Director cinema sequences for playback & Render Studio.',
   },
+  spatial_foley: {
+    title: 'Velocity-Reactive 3D Spatial Foley & Acoustics',
+    subtitle: 'Multi-layer aerodynamic slipstream, rail-joint click-clack, subterranean subway tunnel resonance, and 3D stereo-panned diorama & ghost cues.',
+  },
+  year_in_motion_export: {
+    title: 'Watermark-Free Year-in-Motion 60s Montage Export',
+    subtitle: 'Export clean 9:16 & 16:9 60-second hyperlapse highlight films with synchronized 3D spatial foley audio and Woven Skyline finale.',
+  },
+  print_studio_4k: {
+    title: '4K Museum Cartographic Print Studio',
+    subtitle: 'Render 2880×3840 / 3840×2160 museum-grade generative map prints across 4 curated architectural editions.',
+  },
 });
 
 export function isProMapStyle(style: MapStyleId): boolean {
@@ -264,6 +279,10 @@ export function sanitizeSettingsForEntitlement(
       ...sanitizedGraphicValues,
       frameRate: settings.graphics.frameRate,
       preset,
+    },
+    sounds: {
+      ...settings.sounds,
+      spatialFoley: false,
     },
   };
 }

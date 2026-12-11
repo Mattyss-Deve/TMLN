@@ -3,7 +3,9 @@ import {
   BarChart3,
   Check,
   Edit3,
+  Film,
   Flame,
+  Frame,
   Loader2,
   MapPin,
   X,
@@ -31,6 +33,8 @@ interface StatsModalProps {
   nicknames: Record<string, string>;
   geocodeCache: Record<string, string>;
   onSaveNickname: (lat: number, lng: number, nickname: string) => void;
+  onOpenYearInMotion?: () => void;
+  onOpenPrintStudio?: () => void;
 }
 
 export function StatsModal({
@@ -45,6 +49,8 @@ export function StatsModal({
   nicknames,
   geocodeCache,
   onSaveNickname,
+  onOpenYearInMotion,
+  onOpenPrintStudio,
 }: StatsModalProps) {
   const [editingCoordKey, setEditingCoordKey] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -164,6 +170,62 @@ export function StatsModal({
               </button>
             </div>
           </div>
+
+          {/* Year-in-Motion 60s & 4K Cartographic Print Studio Launchers */}
+          {(onOpenYearInMotion || onOpenPrintStudio) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {onOpenYearInMotion && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenYearInMotion();
+                  }}
+                  className="p-3 rounded-xl border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.99] transition-all flex items-center gap-3 text-left"
+                >
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: accent.softBg,
+                      color: accent.primary,
+                    }}
+                  >
+                    <Film className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">
+                      Year-in-Motion 60s
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      Automated 60s hyperlapse montage &amp; Woven Skyline
+                    </div>
+                  </div>
+                </button>
+              )}
+              {onOpenPrintStudio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPrintStudio();
+                  }}
+                  className="p-3 rounded-xl border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.99] transition-all flex items-center gap-3 text-left"
+                >
+                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-amber-500/15 text-amber-300">
+                    <Frame className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">
+                      4K Print Studio
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      4 museum map editions · 4K PNG archival export
+                    </div>
+                  </div>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Lifetime KPIs — Unified Open Hairline Bar */}
           <div className="grid grid-cols-2 sm:grid-cols-4 rounded-xl bg-white/[0.025] border border-white/[0.06] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]">

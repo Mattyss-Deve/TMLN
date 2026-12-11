@@ -48,7 +48,7 @@ import {
 import { SeasonIcon } from './SeasonBadge';
 import {
   SettingPreviewModal,
-  type GraphicsPreviewId,
+  type SettingPreviewId,
 } from './SettingPreviewModal';
 
 type SettingsTab = 'GENERAL' | 'GRAPHICS' | 'SOUNDS';
@@ -179,7 +179,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('GENERAL');
   const [activePreviewId, setActivePreviewId] =
-    useState<GraphicsPreviewId | null>(null);
+    useState<SettingPreviewId | null>(null);
 
   if (!isOpen) return null;
 
@@ -1465,6 +1465,79 @@ export function SettingsModal({
                       accentBorder={activeAccent.border}
                       ariaLabel="Toggle Stop Arrival and Mode Chimes"
                     />
+                  </div>
+
+                  {/* 3D Spatial Foley & Acoustic Environments (Pro / 7-Day Trial) */}
+                  <div className="pt-2.5 border-t border-white/[0.07] space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-100">
+                            3D Spatial Foley
+                          </span>
+                          {!isPro && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-[9px] font-mono font-semibold text-amber-300">
+                              <Crown className="w-2.5 h-2.5" />
+                              PRO
+                            </span>
+                          )}
+                          <PreviewChip
+                            label="3D Spatial Foley"
+                            onPreview={() => {
+                              unlockAudioContext();
+                              setActivePreviewId('spatialFoley');
+                            }}
+                          />
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Velocity-reactive slipstream, rail/subway acoustics &amp; stereo diorama/ghost cues
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={isPro && snd.spatialFoley}
+                        onChange={() => {
+                          if (!isPro) {
+                            onOpenPaywall('spatial_foley');
+                            return;
+                          }
+                          const next = !snd.spatialFoley;
+                          updateSounds({ spatialFoley: next });
+                          if (next) playUiFeedback('play');
+                        }}
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle 3D Spatial Foley"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-300">Foley Intensity</span>
+                        <span
+                          className="font-mono font-semibold tabular-nums"
+                          style={{ color: activeAccent.text }}
+                        >
+                          {snd.foleyIntensity}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        disabled={!snd.masterEnabled || !isPro || !snd.spatialFoley}
+                        value={snd.foleyIntensity}
+                        onChange={(e) => {
+                          if (!isPro) {
+                            onOpenPaywall('spatial_foley');
+                            return;
+                          }
+                          updateSounds({ foleyIntensity: Number(e.target.value) });
+                        }}
+                        className="w-full cursor-pointer disabled:opacity-40"
+                        style={{ accentColor: activeAccent.primary }}
+                      />
+                    </div>
                   </div>
 
                   {/* Dynamic Ambient Soundscape */}

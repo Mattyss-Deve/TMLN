@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v3.1.0';
+export const APP_VERSION = 'v3.2.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 
 export interface AccentThemeConfig {
@@ -180,6 +180,8 @@ export const DEFAULT_SOUNDS: SoundSettings = {
   arrivalChimes: true,
   ambientSoundscape: true,
   uiFeedback: true,
+  spatialFoley: true,
+  foleyIntensity: 75,
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -388,6 +390,16 @@ function normalizeSounds(raw: Partial<SoundSettings> | undefined): SoundSettings
       typeof raw.uiFeedback === 'boolean'
         ? raw.uiFeedback
         : DEFAULT_SOUNDS.uiFeedback,
+    spatialFoley:
+      typeof raw.spatialFoley === 'boolean'
+        ? raw.spatialFoley
+        : DEFAULT_SOUNDS.spatialFoley,
+    foleyIntensity: clampInt(
+      raw.foleyIntensity,
+      0,
+      100,
+      DEFAULT_SOUNDS.foleyIntensity
+    ),
   };
 }
 
