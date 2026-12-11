@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v3.0.0';
+export const APP_VERSION = 'v3.1.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 
 export interface AccentThemeConfig {

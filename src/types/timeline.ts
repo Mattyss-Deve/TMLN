@@ -34,6 +34,7 @@ export type TimelineSchemaFormat =
   | 'ON_DEVICE_TIMELINE'
   | 'SEMANTIC_HISTORY'
   | 'RAW_RECORDS'
+  | 'CHRONOMAP_BINARY'
   | 'UNKNOWN';
 
 export type TimelineViewMode = 'DAY' | 'JOURNEY';
@@ -451,6 +452,72 @@ export interface TripSegment {
   label: string;
 }
 
+export interface SubwayPortalRecord {
+  segmentId: string;
+  entryIndex: number;
+  exitIndex: number;
+  entryLat: number;
+  entryLng: number;
+  exitLat: number;
+  exitLng: number;
+}
+
+export interface PrebakedBinaryDwellRange {
+  startIdx: number;
+  endIdx: number;
+  durationMs: number;
+}
+
+export interface PrebakedBinaryDay {
+  arcStepM: number;
+  smartTotalActiveWeightedMs: number;
+  smartLongDwellCount: number;
+  sampleCount: number;
+  lats: Float64Array;
+  lngs: Float64Array;
+  cumDist: Float32Array;
+  timestampsOffsetSec: Float32Array;
+  dampedBearing: Float32Array;
+  signedCurvature: Float32Array;
+  speedsKmh: Float32Array;
+  modeIds: Uint8Array;
+  smartPaceLut: Float32Array;
+  subwayPortals: SubwayPortalRecord[];
+  corridorNeighborDayKeys: string[];
+  dwellRanges: PrebakedBinaryDwellRange[];
+}
+
+export type ChronoBakeStageNumber = 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface ChronoBakeProgress {
+  stage: ChronoBakeStageNumber;
+  stageLabel: string;
+  detail: string;
+  percent: number;
+  daysCompiled: number;
+  totalDays: number;
+  noisePointsRemoved: number;
+  gapsReconstructed: number;
+  rawBytes: number;
+  compiledBytes: number;
+}
+
+export interface ChronoBakeCompileSummary {
+  fileName: string;
+  sourceFileName: string;
+  sourceSchema: TimelineSchemaFormat;
+  daysCompiled: number;
+  noisePointsRemoved: number;
+  gapsReconstructed: number;
+  rawBytes: number;
+  compiledBytes: number;
+  compressionRatio: number;
+  percentSmaller: number;
+  compileDurationMs: number;
+  placeClustersCount: number;
+  corridorLinksCount: number;
+}
+
 export interface Trip {
   id: string;
   dateKey: string; // Local YYYY-MM-DD
@@ -464,6 +531,7 @@ export interface Trip {
   segments: TripSegment[];
   visits: PlaceVisit[];
   bounds: [[number, number], [number, number]]; // [[west, south], [east, north]]
+  prebakedBinary?: PrebakedBinaryDay;
 }
 
 export interface TripSummary {
@@ -641,6 +709,12 @@ export interface TelemetryFrame {
 export type WorkerRequest =
   | { id: number; type: 'PARSE_FILE'; file: File }
   | { id: number; type: 'PARSE_TEXT'; text: string }
+  | {
+      id: number;
+      type: 'LOAD_CHRONOMAP_ARCHIVE';
+      buffer: ArrayBuffer;
+      fileName: string;
+    }
   | { id: number; type: 'GET_TRIP'; tripId: string; viewMode: TimelineViewMode }
   | {
       id: number;

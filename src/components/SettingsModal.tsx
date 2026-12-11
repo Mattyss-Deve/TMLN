@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import {
+  Cpu,
   Crown,
+  Download,
   Eye,
+  HardDrive,
   Loader2,
   Monitor,
   RotateCcw,
@@ -25,6 +28,8 @@ import {
   type EntitlementState,
   type ProFeatureId,
 } from '../utils/entitlements';
+import { formatBytes } from '../utils/format';
+import type { StoredTimelineFormat } from '../utils/storage';
 import { triggerCrownTick } from '../utils/haptics';
 import { SEASON_PALETTES } from '../utils/seasons';
 import {
@@ -59,6 +64,14 @@ interface SettingsModalProps {
   isBillingBusy: boolean;
   onOpenPaywall: (feature?: ProFeatureId | null) => void;
   onRestorePurchases: () => void;
+  savedFileName?: string | null;
+  savedFormat?: StoredTimelineFormat | null;
+  savedFileSizeBytes?: number | null;
+  hasCompiledArchiveReady?: boolean;
+  isExportingArchive?: boolean;
+  onOpenOptimizerStudio?: () => void;
+  onUpgradeCachedTimeline?: () => void;
+  onExportChronoMapArchive?: () => void;
 }
 
 const QUALITY_LIST: GraphicsQualityId[] = ['LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'];
@@ -155,6 +168,14 @@ export function SettingsModal({
   isBillingBusy,
   onOpenPaywall,
   onRestorePurchases,
+  savedFileName,
+  savedFormat,
+  savedFileSizeBytes,
+  hasCompiledArchiveReady = false,
+  isExportingArchive = false,
+  onOpenOptimizerStudio,
+  onUpgradeCachedTimeline,
+  onExportChronoMapArchive,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('GENERAL');
   const [activePreviewId, setActivePreviewId] =
@@ -427,6 +448,98 @@ export function SettingsModal({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+
+                {/* Data & Storage — ChronoBake Timeline Optimizer Studio */}
+                <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <HardDrive className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                      <span className="text-xs font-medium text-slate-300">
+                        Data &amp; Storage
+                      </span>
+                    </div>
+                    {savedFormat === 'chronomap' ? (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-mono font-semibold text-emerald-200">
+                        .chronomap Optimized
+                      </span>
+                    ) : savedFileName ? (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 text-[10px] font-mono font-medium text-amber-200">
+                        Un-Optimized JSON
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-mono text-slate-500">
+                        On-device cache
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-xl instrument-inset space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-300 truncate font-mono">
+                        {savedFileName || 'No cached timeline archive'}
+                      </span>
+                      {savedFileSizeBytes ? (
+                        <span className="text-slate-400 font-mono tabular-nums shrink-0">
+                          {formatBytes(savedFileSizeBytes)}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onOpenOptimizerStudio && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenOptimizerStudio();
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold active:scale-[0.98] transition-all border"
+                          style={{
+                            backgroundColor: activeAccent.softBg,
+                            borderColor: activeAccent.border,
+                            color: activeAccent.text,
+                          }}
+                        >
+                          <Cpu className="w-3.5 h-3.5 shrink-0" />
+                          <span>Timeline Optimizer Studio</span>
+                        </button>
+                      )}
+
+                      {savedFileName &&
+                        savedFormat !== 'chronomap' &&
+                        onUpgradeCachedTimeline && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onUpgradeCachedTimeline();
+                            }}
+                            className="inline-flex items-center gap-1.5 py-2 px-3 rounded-lg bg-amber-500/15 border border-amber-400/35 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 active:scale-[0.98] transition-all"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span>Upgrade</span>
+                          </button>
+                        )}
+
+                      {(savedFormat === 'chronomap' || hasCompiledArchiveReady) &&
+                        onExportChronoMapArchive && (
+                          <button
+                            type="button"
+                            disabled={isExportingArchive}
+                            onClick={onExportChronoMapArchive}
+                            className="inline-flex items-center gap-1.5 py-2 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.12] text-xs font-medium text-slate-200 active:scale-[0.98] transition-all disabled:opacity-50"
+                          >
+                            {isExportingArchive ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                            )}
+                            <span>Export .chronomap</span>
+                          </button>
+                        )}
+                    </div>
                   </div>
                 </div>
 

@@ -3,6 +3,7 @@ import type {
   FlightArcSegment,
   FrameRateCap,
   GhostPaceTable,
+  PrebakedBinaryDay,
   PrebakedColorStop,
   PrebakedRoute,
   SpeedPreset,
@@ -359,13 +360,207 @@ export interface BakedTimeline {
 }
 
 /**
+ * Zero-Overhead Visualizer Fast-Path for `.chronomap` pre-baked days:
+ * Directly binds pre-compiled uniform `5m` arc-length typed arrays (`lats`, `lngs`,
+ * `cumDist`, `dampedBearing`, `signedCurvature`, `smartPaceLut`, `modeIds`) straight
+ * into `BakedTimeline` — skipping runtime jitter clustering, Catmull-Rom spline
+ * oversampling, curvature scanning, and dwell detection completely.
+ */
+export function hydrateBakedTimelineFromBinary(
+  trip: Trip,
+  prebaked: PrebakedBinaryDay
+): BakedTimeline {
+  const count = prebaked.sampleCount;
+  const times = new Float64Array(count);
+  const lats = prebaked.lats;
+  const lngs = prebaked.lngs;
+  const coordPairs: [number, number][] = new Array(count);
+  const bearings = new Float64Array(count);
+  const signedCurvatures = new Float64Array(count);
+  const curvatures = new Float64Array(count);
+  const speeds = new Float64Array(count);
+  const cumDistM = new Float64Array(count);
+  const modeIndices = prebaked.modeIds;
+  const aerialFlags = new Uint8Array(count);
+  const sourceWpIndices = new Int32Array(count);
+  const dwellTotalMs = new Float64Array(count);
+  const smartVirtualMs = new Float64Array(count);
+  const smartPaceFactors = new Float64Array(count);
+
+  const t0 = trip.startTimeMs;
+  for (let i = 0; i < prebaked.dwellRanges.length; i++) {
+    const r = prebaked.dwellRanges[i];
+    const s = clamp(r.startIdx, 0, Math.max(0, count - 1));
+    const e = clamp(r.endIdx, s, count);
+    for (let k = s; k < e; k++) {
+      dwellTotalMs[k] = r.durationMs;
+    }
+  }
+
+  for (let i = 0; i < count; i++) {
+    times[i] = t0 + prebaked.timestampsOffsetSec[i] * 1000;
+    coordPairs[i] = [lngs[i], lats[i]];
+    bearings[i] = prebaked.dampedBearing[i];
+    const sc = prebaked.signedCurvature[i];
+    signedCurvatures[i] = sc;
+    const absCurv = Math.abs(sc);
+    curvatures[i] = absCurv;
+    const spd = prebaked.speedsKmh[i];
+    speeds[i] = spd;
+    cumDistM[i] = prebaked.cumDist[i];
+    aerialFlags[i] = modeIndices[i] === MODE_TO_INDEX.FLYING ? 1 : 0;
+    sourceWpIndices[i] = i;
+    smartVirtualMs[i] = prebaked.smartPaceLut[i] * 1000;
+
+    if (dwellTotalMs[i] > SMART_DWELL_THRESHOLD_MS) {
+      smartPaceFactors[i] = 1;
+    } else if (absCurv > SMART_TURN_THRESHOLD_DEG) {
+      smartPaceFactors[i] = SMART_TURN_SPEED_FACTOR;
+    } else if (
+      absCurv < SMART_STRAIGHT_MAX_CURVATURE_DEG &&
+      spd >= SMART_STRAIGHT_MIN_SPEED_KMH
+    ) {
+      const boost = Math.min(0.45, 0.18 * Math.log2(spd / 25));
+      smartPaceFactors[i] = 1 + Math.max(0.08, boost);
+    } else {
+      smartPaceFactors[i] = 1;
+    }
+  }
+
+  // Single linear pass for static GeoJSON LineString & Mercator line-progress table
+  const lineProgress = new Float64Array(count);
+  const mercCum = new Float64Array(count);
+  const coords: [number, number][] = [];
+  const coordModeColors: string[] = [];
+  const coordSpeedColors: string[] = [];
+  const coordMercDist: number[] = [];
+
+  let totalMercLen = 0;
+  let prevMx = count > 0 ? mercatorX(lngs[0]) : 0;
+  let prevMy = count > 0 ? mercatorY(lats[0]) : 0;
+
+  if (count > 0) {
+    const mode0 = MODE_LIST[modeIndices[0]] ?? 'STILL';
+    coords.push(coordPairs[0]);
+    coordModeColors.push(MODE_COLORS[mode0]);
+    coordSpeedColors.push(getSpeedGradeColor(speeds[0], mode0));
+    coordMercDist.push(0);
+  }
+
+  for (let i = 1; i < count; i++) {
+    const mx = mercatorX(lngs[i]);
+    const my = mercatorY(lats[i]);
+    const segLen = Math.hypot(mx - prevMx, my - prevMy);
+    totalMercLen += segLen;
+    mercCum[i] = totalMercLen;
+
+    if (segLen > 1e-10) {
+      const modeI = MODE_LIST[modeIndices[i]] ?? 'STILL';
+      coords.push(coordPairs[i]);
+      coordModeColors.push(MODE_COLORS[modeI]);
+      coordSpeedColors.push(getSpeedGradeColor(speeds[i], modeI));
+      coordMercDist.push(totalMercLen);
+      prevMx = mx;
+      prevMy = my;
+    }
+  }
+
+  if (totalMercLen > 0) {
+    for (let i = 0; i < count; i++) {
+      lineProgress[i] = mercCum[i] / totalMercLen;
+    }
+  }
+
+  const colorStops = buildStrictColorStops(
+    coords.length,
+    coordMercDist,
+    totalMercLen,
+    coordModeColors
+  );
+  const speedColorStops = buildStrictColorStops(
+    coords.length,
+    coordMercDist,
+    totalMercLen,
+    coordSpeedColors
+  );
+
+  const elevations = new Float32Array(count);
+  seedElevationBufferInPlace(lats, lngs, elevations);
+  const flightArcs = detectFlightArcs(
+    lats,
+    lngs,
+    times,
+    modeIndices,
+    lineProgress,
+    count,
+    MODE_TO_INDEX.FLYING,
+    aerialFlags
+  );
+
+  const hasGeometry = coords.length >= 2 && totalMercLen > 0;
+  const geojson: GeoJSON.FeatureCollection = hasGeometry
+    ? {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: {
+              type: 'LineString',
+              coordinates: coords,
+            },
+          },
+        ],
+      }
+    : { type: 'FeatureCollection', features: [] };
+
+  return {
+    count,
+    times,
+    lats,
+    lngs,
+    coordPairs,
+    bearings,
+    curvatures,
+    signedCurvatures,
+    speeds,
+    cumDistM,
+    lineProgress,
+    elevations,
+    flightArcs,
+    dwellTotalMs,
+    smartVirtualMs,
+    smartPaceFactors,
+    smartTotalActiveWeightedMs: prebaked.smartTotalActiveWeightedMs,
+    smartLongDwellCount: prebaked.smartLongDwellCount,
+    arcStepM: prebaked.arcStepM,
+    modeIndices,
+    sourceWpIndices,
+    route: {
+      tripId: trip.id,
+      geojson,
+      colorStops,
+      speedColorStops,
+      pointCount: coords.length,
+      hasGeometry,
+    },
+  };
+}
+
+/**
  * Pre-bakes a Trip into flat, zero-allocation Float64Array buffers with:
  * 1. 12m stationary GPS jitter collapse into rock-solid centroids
  * 2. Uniform 5m arc-length Catmull-Rom spline resampling (bounded cleanly on mega-trips)
  * 3. Per-vertex curvature and monotonic Smart Pacing time-warp lookup tables
  * 4. Single static GeoJSON LineString + strictly ascending mode & speed color stops
+ *
+ * When `trip.prebakedBinary` is present (`.chronomap` archive), bypasses all
+ * runtime preprocessing via `hydrateBakedTimelineFromBinary`.
  */
 export function prebakeTripTimeline(trip: Trip): BakedTimeline {
+  if (trip.prebakedBinary && trip.prebakedBinary.sampleCount > 0) {
+    return hydrateBakedTimelineFromBinary(trip, trip.prebakedBinary);
+  }
   const rawWaypoints = trip.waypoints;
   const cleanedWaypoints: Waypoint[] = collapseStationaryClusters(
     rawWaypoints,

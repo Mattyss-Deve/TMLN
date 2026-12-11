@@ -133,6 +133,36 @@ export class TimelineWorkerClient {
     );
   }
 
+  public loadChronoMapArchive(
+    buffer: ArrayBuffer,
+    fileName: string,
+    onProgress?: (percent: number, stage: string) => void
+  ): Promise<WorkerParseResult> {
+    if (this.activeParseId !== null) {
+      this.cancel();
+    }
+    const id = this.nextRequestId++;
+    this.activeParseId = id;
+    const worker = this.ensureWorker();
+    // Pass a clean transferable clone so caller retains its buffer for optional export
+    const copy = buffer.slice(0);
+    return new Promise<WorkerParseResult>((resolve, reject) => {
+      this.pending.set(id, {
+        kind: 'PARSE',
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        onProgress,
+      });
+      const req: WorkerRequest = {
+        id,
+        type: 'LOAD_CHRONOMAP_ARCHIVE',
+        buffer: copy,
+        fileName,
+      };
+      worker.postMessage(req, [copy]);
+    });
+  }
+
   public getTrip(tripId: string, viewMode: TimelineViewMode): Promise<Trip | null> {
     const id = this.nextRequestId++;
     return this.dispatch<Trip | null>(
@@ -266,6 +296,34 @@ export function useTimelineWorker() {
     }
   }, []);
 
+  const loadChronoMapArchive = useCallback(
+    async (buffer: ArrayBuffer, fileName: string): Promise<WorkerParseResult> => {
+      if (!clientRef.current) {
+        clientRef.current = new TimelineWorkerClient();
+      }
+      setState({
+        isParsing: true,
+        progress: 15,
+        stage: `Opening ${fileName}...`,
+      });
+      try {
+        const result = await clientRef.current.loadChronoMapArchive(
+          buffer,
+          fileName,
+          (percent, stage) => {
+            setState({ isParsing: true, progress: percent, stage });
+          }
+        );
+        setState({ isParsing: false, progress: 100, stage: 'Complete' });
+        return result;
+      } catch (err) {
+        setState({ isParsing: false, progress: 0, stage: '' });
+        throw err;
+      }
+    },
+    []
+  );
+
   const getTrip = useCallback(
     async (tripId: string, viewMode: TimelineViewMode): Promise<Trip | null> => {
       if (!clientRef.current) return null;
@@ -326,6 +384,7 @@ export function useTimelineWorker() {
     ...state,
     parseFile,
     parseText,
+    loadChronoMapArchive,
     getTrip,
     getTripPreview,
     getFusionIndex,

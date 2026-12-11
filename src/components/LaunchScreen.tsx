@@ -1,27 +1,33 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowRight,
   Crown,
   Database,
   Loader2,
   Sparkles,
-  UploadCloud,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AccentThemeId,
   CachedTimelineSummary,
+  ChronoBakeCompileSummary,
+  ChronoBakeProgress,
   UnitSystem,
 } from '../types/timeline';
 import type { EntitlementState, ProFeatureId } from '../utils/entitlements';
 import { formatDistance } from '../utils/format';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
+import type { StoredTimelineFormat } from '../utils/storage';
+import { OptimizerStudioCard } from './OptimizerStudioCard';
 
 interface LaunchScreenProps {
   accentTheme: AccentThemeId;
   units: UnitSystem;
   entitlement?: EntitlementState;
   hasSavedTimeline: boolean;
+  savedFormat: StoredTimelineFormat | null;
+  savedFileName: string | null;
   savedSummary: CachedTimelineSummary | null;
   savedFileSizeBytes: number | null;
   hasActiveSession: boolean;
@@ -29,8 +35,18 @@ interface LaunchScreenProps {
   isRestoringCache: boolean;
   parseProgress: number;
   parseStage: string;
+  isCompiling: boolean;
+  compileProgress: ChronoBakeProgress | null;
+  compileSummary: ChronoBakeCompileSummary | null;
+  isExportingArchive: boolean;
   onResumeSaved: () => void;
-  onImportFile: (file: File) => void;
+  onOptimizeRawFile: (file: File) => void;
+  onLoadChronoMapFile: (file: File) => void;
+  onUpgradeCachedTimeline: () => void;
+  onCancelCompile: () => void;
+  onSaveChronoMapFile: () => void;
+  onOpenCompiledVisualizer: () => void;
+  onResetStudio: () => void;
   onLaunchPragueDemo: () => void;
   onCancelParse: () => void;
   onReturnToMap?: () => void;
@@ -142,24 +158,39 @@ export function LaunchScreen({
   units,
   entitlement,
   hasSavedTimeline,
+  savedFormat,
+  savedFileName,
   savedSummary,
+  savedFileSizeBytes,
   hasActiveSession,
   isParsing,
   isRestoringCache,
   parseProgress,
   parseStage,
+  isCompiling,
+  compileProgress,
+  compileSummary,
+  isExportingArchive,
   onResumeSaved,
-  onImportFile,
+  onOptimizeRawFile,
+  onLoadChronoMapFile,
+  onUpgradeCachedTimeline,
+  onCancelCompile,
+  onSaveChronoMapFile,
+  onOpenCompiledVisualizer,
+  onResetStudio,
   onLaunchPragueDemo,
   onCancelParse,
   onReturnToMap,
   onOpenPaywall,
 }: LaunchScreenProps) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const accent = ACCENT_THEMES[accentTheme];
   const busy = isParsing || isRestoringCache;
+  const anyBusy = busy || isCompiling;
+  const isSavedOptimized = savedFormat === 'chronomap';
+  const hasLegacyCachedJson = hasSavedTimeline && savedFormat !== 'chronomap';
 
   const savedLine = savedSummary
     ? `${savedSummary.totalDays.toLocaleString()} ${
@@ -167,22 +198,17 @@ export function LaunchScreen({
       } • ${formatDistance(savedSummary.totalDistanceM, units)}`
     : 'Resume your saved timeline';
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onImportFile(file);
-      e.target.value = '';
-    }
-  };
-
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-    if (busy) return;
+    if (anyBusy) return;
     const file = e.dataTransfer.files?.[0];
-    if (file) {
-      onImportFile(file);
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.chronomap')) {
+      onLoadChronoMapFile(file);
+    } else {
+      onOptimizeRawFile(file);
     }
   };
 
@@ -199,13 +225,6 @@ export function LaunchScreen({
       className="fixed inset-0 z-40 overflow-y-auto obsidian-scroll bg-[#070a11] text-slate-100 select-none"
       aria-label="ChronoMap Launch Hub"
     >
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".json,application/json"
-        onChange={handleFileChange}
-        className="hidden"
-      />
 
       {/* Subtle Ambient Cartographic Background */}
       <div
@@ -378,46 +397,65 @@ export function LaunchScreen({
             </div>
           )}
 
-          {/* Spacious Action Cards */}
-          <div className="flex flex-col gap-4">
-            {/* 1. Continue Timeline (when cached data exists) */}
-            {hasSavedTimeline && (
+          {/* Spacious First-Menu Architecture: Timeline Optimizer Studio Centerpiece */}
+          <div className="flex flex-col gap-3.5">
+            {/* Continue Cached Timeline (when not showing fresh compile summary) */}
+            {hasSavedTimeline && !isCompiling && !compileSummary && (
               <button
                 type="button"
-                disabled={busy}
+                disabled={anyBusy}
                 onClick={onResumeSaved}
-                className="w-full text-left group relative rounded-2xl instrument-surface-strong p-5 border transition-all active:scale-[0.985] hover:brightness-110 disabled:opacity-50 overflow-hidden"
+                className="w-full text-left group relative rounded-2xl instrument-surface-strong p-4 border transition-all active:scale-[0.985] hover:brightness-110 disabled:opacity-50 overflow-hidden"
                 style={{
-                  borderColor: accent.border,
+                  borderColor: isSavedOptimized
+                    ? 'rgba(52, 211, 153, 0.45)'
+                    : accent.border,
                   boxShadow:
-                    '0 12px 32px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.08)',
+                    '0 10px 28px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.08)',
                 }}
               >
                 <div
                   className="absolute inset-0 opacity-15 pointer-events-none"
                   style={{
-                    background: `linear-gradient(125deg, ${accent.primary}44 0%, transparent 60%)`,
+                    background: isSavedOptimized
+                      ? 'linear-gradient(125deg, rgba(16,185,129,0.38) 0%, transparent 60%)'
+                      : `linear-gradient(125deg, ${accent.primary}44 0%, transparent 60%)`,
                   }}
                 />
                 <div className="relative flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-4 min-w-0">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     <div
-                      className="w-12 h-12 rounded-xl border flex items-center justify-center shrink-0"
+                      className="w-11 h-11 rounded-xl border flex items-center justify-center shrink-0"
                       style={{
-                        backgroundColor: accent.softBg,
-                        borderColor: accent.border,
+                        backgroundColor: isSavedOptimized
+                          ? 'rgba(16, 185, 129, 0.14)'
+                          : accent.softBg,
+                        borderColor: isSavedOptimized
+                          ? 'rgba(52, 211, 153, 0.4)'
+                          : accent.border,
                       }}
                     >
-                      <Database
-                        className="w-5 h-5"
-                        style={{ color: accent.primary }}
-                      />
+                      {isSavedOptimized ? (
+                        <Zap className="w-5 h-5 text-emerald-300" />
+                      ) : (
+                        <Database
+                          className="w-5 h-5"
+                          style={{ color: accent.primary }}
+                        />
+                      )}
                     </div>
                     <div className="min-w-0 space-y-0.5">
-                      <div className="text-[17px] font-semibold text-white leading-snug">
-                        Continue Timeline
+                      <div className="flex items-center gap-2">
+                        <span className="text-[16px] font-semibold text-white leading-snug">
+                          Continue Timeline
+                        </span>
+                        {isSavedOptimized && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-mono font-semibold text-emerald-200 shrink-0">
+                            ChronoBake
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[14px] text-slate-300 tabular-nums truncate">
+                      <div className="text-[13px] text-slate-300 tabular-nums truncate">
                         {savedLine}
                       </div>
                     </div>
@@ -435,62 +473,53 @@ export function LaunchScreen({
               </button>
             )}
 
-            {/* 2. Import Timeline.json */}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => fileInputRef.current?.click()}
-              className={`w-full text-left group rounded-2xl instrument-surface-strong p-5 border transition-all active:scale-[0.985] hover:bg-white/[0.04] disabled:opacity-50 ${
-                isDragging
-                  ? 'border-cyan-400/70 ring-1 ring-cyan-400/40'
-                  : 'border-white/[0.11] hover:border-white/[0.22]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-4 min-w-0">
-                  <div className="w-12 h-12 rounded-xl instrument-inset flex items-center justify-center shrink-0">
-                    <UploadCloud
-                      className="w-5 h-5"
-                      style={{ color: accent.primary }}
-                    />
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-[17px] font-semibold text-white leading-snug">
-                      Import Timeline.json
-                    </div>
-                    <div className="text-[14px] text-slate-400 truncate">
-                      Select your Google Takeout file
-                    </div>
-                  </div>
-                </div>
-                <ArrowRight className="w-5 h-5 text-slate-500 group-hover:text-slate-200 shrink-0 transition-transform group-hover:translate-x-0.5" />
-              </div>
-            </button>
+            {/* Centerpiece: ChronoBake Timeline Optimizer Studio */}
+            <OptimizerStudioCard
+              accentTheme={accentTheme}
+              isCompiling={isCompiling}
+              isBusyExternal={busy}
+              isDragging={isDragging}
+              compileProgress={compileProgress}
+              compileSummary={compileSummary}
+              hasLegacyCachedJson={hasLegacyCachedJson}
+              legacyCachedFileName={savedFileName}
+              legacyCachedSizeBytes={savedFileSizeBytes}
+              isExportingArchive={isExportingArchive}
+              onOptimizeRawFile={onOptimizeRawFile}
+              onLoadChronoMapFile={onLoadChronoMapFile}
+              onUpgradeCachedTimeline={onUpgradeCachedTimeline}
+              onCancelCompile={onCancelCompile}
+              onSaveChronoMapFile={onSaveChronoMapFile}
+              onOpenVisualizer={onOpenCompiledVisualizer}
+              onResetStudio={onResetStudio}
+            />
 
-            {/* 3. Explore Demo */}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onLaunchPragueDemo}
-              className="w-full text-left group rounded-2xl instrument-surface p-5 border border-amber-400/22 hover:border-amber-400/45 hover:bg-amber-500/[0.04] transition-all active:scale-[0.985] disabled:opacity-50"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-4 min-w-0">
-                  <div className="w-12 h-12 rounded-xl bg-amber-500/12 border border-amber-400/30 flex items-center justify-center shrink-0">
-                    <Sparkles className="w-5 h-5 text-amber-400" />
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-[17px] font-semibold text-white leading-snug">
-                      Explore Demo
+            {/* Explore Demo */}
+            {!isCompiling && !compileSummary && (
+              <button
+                type="button"
+                disabled={anyBusy}
+                onClick={onLaunchPragueDemo}
+                className="w-full text-left group rounded-2xl instrument-surface p-4 border border-amber-400/22 hover:border-amber-400/45 hover:bg-amber-500/[0.04] transition-all active:scale-[0.985] disabled:opacity-50"
+              >
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-amber-500/12 border border-amber-400/30 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5 text-amber-400" />
                     </div>
-                    <div className="text-[14px] text-slate-400 truncate">
-                      Preview sample 3D journey
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[15px] font-semibold text-white leading-snug">
+                        Explore Demo
+                      </div>
+                      <div className="text-[13px] text-slate-400 truncate">
+                        Preview sample 3D Prague journey
+                      </div>
                     </div>
                   </div>
+                  <ArrowRight className="w-5 h-5 text-amber-400/75 group-hover:text-amber-300 shrink-0 transition-transform group-hover:translate-x-0.5" />
                 </div>
-                <ArrowRight className="w-5 h-5 text-amber-400/75 group-hover:text-amber-300 shrink-0 transition-transform group-hover:translate-x-0.5" />
-              </div>
-            </button>
+              </button>
+            )}
           </div>
 
           {/* Clean Single-Line Privacy Footer + Subtle Trial/Pro Pill */}

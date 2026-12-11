@@ -2522,6 +2522,8 @@ export function parseTimelineJson(
   );
 }
 
+export { hydrateTripFromDecodedDay as hydrateTripFromDecodedBinaryDay } from '../utils/chronomapFormat';
+
 export function parseTimelineText(
   text: string,
   onProgress?: ProgressCallback

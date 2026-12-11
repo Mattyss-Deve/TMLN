@@ -31,8 +31,8 @@ android {
         applicationId "com.chronomap.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 21
-        versionName "3.0.0"
+        versionCode 22
+        versionName "3.1.0"
         buildConfigField "String", "EXPECTED_DEBUG_CERT_SHA256", "\"${expectedDebugCertSha256}\""
         buildConfigField "String", "EXPECTED_RELEASE_CERT_SHA256", "\"${expectedReleaseCertSha256}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

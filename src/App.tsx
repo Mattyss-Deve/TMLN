@@ -114,10 +114,13 @@ import {
   unlockAudioContext,
   updateAmbientSoundscape,
 } from './utils/soundEngine';
+import { ChronoMapBinaryArchive } from './utils/chronomapFormat';
 import {
+  exportChronoMapBinaryFile,
   getSavedTimelinePresenceFromIndexedDB,
   loadTimelineFromIndexedDB,
-  saveTimelineToIndexedDB,
+  saveChronoMapArchiveToIndexedDB,
+  type StoredTimelineFormat,
 } from './utils/storage';
 import {
   buildCachedTimelineSummary,
@@ -135,6 +138,7 @@ import {
   setPlaceNicknameMetadata,
   toggleFavoriteDayMetadata,
 } from './utils/userDataStore';
+import { useChronoBakeWorker } from './workers/ChronoBakeWorker';
 import { usePhotoImportWorker } from './workers/PhotoImportWorker';
 import { selectGhostTableForMode } from './workers/corridorMatcher';
 import { useTimelineWorker, type WorkerParseResult } from './workers/TimelineWorker';
@@ -152,6 +156,7 @@ export default function App() {
     stage: parseStage,
     parseFile,
     parseText,
+    loadChronoMapArchive,
     getTrip,
     getTripPreview,
     getHeatmap,
@@ -159,6 +164,15 @@ export default function App() {
     matchCorridors,
     cancel: cancelParse,
   } = useTimelineWorker();
+
+  const {
+    isCompiling,
+    progress: compileProgress,
+    lastResult: compiledArchiveResult,
+    compileFile: compileTimelineFile,
+    cancelCompile,
+    clearCompiledResult,
+  } = useChronoBakeWorker();
 
   const {
     isImporting: isImportingPhotos,
@@ -178,10 +192,12 @@ export default function App() {
   // Launch Hub state (shown on initial entry & reachable via top HUD Home button)
   const [showLaunchHub, setShowLaunchHub] = useState(true);
   const [hasSavedTimeline, setHasSavedTimeline] = useState(false);
+  const [savedFormat, setSavedFormat] = useState<StoredTimelineFormat | null>(null);
   const [savedSummary, setSavedSummary] = useState<CachedTimelineSummary | null>(() =>
     loadCachedTimelineSummary()
   );
   const [savedFileSizeBytes, setSavedFileSizeBytes] = useState<number | null>(null);
+  const [isExportingArchive, setIsExportingArchive] = useState(false);
 
   const [summaryIndex, setSummaryIndex] = useState<TimelineSummaryIndex | null>(null);
   const [viewMode, setViewMode] = useState<TimelineViewMode>('DAY');
@@ -342,6 +358,7 @@ export default function App() {
         setDayCoverPhotoIds(storedCovers);
         if (savedPresence) {
           setHasSavedTimeline(true);
+          setSavedFormat(savedPresence.format);
           setSavedFileSizeBytes(savedPresence.fileSizeBytes);
           setCachedFileName((prev) => prev ?? savedPresence.fileName);
         }
@@ -1182,7 +1199,7 @@ export default function App() {
   );
 
   const handleResumeSavedTimeline = useCallback(async () => {
-    if (isParsing || isRestoringCache) return;
+    if (isParsing || isRestoringCache || isCompiling) return;
 
     // Fast path: already loaded in memory from saved timeline
     if (summaryIndex && activeTrip && cachedFileName) {
@@ -1195,11 +1212,25 @@ export default function App() {
       const record = await loadTimelineFromIndexedDB();
       if (!record) {
         setHasSavedTimeline(false);
-        pushToast('info', 'No saved timeline found', 'Import a Google Timeline .json file to begin.');
+        setSavedFormat(null);
+        pushToast(
+          'info',
+          'No saved timeline found',
+          'Optimize a Google Timeline .json/.zip or load a .chronomap file to begin.'
+        );
         return;
       }
-      const result = await parseFile(record.file);
+
+      let result: WorkerParseResult;
+      if (record.format === 'chronomap') {
+        const buf = await record.file.arrayBuffer();
+        result = await loadChronoMapArchive(buf, record.fileName);
+      } else {
+        result = await parseFile(record.file);
+      }
+
       setCachedFileName(record.fileName);
+      setSavedFormat(record.format);
       setSavedFileSizeBytes(record.fileSizeBytes);
       await applyWorkerParseResult(result, false, {
         restoredName: record.fileName,
@@ -1217,45 +1248,233 @@ export default function App() {
   }, [
     isParsing,
     isRestoringCache,
+    isCompiling,
     summaryIndex,
     activeTrip,
     cachedFileName,
+    loadChronoMapArchive,
     parseFile,
     applyWorkerParseResult,
     pushToast,
   ]);
 
-  const handleFileSelected = useCallback(
+  const handleLoadChronoMapFile = useCallback(
     async (file: File) => {
+      try {
+        const buffer = await file.arrayBuffer();
+        if (!ChronoMapBinaryArchive.isChronoMapBuffer(buffer)) {
+          pushToast(
+            'error',
+            'Invalid .chronomap file',
+            'The selected file does not contain a valid CHRM binary archive header.'
+          );
+          return;
+        }
+        const archive = ChronoMapBinaryArchive.fromBuffer(buffer);
+        const result = await loadChronoMapArchive(buffer, file.name);
+        setCachedFileName(file.name);
+        setSavedFormat('chronomap');
+        setSavedFileSizeBytes(buffer.byteLength);
+        setHasSavedTimeline(true);
+        await applyWorkerParseResult(result, false, {
+          persistSummaryFileName: file.name,
+        });
+        void saveChronoMapArchiveToIndexedDB(buffer, file.name, {
+          fileName: file.name,
+          sourceFileName: archive.globalMeta.sourceFileName,
+          sourceSchema: archive.globalMeta.sourceSchema,
+          daysCompiled: archive.dayCount,
+          noisePointsRemoved: archive.globalMeta.noisePointsRemoved,
+          gapsReconstructed: archive.globalMeta.gapsReconstructed,
+          rawBytes: archive.globalMeta.rawBytes,
+          compiledBytes: buffer.byteLength,
+          compressionRatio:
+            buffer.byteLength > 0
+              ? Number((archive.globalMeta.rawBytes / buffer.byteLength).toFixed(2))
+              : 1,
+          percentSmaller:
+            archive.globalMeta.rawBytes > 0
+              ? Number(
+                  Math.max(
+                    0,
+                    (1 - buffer.byteLength / archive.globalMeta.rawBytes) * 100
+                  ).toFixed(1)
+                )
+              : 0,
+          compileDurationMs: archive.globalMeta.compileDurationMs,
+          placeClustersCount: archive.globalMeta.globalPlaces.length,
+          corridorLinksCount: Object.values(archive.globalMeta.corridorIndex).reduce(
+            (acc, arr) => acc + arr.length,
+            0
+          ),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to load .chronomap archive.';
+        if (msg !== 'Parsing cancelled.') {
+          pushToast('error', 'Failed to open .chronomap file', msg);
+        }
+      }
+    },
+    [loadChronoMapArchive, applyWorkerParseResult, pushToast]
+  );
+
+  const handleOptimizeRawFile = useCallback(
+    async (file: File) => {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.chronomap')) {
+        await handleLoadChronoMapFile(file);
+        return;
+      }
       if (
-        !file.name.toLowerCase().endsWith('.json') &&
-        file.type !== 'application/json'
+        !lower.endsWith('.json') &&
+        !lower.endsWith('.zip') &&
+        file.type !== 'application/json' &&
+        file.type !== 'application/zip' &&
+        file.type !== 'application/x-zip-compressed'
       ) {
         pushToast(
           'error',
           'Unsupported file type',
-          'Please select a Google Timeline .json file (Timeline.json, Semantic History, or Records.json).'
+          'Select a Google Timeline .json / .zip export, or use Load Pre-Optimized .chronomap.'
         );
         return;
       }
 
       try {
-        const result = await parseFile(file);
-        setCachedFileName(file.name);
-        setSavedFileSizeBytes(file.size);
-        await applyWorkerParseResult(result, false, {
-          persistSummaryFileName: file.name,
-        });
-        void saveTimelineToIndexedDB(file, file.name);
+        const output = await compileTimelineFile(file, file.name, true);
+        setCachedFileName(output.summary.fileName);
+        setSavedFormat('chronomap');
+        setSavedFileSizeBytes(output.summary.compiledBytes);
+        setHasSavedTimeline(true);
+
+        // Update lightweight saved summary so Launch Hub stays in sync immediately
+        const archive = ChronoMapBinaryArchive.fromBuffer(output.buffer);
+        const summary = buildCachedTimelineSummary(
+          output.summary.fileName,
+          archive.buildSummaryIndex()
+        );
+        saveCachedTimelineSummary(summary);
+        setSavedSummary(summary);
+
+        pushToast(
+          'success',
+          `Compiled ${output.summary.daysCompiled.toLocaleString()} days`,
+          output.summary.percentSmaller > 0
+            ? `${Math.round(output.summary.percentSmaller)}% smaller · Ready to save or launch`
+            : 'Pre-baked for zero-overhead 120Hz playback'
+        );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to parse file.';
-        if (msg !== 'Parsing cancelled.') {
-          pushToast('error', 'Failed to parse Google Timeline JSON', msg);
+        const msg =
+          err instanceof Error ? err.message : 'Unable to optimize timeline file.';
+        if (msg !== 'Compilation cancelled.') {
+          pushToast('error', 'ChronoBake optimization failed', msg);
         }
       }
     },
-    [parseFile, applyWorkerParseResult, pushToast]
+    [compileTimelineFile, handleLoadChronoMapFile, pushToast]
   );
+
+  const handleUpgradeCachedTimeline = useCallback(async () => {
+    if (isCompiling || isParsing || isRestoringCache) return;
+    setShowLaunchHub(true);
+    try {
+      const record = await loadTimelineFromIndexedDB();
+      if (!record) {
+        pushToast(
+          'info',
+          'No cached timeline found',
+          'Select a raw .json or .zip export to optimize with ChronoBake.'
+        );
+        return;
+      }
+      if (record.format === 'chronomap') {
+        pushToast(
+          'info',
+          'Already optimized',
+          `${record.fileName} is already compiled with ChronoBake.`
+        );
+        return;
+      }
+      await handleOptimizeRawFile(record.file);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to upgrade cached timeline.';
+      pushToast('error', 'Upgrade failed', msg);
+    }
+  }, [
+    isCompiling,
+    isParsing,
+    isRestoringCache,
+    handleOptimizeRawFile,
+    pushToast,
+  ]);
+
+  const handleSaveChronoMapFile = useCallback(async () => {
+    if (isExportingArchive) return;
+    setIsExportingArchive(true);
+    try {
+      let buffer: ArrayBuffer | null = compiledArchiveResult?.buffer ?? null;
+      let fileName =
+        compiledArchiveResult?.summary.fileName ??
+        cachedFileName ??
+        'Timeline.chronomap';
+
+      if (!buffer) {
+        const record = await loadTimelineFromIndexedDB();
+        if (record && record.format === 'chronomap') {
+          buffer = await record.file.arrayBuffer();
+          fileName = record.fileName;
+        }
+      }
+
+      if (!buffer) {
+        pushToast(
+          'info',
+          'No compiled archive ready',
+          'Optimize a Timeline .json or .zip file first to export .chronomap.'
+        );
+        return;
+      }
+
+      const outcome = await exportChronoMapBinaryFile(buffer, fileName);
+      if (outcome === 'filesystem') {
+        pushToast('success', 'Saved to Downloads', fileName);
+      } else if (outcome === 'shared') {
+        pushToast('success', 'Shared .chronomap archive', fileName);
+      } else if (outcome === 'downloaded') {
+        pushToast('success', 'Downloaded .chronomap archive', fileName);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to save .chronomap file.';
+      pushToast('error', 'Export failed', msg);
+    } finally {
+      setIsExportingArchive(false);
+    }
+  }, [compiledArchiveResult, cachedFileName, isExportingArchive, pushToast]);
+
+  const handleOpenCompiledVisualizer = useCallback(async () => {
+    if (!compiledArchiveResult) return;
+    try {
+      const result = await loadChronoMapArchive(
+        compiledArchiveResult.buffer,
+        compiledArchiveResult.summary.fileName
+      );
+      setCachedFileName(compiledArchiveResult.summary.fileName);
+      setSavedFormat('chronomap');
+      setSavedFileSizeBytes(compiledArchiveResult.summary.compiledBytes);
+      await applyWorkerParseResult(result, false, {
+        persistSummaryFileName: compiledArchiveResult.summary.fileName,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to launch compiled visualizer.';
+      pushToast('error', 'Visualizer launch failed', msg);
+    }
+  }, [compiledArchiveResult, loadChronoMapArchive, applyWorkerParseResult, pushToast]);
 
   const handleLaunchPragueDemo = useCallback(async () => {
     try {
@@ -1992,13 +2211,15 @@ export default function App() {
           </>
         )}
 
-      {/* Flagship Editorial Launch Hub */}
+      {/* Flagship Editorial Launch Hub + ChronoBake Timeline Optimizer Studio */}
       {showLaunchHub && (
         <LaunchScreen
           accentTheme={effectiveSettings.accentTheme}
           units={effectiveSettings.units}
           entitlement={entitlement}
           hasSavedTimeline={hasSavedTimeline}
+          savedFormat={savedFormat}
+          savedFileName={cachedFileName}
           savedSummary={savedSummary}
           savedFileSizeBytes={savedFileSizeBytes}
           hasActiveSession={Boolean(activeTrip)}
@@ -2006,8 +2227,18 @@ export default function App() {
           isRestoringCache={isRestoringCache}
           parseProgress={parseProgress}
           parseStage={parseStage}
+          isCompiling={isCompiling}
+          compileProgress={compileProgress}
+          compileSummary={compiledArchiveResult?.summary ?? null}
+          isExportingArchive={isExportingArchive}
           onResumeSaved={() => void handleResumeSavedTimeline()}
-          onImportFile={(file) => void handleFileSelected(file)}
+          onOptimizeRawFile={(file) => void handleOptimizeRawFile(file)}
+          onLoadChronoMapFile={(file) => void handleLoadChronoMapFile(file)}
+          onUpgradeCachedTimeline={() => void handleUpgradeCachedTimeline()}
+          onCancelCompile={cancelCompile}
+          onSaveChronoMapFile={() => void handleSaveChronoMapFile()}
+          onOpenCompiledVisualizer={() => void handleOpenCompiledVisualizer()}
+          onResetStudio={clearCompiledResult}
           onLaunchPragueDemo={() => void handleLaunchPragueDemo()}
           onCancelParse={cancelParse}
           onReturnToMap={
@@ -2470,7 +2701,14 @@ export default function App() {
           onSelectTrip={handleSelectTrip}
           onGetTripPreview={getTripPreview}
           isLoadingTrip={isLoadingTrip}
-          onFileSelected={(file) => void handleFileSelected(file)}
+          onFileSelected={(file) => {
+            if (file.name.toLowerCase().endsWith('.chronomap')) {
+              void handleLoadChronoMapFile(file);
+            } else {
+              setShowLaunchHub(true);
+              void handleOptimizeRawFile(file);
+            }
+          }}
           onLoadSample={() => void handleLaunchPragueDemo()}
           isParsing={isParsing}
           parseProgress={parseProgress}
@@ -2560,6 +2798,17 @@ export default function App() {
         isBillingBusy={isBillingBusy}
         onOpenPaywall={handleOpenPaywall}
         onRestorePurchases={() => void handleRestorePurchases()}
+        savedFileName={cachedFileName}
+        savedFormat={savedFormat}
+        savedFileSizeBytes={savedFileSizeBytes}
+        hasCompiledArchiveReady={Boolean(compiledArchiveResult)}
+        isExportingArchive={isExportingArchive}
+        onOpenOptimizerStudio={() => {
+          clearCompiledResult();
+          setShowLaunchHub(true);
+        }}
+        onUpgradeCachedTimeline={() => void handleUpgradeCachedTimeline()}
+        onExportChronoMapArchive={() => void handleSaveChronoMapFile()}
       />
 
       {/* Lifetime Stats & All-Time Heatmap Modal (Pro) */}
