@@ -29,7 +29,85 @@ import { formatDuration } from '../utils/format';
 import { getCoordKey, resolveVisitDisplayName } from '../utils/geocoder';
 import { clamp, haversineMeters } from '../utils/geo';
 
-export const STOP_DIORAMA_DECLUTTER_RADIUS_M = 2500;
+export const STOP_DIORAMA_DECLUTTER_RADIUS_M = 1200;
+export const STOP_DIORAMA_MAX_VISIBLE = 5;
+export const STOP_DIORAMA_CAMERA_EPSILON = 1e-6;
+
+export interface CameraProjectionState {
+  lng: number;
+  lat: number;
+  zoom: number;
+  pitch: number;
+  bearing: number;
+}
+
+export interface VisibleStopEntry {
+  visit: PlaceVisit;
+  distanceM: number;
+  isDocked: boolean;
+  isEditing: boolean;
+}
+
+/**
+ * Proximity Culling (v3.3.0):
+ * Selects at most `maxVisible` (default `5`) nearest stops within `radiusM`
+ * (default `1.2 km`) of the active player craft, always prioritizing the
+ * currently docked or inline-edited stop.
+ */
+export function selectVisibleStopDioramas(
+  visits: PlaceVisit[],
+  puckLat: number,
+  puckLng: number,
+  activeVisitId: string | null = null,
+  editingVisitId: string | null = null,
+  maxVisible = STOP_DIORAMA_MAX_VISIBLE,
+  radiusM = STOP_DIORAMA_DECLUTTER_RADIUS_M
+): VisibleStopEntry[] {
+  if (visits.length === 0 || maxVisible <= 0) return [];
+
+  const candidates: VisibleStopEntry[] = [];
+  for (let i = 0; i < visits.length; i++) {
+    const visit = visits[i];
+    const isEditing = visit.id === editingVisitId;
+    const isDocked = visit.id === activeVisitId;
+    const distanceM = isDocked
+      ? 0
+      : haversineMeters(puckLat, puckLng, visit.lat, visit.lng);
+    if (isEditing || isDocked || distanceM <= radiusM) {
+      candidates.push({ visit, distanceM, isDocked, isEditing });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (a.isEditing !== b.isEditing) return a.isEditing ? -1 : 1;
+    if (a.isDocked !== b.isDocked) return a.isDocked ? -1 : 1;
+    return a.distanceM - b.distanceM;
+  });
+
+  return candidates.length > maxVisible
+    ? candidates.slice(0, maxVisible)
+    : candidates;
+}
+
+/**
+ * Camera-Dirty Guard (v3.3.0):
+ * Returns false when camera `(lng, lat, zoom, pitch, bearing)` deltas are all
+ * strictly below `1e-6`, allowing `map.project()` to be skipped completely.
+ */
+export function isCameraProjectionDirty(
+  prev: CameraProjectionState | null,
+  next: CameraProjectionState,
+  epsilon = STOP_DIORAMA_CAMERA_EPSILON
+): boolean {
+  if (!prev) return true;
+  return (
+    Math.abs(next.lng - prev.lng) >= epsilon ||
+    Math.abs(next.lat - prev.lat) >= epsilon ||
+    Math.abs(next.zoom - prev.zoom) >= epsilon ||
+    Math.abs(next.pitch - prev.pitch) >= epsilon ||
+    Math.abs(next.bearing - prev.bearing) >= epsilon
+  );
+}
 
 export interface StopDioramaOverlayHandle {
   updateFrame: (
@@ -159,67 +237,127 @@ export const StopDioramaOverlay = forwardRef<
   const stemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const activeVisitIdRef = useRef<string | null>(null);
+  const lastCameraStateRef = useRef<CameraProjectionState | null>(null);
+  const lastEvalMetaRef = useRef<{
+    puckLat: number;
+    puckLng: number;
+    activeId: string | null;
+    editingId: string | null;
+    enable3D: boolean;
+  } | null>(null);
+  const projectedCacheRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const visibleIdsRef = useRef<Set<string>>(new Set());
 
   // Deduplicate stops by visit.id cleanly
   const visits = useMemo(() => trip?.visits ?? [], [trip]);
 
   useEffect(() => {
     setEditingVisitId(null);
+    lastCameraStateRef.current = null;
+    lastEvalMetaRef.current = null;
+    projectedCacheRef.current.clear();
+    visibleIdsRef.current.clear();
   }, [trip?.id, enabled, isPro]);
+
+  useEffect(() => {
+    lastCameraStateRef.current = null;
+    lastEvalMetaRef.current = null;
+  }, [editingVisitId]);
 
   useImperativeHandle(
     ref,
     () => ({
-      updateFrame: (map, frame, cameraMode, enable3D) => {
+      updateFrame: (map, frame, _cameraMode, enable3D) => {
         if (!enabled || !isPro || visits.length === 0) return;
 
-        const canvas = map.getCanvas();
-        const width = canvas.clientWidth || window.innerWidth || 800;
-        const height = canvas.clientHeight || window.innerHeight || 600;
-        const mapPitch = typeof map.getPitch === 'function' ? map.getPitch() : 0;
-        const stemHeightPx = enable3D
-          ? Math.round(32 + clamp(mapPitch / 60, 0, 1) * 20)
-          : 22;
+        const center = typeof map.getCenter === 'function' ? map.getCenter() : { lng: 0, lat: 0 };
+        const camState: CameraProjectionState = {
+          lng: center.lng,
+          lat: center.lat,
+          zoom: typeof map.getZoom === 'function' ? map.getZoom() : 0,
+          pitch: typeof map.getPitch === 'function' ? map.getPitch() : 0,
+          bearing: typeof map.getBearing === 'function' ? map.getBearing() : 0,
+        };
 
         const puckLat = frame?.lat ?? visits[0].lat;
         const puckLng = frame?.lng ?? visits[0].lng;
         const activeId = frame?.activeVisit?.id ?? null;
         const editingId = editingVisitIdRef.current;
 
-        for (let i = 0; i < visits.length; i++) {
-          const v = visits[i];
+        const cameraDirty = isCameraProjectionDirty(
+          lastCameraStateRef.current,
+          camState,
+          STOP_DIORAMA_CAMERA_EPSILON
+        );
+        const prevMeta = lastEvalMetaRef.current;
+        const metaDirty =
+          !prevMeta ||
+          Math.abs(puckLat - prevMeta.puckLat) >= STOP_DIORAMA_CAMERA_EPSILON ||
+          Math.abs(puckLng - prevMeta.puckLng) >= STOP_DIORAMA_CAMERA_EPSILON ||
+          activeId !== prevMeta.activeId ||
+          editingId !== prevMeta.editingId ||
+          enable3D !== prevMeta.enable3D;
+
+        // Skip map.project() and DOM writes completely when camera and puck state are unchanged (< 1e-6)
+        if (!cameraDirty && !metaDirty) {
+          return;
+        }
+
+        if (cameraDirty) {
+          projectedCacheRef.current.clear();
+          lastCameraStateRef.current = camState;
+        }
+        lastEvalMetaRef.current = {
+          puckLat,
+          puckLng,
+          activeId,
+          editingId,
+          enable3D,
+        };
+
+        const canvas = map.getCanvas();
+        const width = canvas.clientWidth || window.innerWidth || 800;
+        const height = canvas.clientHeight || window.innerHeight || 600;
+        const stemHeightPx = enable3D
+          ? Math.round(32 + clamp(camState.pitch / 60, 0, 1) * 20)
+          : 22;
+
+        // Project and display at most the 5 nearest stops within 1.2 km
+        const selected = selectVisibleStopDioramas(
+          visits,
+          puckLat,
+          puckLng,
+          activeId,
+          editingId,
+          STOP_DIORAMA_MAX_VISIBLE,
+          STOP_DIORAMA_DECLUTTER_RADIUS_M
+        );
+        const nextVisibleIds = new Set<string>();
+
+        for (let i = 0; i < selected.length; i++) {
+          const { visit: v, distanceM: distM, isDocked, isEditing } = selected[i];
           const rootEl = nodeRefs.current.get(v.id);
           if (!rootEl) continue;
 
-          const isEditing = v.id === editingId;
-          const isDocked = v.id === activeId;
-          const distM = isDocked
-            ? 0
-            : haversineMeters(puckLat, puckLng, v.lat, v.lng);
-
-          // Automatically declutter stops > 2.5km from active puck (except overview, docked, or being edited)
-          const decluttered =
-            !isEditing &&
-            !isDocked &&
-            cameraMode !== 'OVERVIEW' &&
-            distM > STOP_DIORAMA_DECLUTTER_RADIUS_M;
-
-          if (decluttered) {
-            rootEl.style.opacity = '0';
-            rootEl.style.pointerEvents = 'none';
-            continue;
+          let projected = projectedCacheRef.current.get(v.id);
+          if (!projected) {
+            const pt = map.project([v.lng, v.lat]);
+            projected = { x: pt.x, y: pt.y };
+            projectedCacheRef.current.set(v.id, projected);
           }
 
-          const projected = map.project([v.lng, v.lat]);
           const px = projected.x;
           const py = projected.y;
           const offscreen =
             px < -140 || px > width + 140 || py < -140 || py > height + 100;
 
           if (offscreen) {
-            rootEl.style.opacity = '0';
-            rootEl.style.pointerEvents = 'none';
             continue;
+          }
+
+          nextVisibleIds.add(v.id);
+          if (rootEl.style.display !== 'block') {
+            rootEl.style.display = 'block';
           }
 
           const proximityScale = isEditing
@@ -228,13 +366,13 @@ export const StopDioramaOverlay = forwardRef<
               ? 1.06
               : distM < 450
                 ? 1.0
-                : clamp(1 - (distM - 450) / 3600, 0.84, 1);
+                : clamp(1 - (distM - 450) / 1800, 0.86, 1);
 
           const distFade =
-            isEditing || isDocked || cameraMode === 'OVERVIEW'
+            isEditing || isDocked
               ? 1
-              : distM > 1900
-                ? clamp((STOP_DIORAMA_DECLUTTER_RADIUS_M - distM) / 600, 0.15, 1)
+              : distM > 900
+                ? clamp((STOP_DIORAMA_DECLUTTER_RADIUS_M - distM) / 300, 0.2, 1)
                 : 1;
 
           rootEl.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(
@@ -259,17 +397,31 @@ export const StopDioramaOverlay = forwardRef<
             if (isDocked) {
               cardEl.style.borderColor = 'rgba(52, 211, 153, 0.78)';
               cardEl.style.boxShadow =
-                '0 12px 28px rgba(0, 0, 0, 0.56), 0 0 22px rgba(52, 211, 153, 0.34)';
+                'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 28px rgba(0, 0, 0, 0.56), 0 0 22px rgba(52, 211, 153, 0.34)';
             } else if (isEditing) {
               cardEl.style.borderColor = 'rgba(34, 211, 238, 0.75)';
               cardEl.style.boxShadow =
-                '0 14px 32px rgba(0, 0, 0, 0.65), 0 0 24px rgba(34, 211, 238, 0.32)';
+                'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 14px 32px rgba(0, 0, 0, 0.65), 0 0 24px rgba(34, 211, 238, 0.32)';
             } else {
-              cardEl.style.borderColor = 'rgba(255, 255, 255, 0.16)';
-              cardEl.style.boxShadow = '0 8px 22px rgba(0, 0, 0, 0.44)';
+              cardEl.style.borderColor = 'rgba(255, 255, 255, 0.14)';
+              cardEl.style.boxShadow =
+                'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 22px rgba(0, 0, 0, 0.48)';
             }
           }
         }
+
+        // Hide any previously visible nodes that are now culled or offscreen (display: none)
+        for (const prevId of visibleIdsRef.current) {
+          if (!nextVisibleIds.has(prevId)) {
+            const el = nodeRefs.current.get(prevId);
+            if (el) {
+              el.style.display = 'none';
+              el.style.opacity = '0';
+              el.style.pointerEvents = 'none';
+            }
+          }
+        }
+        visibleIdsRef.current = nextVisibleIds;
         activeVisitIdRef.current = activeId;
       },
     }),
@@ -336,6 +488,7 @@ export const StopDioramaOverlay = forwardRef<
               position: 'absolute',
               left: 0,
               top: 0,
+              display: 'none',
               opacity: 0,
               willChange: 'transform, opacity',
               pointerEvents: 'none',
@@ -358,11 +511,11 @@ export const StopDioramaOverlay = forwardRef<
                   }
                 }}
                 style={{
-                  backdropFilter: 'blur(14px) saturate(140%)',
-                  WebkitBackdropFilter: 'blur(14px) saturate(140%)',
-                  backgroundColor: 'rgba(10, 14, 24, 0.72)',
-                  borderColor: 'rgba(255, 255, 255, 0.16)',
-                  boxShadow: '0 8px 22px rgba(0, 0, 0, 0.44)',
+                  background:
+                    'linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(9, 14, 24, 0) 30%), rgba(9, 14, 24, 0.90)',
+                  borderColor: 'rgba(255, 255, 255, 0.14)',
+                  boxShadow:
+                    'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 8px 22px rgba(0, 0, 0, 0.48)',
                 }}
                 className={`rounded-xl border transition-colors duration-200 pointer-events-auto ${
                   isEditing

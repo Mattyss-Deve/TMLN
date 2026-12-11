@@ -164,6 +164,7 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
   const root = document.createElement('div');
   root.className = 'relative w-32 h-32 pointer-events-none select-none';
   root.style.willChange = 'transform';
+  root.style.backdropFilter = 'none';
 
   // 1. Ambient Night Ground Glow Pool
   const groundPool = document.createElement('div');
@@ -204,9 +205,8 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
     beam.style.transformOrigin = '50% 100%';
     beam.style.transform = `translate3d(0, 0, 0) rotate(${skewDeg}deg)`;
     beam.style.background =
-      'linear-gradient(to top, rgba(255, 255, 255, 0.85) 0%, rgba(254, 249, 195, 0.46) 28%, rgba(186, 230, 253, 0.16) 66%, rgba(186, 230, 253, 0) 100%)';
+      'linear-gradient(to top, rgba(255, 255, 255, 0.72) 0%, rgba(254, 249, 195, 0.36) 30%, rgba(186, 230, 253, 0.12) 66%, rgba(186, 230, 253, 0) 100%)';
     beam.style.clipPath = 'polygon(44% 100%, 56% 100%, 96% 0%, 4% 0%)';
-    beam.style.filter = 'blur(3.5px)';
     return beam;
   };
   const leftBeam = makeBeam('43%', -6);
@@ -236,8 +236,7 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
     flare.style.height = '20px';
     flare.style.borderRadius = '9999px';
     flare.style.background =
-      'radial-gradient(ellipse at 50% 25%, rgba(255, 228, 230, 0.98) 0%, rgba(244, 63, 94, 0.92) 34%, rgba(225, 29, 72, 0.35) 68%, rgba(225, 29, 72, 0) 100%)';
-    flare.style.filter = 'blur(1.2px)';
+      'radial-gradient(ellipse at 50% 25%, rgba(255, 228, 230, 0.96) 0%, rgba(244, 63, 94, 0.85) 34%, rgba(225, 29, 72, 0.28) 68%, rgba(225, 29, 72, 0) 100%)';
     return flare;
   };
   brakeWrap.appendChild(makeBrakeFlare(4));
@@ -254,8 +253,7 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
   shadow.style.marginTop = '-13px';
   shadow.style.borderRadius = '9999px';
   shadow.style.background =
-    'radial-gradient(circle, rgba(2, 6, 23, 0.78) 0%, rgba(2, 6, 23, 0) 74%)';
-  shadow.style.filter = 'blur(2.5px)';
+    'radial-gradient(circle, rgba(2, 6, 23, 0.72) 0%, rgba(2, 6, 23, 0.28) 46%, rgba(2, 6, 23, 0) 76%)';
   shadow.style.opacity = '0';
   shadow.style.willChange = 'transform, opacity';
 
@@ -778,7 +776,15 @@ export function PlayerCraftBadge({
               ? 'Beacon'
               : 'Chevron';
   return (
-    <span className="text-[10px] font-mono uppercase tracking-wider text-slate-300">
+    <span
+      style={{
+        background:
+          'linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(9, 14, 24, 0) 32%), rgba(9, 14, 24, 0.90)',
+        border: '1px solid rgba(255, 255, 255, 0.14)',
+        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12)',
+      }}
+      className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-mono uppercase tracking-wider text-slate-200"
+    >
       {label}
     </span>
   );

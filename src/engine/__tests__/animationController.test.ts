@@ -765,8 +765,8 @@ describe('GPU line-gradient Tail Shader & MapLibre stop monotonicity', () => {
     }
     expect(scanAheadForSharpTurnSeverity(baked, nearApexIdx, 300, 100)).toBeGreaterThanOrEqual(0.8);
 
-    // 2. Padding relaxes 34% -> 14% and zoom pulls out 0.9 levels (15.2 -> 14.3)
-    expect(computeTurnAwareForwardPaddingRatio(0)).toBeCloseTo(0.34, 3);
+    // 2. Padding relaxes 24% -> 14% and zoom pulls out 0.9 levels (15.2 -> 14.3)
+    expect(computeTurnAwareForwardPaddingRatio(0)).toBeCloseTo(0.24, 3);
     expect(computeTurnAwareForwardPaddingRatio(1)).toBeCloseTo(0.14, 3);
     const cam = createSpringCameraState();
     const uTurnCam = resolveStabilizedCameraTargets(

@@ -57,8 +57,8 @@ function createMockCacheStorage() {
 describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader (v2.8.0)', () => {
   it('identifies OpenFreeMap, Carto, and Esri tile URLs and rewrites sources to chronomap:// idempotently', () => {
     expect(TILE_CACHE_NAME).toBe('chronomap-tiles-v2');
-    expect(PRECACHE_CONCURRENCY).toBe(12);
-    expect(PRECACHE_TIMEOUT_MS).toBe(4000);
+    expect(PRECACHE_CONCURRENCY).toBe(16);
+    expect(PRECACHE_TIMEOUT_MS).toBe(7500);
 
     const raw = 'https://tiles.openfreemap.org/planet/20250101/14/8848/5550.pbf';
     const prefixed = toChronomapProtocolUrl(raw);
@@ -105,10 +105,12 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
     const { storage, store } = createMockCacheStorage();
     const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
     const baseFetch = vi.fn(async () => new Response(payload, { status: 200 }));
+    const ramCache = new Map<string, ArrayBuffer>();
     const handler = createChronomapProtocolHandler(
       baseFetch as unknown as typeof fetch,
       storage,
-      4000
+      4000,
+      ramCache
     );
 
     const realUrl = 'https://tiles.openfreemap.org/planet/14/8848/5550.pbf';
@@ -134,7 +136,8 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
     const handler204 = createChronomapProtocolHandler(
       fetch204 as unknown as typeof fetch,
       storage,
-      4000
+      4000,
+      new Map<string, ArrayBuffer>()
     );
     const emptyRes = await handler204(
       { url: `${CHRONOMAP_PROTOCOL_PREFIX}https://tiles.openfreemap.org/planet/14/0/0.pbf` },
@@ -194,12 +197,14 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
       { lat: 50.0875, lng: 14.4215 },
     ];
 
+    const ramCache = new Map<string, ArrayBuffer>();
     const firstRun = await precacheCorridorTiles(route, 'DAYLIGHT', undefined, {
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      concurrency: 12,
-      timeoutMs: 4000,
+      ramCache,
+      concurrency: 16,
+      timeoutMs: 7500,
     });
     expect(firstRun.uTurnCount).toBe(1);
     expect(firstRun.tier1Total).toBeGreaterThanOrEqual(75);
@@ -212,8 +217,9 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      concurrency: 12,
-      timeoutMs: 4000,
+      ramCache,
+      concurrency: 16,
+      timeoutMs: 7500,
     });
     expect(secondRun.cachedHits).toBe(secondRun.total);
     expect(secondRun.downloaded).toBe(0);

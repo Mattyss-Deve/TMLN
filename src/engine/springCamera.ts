@@ -14,11 +14,12 @@ export const GROUND_SPEED_LPF_TAU_SEC = 0.8;
 export const FAST_TRANSIT_THRESHOLD_MPS = 300;
 export const REGIONAL_SPRINT_THRESHOLD_MPS = 1200;
 export const INTERCITY_SEGMENT_DISTANCE_M = 12_000;
-export const CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC = 95;
+export const CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC = 165;
 export const UTURN_ZOOM_PULLBACK = 0.9;
-export const FORWARD_PADDING_TOP_RATIO = 0.34;
+export const FORWARD_PADDING_TOP_RATIO = 0.24;
+export const FORWARD_PADDING_BOTTOM_PX = 32;
 export const UTURN_PADDING_TOP_RATIO = 0.14;
-export const CINEMA_MAX_ACCEL_LAG_M = 18;
+export const CINEMA_MAX_ACCEL_LAG_M = 0;
 export const CINEMA_MAX_CURVE_LEAD_DEG = 6;
 export const HERO_ORBIT_MIN_DWELL_MS = 4 * 60_000;
 export const HERO_ORBIT_PITCH_DEG = 60;
@@ -203,29 +204,111 @@ export function computeLookAheadMeters(
 }
 
 /**
- * Cinema Chase Micro-Dynamics (v2.9.0):
- * Computes subtle acceleration lag offset in meters (positive values pull the
- * camera target slightly behind the forward look-ahead during strong launches
- * out of stops, creating a physical sense of forward thrust). Strictly bounded
- * to <= 18m and tapered inversely with playbackMultiplier so the camera stays
- * tightly inside v2.8.0's addProtocol pre-cached corridor.
+ * Zero-Lag Phase-Locked Camera Target (v3.3.0):
+ * Positional spring lag and acceleration-delay offsets are removed so the camera
+ * target `(lng, lat)` stays strictly phase-locked (`0 ms` lag) to the player craft
+ * on every single `120Hz` frame.
  */
 export function computeCinemaAccelLagMeters(
-  accelMps2: number,
-  speedKmh: number,
-  playbackMultiplier = 1,
-  isDrone = false
+  _accelMps2: number,
+  _speedKmh: number,
+  _playbackMultiplier = 1,
+  _isDrone = false
 ): number {
-  if (!Number.isFinite(accelMps2) || accelMps2 <= 0.15 || speedKmh < 1.5) {
-    return 0;
-  }
-  const safeMult = Math.max(1, Number.isFinite(playbackMultiplier) ? playbackMultiplier : 1);
-  if (safeMult >= 60) return 0;
+  return 0;
+}
 
-  const multTaper = clamp(1 - Math.log10(safeMult) / Math.log10(60), 0, 1);
-  const accelNorm = clamp((accelMps2 - 0.15) / 2.6, 0, 1);
-  const maxLag = isDrone ? CINEMA_MAX_ACCEL_LAG_M : CINEMA_MAX_ACCEL_LAG_M * 0.78;
-  return Number((accelNorm * maxLag * multTaper).toFixed(2));
+export interface PhaseLockedCameraTarget {
+  lng: number;
+  lat: number;
+  zoom: number;
+  pitch: number;
+  bearing: number;
+  updateBearing?: boolean;
+  bearingSmoothTimeSec?: number;
+  maxBearingSlewDegPerSec?: number;
+}
+
+export interface PhaseLockedCameraOutput {
+  lng: number;
+  lat: number;
+  zoom: number;
+  pitch: number;
+  bearing: number;
+}
+
+/**
+ * Zero-Lag Phase-Locked 120Hz Camera Solver (v3.3.0):
+ * Strictly locks camera `(lng, lat)` to the player craft's exact interpolated
+ * coordinates (`outputLng === target.lng`, `outputLat === target.lat`, `0 ms` lag)
+ * while maintaining fast, critically damped bearing (`165°/sec` max slew, zero
+ * overshoot) and smooth zoom/pitch transitions.
+ */
+export function stepPhaseLockedCameraInPlace(
+  cam: SpringCameraState,
+  target: PhaseLockedCameraTarget,
+  nowMs: number,
+  out?: PhaseLockedCameraOutput
+): PhaseLockedCameraOutput {
+  cam.lng.value = target.lng;
+  cam.lng.velocity = 0;
+  cam.lat.value = target.lat;
+  cam.lat.velocity = 0;
+  cam.accelLagM.value = 0;
+  cam.accelLagM.velocity = 0;
+
+  if (!cam.initialized) {
+    cam.zoom.value = target.zoom;
+    cam.zoom.velocity = 0;
+    cam.pitch.value = target.pitch;
+    cam.pitch.velocity = 0;
+    cam.bearing.value = ((target.bearing % 360) + 360) % 360;
+    cam.bearing.velocity = 0;
+    cam.lastTimestampMs = nowMs;
+    cam.initialized = true;
+  } else {
+    const dtSec = clamp((nowMs - cam.lastTimestampMs) / 1000, 0.004, 0.05);
+    cam.lastTimestampMs = nowMs;
+
+    stepCriticalSpringInPlace(
+      cam.zoom,
+      target.zoom,
+      CAMERA_ZOOM_SMOOTH_TIME_SEC,
+      dtSec
+    );
+    stepCriticalSpringInPlace(
+      cam.pitch,
+      target.pitch,
+      CAMERA_PITCH_SMOOTH_TIME_SEC,
+      dtSec
+    );
+    if (target.updateBearing !== false) {
+      stepAngleSpringInPlace(
+        cam.bearing,
+        target.bearing,
+        target.bearingSmoothTimeSec ?? 0.24,
+        dtSec,
+        target.maxBearingSlewDegPerSec ?? CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC
+      );
+    }
+  }
+
+  if (out) {
+    out.lng = cam.lng.value;
+    out.lat = cam.lat.value;
+    out.zoom = cam.zoom.value;
+    out.pitch = cam.pitch.value;
+    out.bearing = cam.bearing.value;
+    return out;
+  }
+
+  return {
+    lng: cam.lng.value,
+    lat: cam.lat.value,
+    zoom: cam.zoom.value,
+    pitch: cam.pitch.value,
+    bearing: cam.bearing.value,
+  };
 }
 
 /**

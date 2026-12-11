@@ -197,10 +197,10 @@ describe('v2.9.0 Color-Coded Vernier Chapter Track & Cinema Chase Micro-Dynamics
     expect(diamonds[diamonds.length - 1].progress).toBeLessThanOrEqual(1);
   });
 
-  it('bounds Cinema Chase acceleration lag and ±6° curve lead strictly within safe corridor limits', () => {
-    // Acceleration lag creates subtle forward thrust out of stops at 1x, tapering to 0m at 60x/300x
+  it('enforces zero positional acceleration lag (v3.3.0 phase lock) and bounds ±6° curve lead strictly within safe corridor limits', () => {
+    // v3.3.0 phase-locked camera removes all positional acceleration lag (always 0m)
     const launchLag = computeCinemaAccelLagMeters(2.2, 24, 1, true);
-    expect(launchLag).toBeGreaterThan(5);
+    expect(launchLag).toBe(0);
     expect(launchLag).toBeLessThanOrEqual(CINEMA_MAX_ACCEL_LAG_M);
     expect(computeCinemaAccelLagMeters(2.2, 24, 60, true)).toBe(0);
     expect(computeCinemaAccelLagMeters(-1.5, 24, 1, true)).toBe(0);

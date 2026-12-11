@@ -920,7 +920,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTrip]);
 
-  // v3.0.0: Background Worker Recurring Corridor Match + reset Director Keyframes on trip change
+  // v3.0.0 / v3.3.0: Defer Background Worker Recurring Corridor Match by 2.5s after trip load
+  // so 100% of CPU & worker bandwidth during staging goes to tile preloading & 3D building geometry.
   useEffect(() => {
     const seq = ++corridorMatchSeqRef.current;
     setGhostMode('OFF');
@@ -932,16 +933,23 @@ export default function App() {
 
     if (!activeTrip) return;
 
-    void matchCorridors(activeTrip.id, viewMode)
-      .then((res) => {
-        if (seq !== corridorMatchSeqRef.current) return;
-        setCorridorMatch(res.matchCount > 0 ? res : null);
-      })
-      .catch(() => {
-        if (seq === corridorMatchSeqRef.current) {
-          setCorridorMatch(null);
-        }
-      });
+    const deferTimerId = window.setTimeout(() => {
+      if (seq !== corridorMatchSeqRef.current) return;
+      void matchCorridors(activeTrip.id, viewMode)
+        .then((res) => {
+          if (seq !== corridorMatchSeqRef.current) return;
+          setCorridorMatch(res.matchCount > 0 ? res : null);
+        })
+        .catch(() => {
+          if (seq === corridorMatchSeqRef.current) {
+            setCorridorMatch(null);
+          }
+        });
+    }, 2500);
+
+    return () => {
+      window.clearTimeout(deferTimerId);
+    };
   }, [activeTrip, viewMode, matchCorridors, controller]);
 
   // Keep AnimationController ghost LUT synced with active GhostMode & Pro entitlement

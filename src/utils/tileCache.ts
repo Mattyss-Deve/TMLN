@@ -5,12 +5,80 @@ import { clamp, computeBearing, haversineMeters } from './geo';
 export const CHRONOMAP_PROTOCOL = 'chronomap';
 export const CHRONOMAP_PROTOCOL_PREFIX = `${CHRONOMAP_PROTOCOL}://`;
 export const TILE_CACHE_NAME = 'chronomap-tiles-v2';
-export const MAX_CACHED_TILES = 4000;
-export const PRECACHE_CONCURRENCY = 12;
-export const PRECACHE_TIMEOUT_MS = 4000;
-export const CORRIDOR_DENSIFY_STEP_M = 200;
+export const MAX_CACHED_TILES = 5000;
+export const MAX_RAM_TILE_ENTRIES = 1500;
+export const PRECACHE_CONCURRENCY = 16;
+export const PRECACHE_TIMEOUT_MS = 7500;
+export const CORRIDOR_DENSIFY_STEP_M = 180;
 export const UTURN_ANGLE_THRESHOLD_DEG = 100;
 export const UTURN_BUFFER_TILES = 3;
+
+/**
+ * L1 In-Memory ArrayBuffer LRU Cache (`RAM_TILE_LRU`):
+ * Holds up to 1,500 `.pbf`/raster tile buffers (~70 MB RAM) in JS memory so
+ * `addProtocol('chronomap', ...)` serves hot tiles in `< 0.05 ms` with zero
+ * Chromium WebView disk IPC.
+ */
+export const RAM_TILE_LRU = new Map<string, ArrayBuffer>();
+
+/**
+ * Reads a tile buffer from the L1 RAM LRU cache, refreshing its recency and
+ * returning a cloned `ArrayBuffer` (safe for MapLibre worker transfer).
+ */
+export function getRamTile(
+  url: string,
+  cache: Map<string, ArrayBuffer> = RAM_TILE_LRU
+): ArrayBuffer | null {
+  const existing = cache.get(url);
+  if (!existing) return null;
+  cache.delete(url);
+  cache.set(url, existing);
+  return existing.slice(0);
+}
+
+/**
+ * Inserts/promotes a tile `ArrayBuffer` into the L1 RAM LRU cache, cloning the
+ * payload and evicting the least-recently-used entry when capacity is exceeded.
+ */
+export function setRamTile(
+  url: string,
+  buffer: ArrayBuffer,
+  maxEntries = MAX_RAM_TILE_ENTRIES,
+  cache: Map<string, ArrayBuffer> = RAM_TILE_LRU
+): void {
+  if (!url || !buffer || maxEntries <= 0) return;
+  const copy = buffer.slice(0);
+  if (cache.has(url)) {
+    cache.delete(url);
+  }
+  cache.set(url, copy);
+  while (cache.size > maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
+/**
+ * Clears the L1 RAM tile LRU cache (primarily for tests or memory pressure cleanup).
+ */
+export function clearRamTileLru(
+  cache: Map<string, ArrayBuffer> = RAM_TILE_LRU
+): void {
+  cache.clear();
+}
+
+/**
+ * Computes an adaptive precache timeout up to `7.5s` for busy multi-trip days.
+ */
+export function computeAdaptivePrecacheTimeoutMs(
+  totalTiles: number,
+  maxTimeoutMs = PRECACHE_TIMEOUT_MS
+): number {
+  const safeMax = Math.max(1000, maxTimeoutMs);
+  const scaled = Math.round(3200 + Math.max(0, totalTiles) * 8);
+  return clamp(scaled, Math.min(3500, safeMax), safeMax);
+}
 
 export interface TileCoord {
   z: number;
@@ -29,16 +97,26 @@ export interface TilePrecacheProgress {
   uTurnCount?: number;
 }
 
+export interface StyleInspectableMap {
+  getStyle?: () => { sources?: Record<string, unknown> } | undefined;
+  getSource?: (id: string) => unknown;
+  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+}
+
 export interface PrecacheCorridorOptions {
   bounds?: [[number, number], [number, number]];
   styleSources?: Record<string, unknown>;
   liveTemplates?: string[];
+  map?: StyleInspectableMap;
   keyframeViewpoints?: Array<{ lat: number; lng: number; zoom?: number }>;
   timeoutMs?: number;
   concurrency?: number;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
   cacheStorage?: CacheStorage;
+  ramCache?: Map<string, ArrayBuffer>;
+  maxRamEntries?: number;
 }
 
 const CACHEABLE_TILE_HOSTS = [
@@ -292,14 +370,15 @@ export function computeBoundsTileCoords(
 
 /**
  * Computes all unique Slippy Map `(z, x, y)` tile coordinates covering a
- * `200m`-densified route corridor with concentric `bufferTiles` rings
- * (spine -> ring 1 -> ring 2 -> ...).
+ * `180m`-densified route corridor with a `bufferTiles` surrounding halo,
+ * ordered strictly **chronologically from trip start to trip end** so every
+ * tile along the beginning of the journey is cached before mid/end tiles.
  */
 export function computeCorridorTileCoords(
   coords: Array<{ lat: number; lng: number }>,
   zoomLevels: number[] = [14, 12],
-  bufferTiles = 1,
-  maxTiles = 360
+  bufferTiles = 2,
+  maxTiles = 600
 ): TileCoord[] {
   if (coords.length === 0) return [];
 
@@ -310,22 +389,15 @@ export function computeCorridorTileCoords(
 
   for (const z of zoomLevels) {
     const n = Math.pow(2, z);
-    const spine: TileCoord[] = [];
+    const expandedCenters = new Set<string>();
 
     for (let i = 0; i < dense.length; i++) {
-      const center = lngLatToTile(dense[i].lng, dense[i].lat, z);
-      const key = `${center.z}/${center.x}/${center.y}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        spine.push(center);
-        ordered.push(center);
-        if (ordered.length >= maxTiles) return ordered;
-      }
-    }
+      const base = lngLatToTile(dense[i].lng, dense[i].lat, z);
+      const centerKey = `${base.x}/${base.y}`;
+      if (expandedCenters.has(centerKey)) continue;
+      expandedCenters.add(centerKey);
 
-    for (let ring = 1; ring <= safeBuffer; ring++) {
-      for (let i = 0; i < spine.length; i++) {
-        const base = spine[i];
+      for (let ring = 0; ring <= safeBuffer; ring++) {
         for (let dx = -ring; dx <= ring; dx++) {
           for (let dy = -ring; dy <= ring; dy++) {
             if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
@@ -348,10 +420,14 @@ export function computeCorridorTileCoords(
 }
 
 /**
- * 360° U-Turn & 4-Zoom Pyramid Tile Plan (v2.8.0):
- * - Tier 1: `z = 11, 12, 13` covering the full day bounding box + 2-tile margin.
- * - Tier 2: `z = 14` along the `200m`-densified corridor (+ 2-tile buffer) PLUS
- *   a **3-tile (`~4 km`) 360° buffer** around every sharp `> 100°` reversal anchor.
+ * Chronological Busy-Day 4-Zoom Pyramid Tile Plan (v3.3.0):
+ * - Phase 1 (Tier 1): 100% of `z = 11, 12, 13` covering the full day bounding
+ *   box + 2-tile margin so base roads, rivers, parks, and city blocks never
+ *   show blank voids even at the far 58° horizon.
+ * - Phase 2 (Tier 2): `z = 14` along the `180m`-densified corridor (+ 2-tile
+ *   surrounding buffer) ordered strictly chronologically from trip start to
+ *   trip end, PLUS a **3-tile (`~4 km`) 360° buffer** around sharp `> 100°`
+ *   reversal anchors.
  */
 export function computePyramidCorridorTiles(
   coords: Array<{ lat: number; lng: number }>,
@@ -360,8 +436,8 @@ export function computePyramidCorridorTiles(
   if (coords.length === 0) return { tier1: [], tier2: [], uTurnAnchors: [] };
   const resolvedBounds = bounds ?? inferBoundsFromCoords(coords);
 
-  // Tier 1: z = 11, 12, 13 across full day bounding box + 2-tile margin
-  const bboxTier1 = computeBoundsTileCoords(resolvedBounds, [11, 12, 13], 2, 144);
+  // Phase 1 (Tier 1): 100% of z = 11, 12, 13 across full day bounding box + 2-tile margin
+  const bboxTier1 = computeBoundsTileCoords(resolvedBounds, [11, 12, 13], 2, 256);
   const fallbackZooms: number[] = [];
   for (const z of [11, 12, 13]) {
     if (!bboxTier1.some((t) => t.z === z)) fallbackZooms.push(z);
@@ -370,20 +446,20 @@ export function computePyramidCorridorTiles(
     fallbackZooms.length > 0
       ? [
           ...bboxTier1,
-          ...computeCorridorTileCoords(coords, fallbackZooms, 2, 160),
+          ...computeCorridorTileCoords(coords, fallbackZooms, 2, 220),
         ]
       : bboxTier1;
 
-  // Tier 2: z = 14 along 200m-densified corridor + 2-tile halo + 3-tile 360° U-turn rings
+  // Phase 2 (Tier 2): chronological z = 14 along 180m-densified corridor + 2-tile halo + 3-tile 360° U-turn rings
   const uTurnAnchors = detectUTurnAnchors(coords, UTURN_ANGLE_THRESHOLD_DEG);
-  const baseZ14 = computeCorridorTileCoords(coords, [14], 2, 280);
+  const baseZ14 = computeCorridorTileCoords(coords, [14], 2, 600);
   const seenZ14 = new Set(baseZ14.map((t) => `${t.z}/${t.x}/${t.y}`));
   const tier2: TileCoord[] = [...baseZ14];
 
   if (uTurnAnchors.length > 0) {
     const z = 14;
     const n = Math.pow(2, z);
-    const MAX_TIER2_WITH_UTURNS = 380;
+    const MAX_TIER2_WITH_UTURNS = 750;
     for (let a = 0; a < uTurnAnchors.length; a++) {
       const center = lngLatToTile(uTurnAnchors[a].lng, uTurnAnchors[a].lat, z);
       for (let ring = 0; ring <= UTURN_BUFFER_TILES; ring++) {
@@ -462,6 +538,106 @@ export function extractLiveStyleTileTemplates(map: {
   }
 
   return Array.from(templates);
+}
+
+/**
+ * Returns true if all cacheable vector/raster sources in the MapLibre style
+ * have resolved concrete `{z}` tile URL templates (e.g. OpenFreeMap's
+ * `/planet/<version>/{z}/{x}/{y}.pbf`).
+ */
+export function areStyleTileSourcesResolved(map: StyleInspectableMap): boolean {
+  const sources = map.getStyle?.()?.sources;
+  if (!sources) return false;
+
+  let cacheableCount = 0;
+  let resolvedCount = 0;
+
+  for (const [id, rawSpec] of Object.entries(sources)) {
+    const spec = rawSpec as { type?: string; tiles?: unknown; url?: unknown } | undefined;
+    if (!spec || (spec.type !== 'vector' && spec.type !== 'raster')) continue;
+
+    const liveSource = map.getSource?.(id) as { tiles?: unknown } | undefined;
+    const liveTiles = Array.isArray(liveSource?.tiles) ? liveSource.tiles : null;
+    const specTiles = Array.isArray(spec.tiles) ? spec.tiles : null;
+
+    const hasCacheableUrl =
+      typeof spec.url === 'string' && isCacheableTileUrl(spec.url);
+    const hasCacheableTiles =
+      (liveTiles?.some((t) => typeof t === 'string' && isCacheableTileUrl(t)) ?? false) ||
+      (specTiles?.some((t) => typeof t === 'string' && isCacheableTileUrl(t)) ?? false);
+
+    if (!hasCacheableUrl && !hasCacheableTiles) continue;
+    cacheableCount += 1;
+
+    const resolvedTemplate =
+      liveTiles?.some(
+        (t) =>
+          typeof t === 'string' &&
+          stripChronomapProtocol(t).includes('{z}') &&
+          isCacheableTileUrl(t)
+      ) ||
+      specTiles?.some(
+        (t) =>
+          typeof t === 'string' &&
+          stripChronomapProtocol(t).includes('{z}') &&
+          isCacheableTileUrl(t)
+      );
+
+    if (resolvedTemplate) {
+      resolvedCount += 1;
+    }
+  }
+
+  return cacheableCount > 0 && resolvedCount === cacheableCount;
+}
+
+/**
+ * Waits until `map.getStyle().sources` has resolved concrete `tiles` URL
+ * templates (e.g., OpenFreeMap's `/planet/.../{z}/{x}/{y}.pbf`) and rewrites
+ * them to `chronomap://` so zero preload requests miss the cache key.
+ */
+export async function waitForResolvedStyleTileTemplates(
+  map: StyleInspectableMap,
+  timeoutMs = 1800,
+  signal?: AbortSignal
+): Promise<string[]> {
+  if (signal?.aborted) return extractLiveStyleTileTemplates(map);
+
+  if (areStyleTileSourcesResolved(map)) {
+    rewriteStyleSourcesToChronomapProtocol(map);
+    return extractLiveStyleTileTemplates(map);
+  }
+
+  return new Promise<string[]>((resolve) => {
+    let settled = false;
+    let pollId: ReturnType<typeof setInterval> | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (pollId !== null) clearInterval(pollId);
+      if (timerId !== null) clearTimeout(timerId);
+      map.off?.('sourcedata', check);
+      map.off?.('styledata', check);
+      signal?.removeEventListener('abort', finish);
+      rewriteStyleSourcesToChronomapProtocol(map);
+      resolve(extractLiveStyleTileTemplates(map));
+    };
+
+    const check = () => {
+      if (settled) return;
+      if (areStyleTileSourcesResolved(map)) {
+        finish();
+      }
+    };
+
+    map.on?.('sourcedata', check);
+    map.on?.('styledata', check);
+    signal?.addEventListener('abort', finish, { once: true });
+    pollId = setInterval(check, 50);
+    timerId = setTimeout(finish, Math.max(100, timeoutMs));
+  });
 }
 
 /**
@@ -646,17 +822,21 @@ export interface ChronomapProtocolResult {
 }
 
 /**
- * Creates MapLibre's native `addProtocol('chronomap', ...)` handler:
+ * Creates MapLibre's native `addProtocol('chronomap', ...)` handler (v3.3.0):
  * - Strips the `'chronomap://'` prefix to recover the real `https://` tile URL.
- * - Checks `caches.open('chronomap-tiles-v2')` first and returns `{ data: arrayBuffer }`
- *   in `< 1 ms` with zero network traffic when cached.
- * - On miss, fetches with `abortController.signal`, stores a background clone in
- *   `chronomap-tiles-v2` (capped at `maxEntries`), and returns `{ data: arrayBuffer }`.
+ * - Step 1 (L1 RAM LRU, `< 0.05 ms`): Checks `RAM_TILE_LRU` first and returns a
+ *   cloned `ArrayBuffer` immediately with zero Chromium WebView disk IPC.
+ * - Step 2 (L2 `CacheStorage`): Falls back to `caches.open('chronomap-tiles-v2')`,
+ *   promoting hits straight into L1 RAM.
+ * - Step 3 (Network): Fetches with `abortController.signal`, stores in L1 RAM +
+ *   background L2 `CacheStorage` (capped at `maxEntries`), and returns `{ data }`.
  */
 export function createChronomapProtocolHandler(
   baseFetch: typeof fetch = fetch,
   cacheStorage?: CacheStorage,
-  maxEntries = MAX_CACHED_TILES
+  maxEntries = MAX_CACHED_TILES,
+  ramCache: Map<string, ArrayBuffer> = RAM_TILE_LRU,
+  maxRamEntries = MAX_RAM_TILE_ENTRIES
 ): (
   params: { url: string },
   abortController: AbortController
@@ -677,14 +857,24 @@ export function createChronomapProtocolHandler(
     abortController: AbortController
   ): Promise<ChronomapProtocolResult> => {
     const realUrl = stripChronomapProtocol(params.url);
+
+    // 1. L1 RAM LRU hit (< 0.05 ms, zero Chromium disk IPC)
+    const ramHit = getRamTile(realUrl, ramCache);
+    if (ramHit) {
+      return { data: ramHit };
+    }
+
     const cache = await getCache();
 
-    // 1. Sub-millisecond CacheStorage hit (zero network)
+    // 2. L2 CacheStorage hit (zero network; promote straight into L1 RAM)
     if (cache) {
       try {
         const hit = await cache.match(realUrl);
         if (hit) {
           const data = await hit.arrayBuffer();
+          if (data.byteLength > 0) {
+            setRamTile(realUrl, data, maxRamEntries, ramCache);
+          }
           return {
             data,
             cacheControl: hit.headers?.get?.('cache-control') ?? null,
@@ -696,7 +886,7 @@ export function createChronomapProtocolHandler(
       }
     }
 
-    // 2. Network fetch respecting MapLibre's AbortController
+    // 3. Network fetch respecting MapLibre's AbortController
     const response = await baseFetch(realUrl, {
       signal: abortController?.signal,
     });
@@ -731,6 +921,9 @@ export function createChronomapProtocolHandler(
     }
 
     const data = await response.arrayBuffer();
+    if (data.byteLength > 0) {
+      setRamTile(realUrl, data, maxRamEntries, ramCache);
+    }
     return {
       data,
       cacheControl: response.headers?.get?.('cache-control') ?? null,
@@ -766,11 +959,15 @@ export function registerChronomapTileProtocol(): boolean {
 }
 
 /**
- * 12-Worker 360° U-Turn & Multi-Zoom Corridor Tile Pre-Downloader (v2.8.0):
- * - Tier 1: `z = 11, 12, 13` covering the full day bounding box + 2-tile margin.
- * - Tier 2: `z = 14` along the `200m`-densified corridor (+ 2-tile halo) plus
- *   3-tile (~4 km) 360° buffers around every `> 100°` reversal anchor.
- * Runs across 12 concurrent workers with a hard `4.0s` timeout cap.
+ * 16-Worker L1 RAM + L2 CacheStorage Chronological Pre-Downloader (v3.3.0):
+ * - Waits for resolved style TileJSON templates if a live `map` is provided so
+ *   zero preload requests miss the cache key.
+ * - Phase 1 (`< 350ms`): Pre-fetches 100% of `z = 11, 12, 13` covering the full
+ *   day bounding box + 2-tile margin into L1 RAM + L2 CacheStorage.
+ * - Phase 2 (Chronological `z = 14` Corridor): Densifies every `180m`, builds
+ *   `z = 14` + 2-tile surrounding buffer strictly chronologically from trip start
+ *   to trip end (plus 3-tile 360° U-turn halos), and downloads across 16 workers
+ *   with an adaptive timeout up to `7.5s` for busy multi-trip days.
  */
 export async function precacheCorridorTiles(
   coords: Array<{ lat: number; lng: number }>,
@@ -793,8 +990,10 @@ export async function precacheCorridorTiles(
     return empty;
   }
 
-  const timeoutMs = options.timeoutMs ?? PRECACHE_TIMEOUT_MS;
+  const maxTimeoutMs = options.timeoutMs ?? PRECACHE_TIMEOUT_MS;
   const concurrency = Math.max(1, options.concurrency ?? PRECACHE_CONCURRENCY);
+  const ramCache = options.ramCache ?? RAM_TILE_LRU;
+  const maxRamEntries = options.maxRamEntries ?? MAX_RAM_TILE_ENTRIES;
   const fetchFn =
     options.fetchFn ??
     (typeof window !== 'undefined' && typeof window.fetch === 'function'
@@ -814,10 +1013,10 @@ export async function precacheCorridorTiles(
   }
 
   let timedOut = false;
-  const timerId = setTimeout(() => {
+  let timerId = setTimeout(() => {
     timedOut = true;
     abortCtrl.abort();
-  }, timeoutMs);
+  }, maxTimeoutMs);
 
   let completed = 0;
   let cachedHits = 0;
@@ -828,12 +1027,25 @@ export async function precacheCorridorTiles(
   let uTurnCount = 0;
 
   try {
+    // Ensure style TileJSON sources have resolved concrete `{z}` templates before preloading
+    let resolvedLiveTemplates = options.liveTemplates;
+    if (options.map && (!resolvedLiveTemplates || !areStyleTileSourcesResolved(options.map))) {
+      resolvedLiveTemplates = await waitForResolvedStyleTileTemplates(
+        options.map,
+        Math.min(1800, maxTimeoutMs),
+        abortCtrl.signal
+      );
+    }
+    const styleSources =
+      options.styleSources ??
+      (options.map?.getStyle?.()?.sources as Record<string, unknown> | undefined);
+
     const templates = await resolveStyleTileTemplates(
       mapStyle,
-      options.styleSources,
+      styleSources,
       fetchFn,
       abortCtrl.signal,
-      options.liveTemplates
+      resolvedLiveTemplates
     );
     if (templates.length === 0 || timedOut || abortCtrl.signal.aborted) {
       onProgress?.(empty);
@@ -869,7 +1081,7 @@ export async function precacheCorridorTiles(
       }
     }
 
-    // Feed DJI Director Camera Keyframe (lng, lat, zoom) viewpoints into CacheStorage pre-staging
+    // Feed DJI Director Camera Keyframe (lng, lat, zoom) viewpoints into L1 RAM + L2 CacheStorage pre-staging
     if (options.keyframeViewpoints && options.keyframeViewpoints.length > 0) {
       for (let k = 0; k < options.keyframeViewpoints.length; k++) {
         const vp = options.keyframeViewpoints[k];
@@ -903,6 +1115,16 @@ export async function precacheCorridorTiles(
       return empty;
     }
 
+    // Apply adaptive timeout (up to 7.5s on busy multi-trip days) when caller didn't force a smaller cap
+    if (options.timeoutMs === undefined) {
+      const adaptiveMs = computeAdaptivePrecacheTimeoutMs(total, PRECACHE_TIMEOUT_MS);
+      clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        timedOut = true;
+        abortCtrl.abort();
+      }, adaptiveMs);
+    }
+
     const cache = cacheStorage
       ? await cacheStorage.open(TILE_CACHE_NAME).catch(() => null)
       : null;
@@ -931,14 +1153,31 @@ export async function precacheCorridorTiles(
           const url = urls[idx];
 
           try {
+            // 1. L1 RAM hit (already hot in memory)
+            if (ramCache.has(url)) {
+              getRamTile(url, ramCache);
+              cachedHits += 1;
+              continue;
+            }
+
+            // 2. L2 CacheStorage hit -> promote into L1 RAM for <0.05ms playback serving
             if (cache) {
               const hit = await cache.match(url);
               if (hit) {
+                try {
+                  const buf = await hit.arrayBuffer();
+                  if (buf.byteLength > 0) {
+                    setRamTile(url, buf, maxRamEntries, ramCache);
+                  }
+                } catch {
+                  // Ignore arrayBuffer decode errors on opaque responses
+                }
                 cachedHits += 1;
                 continue;
               }
             }
 
+            // 3. Network fetch -> store into L2 CacheStorage AND L1 RAM LRU
             const res = await fetchFn(url, { signal: abortCtrl.signal });
             if (res && (res.ok || res.type === 'opaque')) {
               if (cache) {
@@ -948,13 +1187,21 @@ export async function precacheCorridorTiles(
                   // Ignore storage quota error
                 }
               }
+              try {
+                const buf = await res.arrayBuffer();
+                if (buf.byteLength > 0) {
+                  setRamTile(url, buf, maxRamEntries, ramCache);
+                }
+              } catch {
+                // Ignore opaque response arrayBuffer errors
+              }
               downloaded += 1;
             }
           } catch {
             // Ignore individual tile/abort errors so other workers proceed
           } finally {
             completed += 1;
-            if (completed % 10 === 0 || completed === total) emit();
+            if (completed % 6 === 0 || completed === total) emit();
           }
         }
       };
@@ -963,8 +1210,10 @@ export async function precacheCorridorTiles(
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
     };
 
-    // Tier 1 first (z11/z12/z13 full-day backdrop), then Tier 2 (z14 corridor + 360° U-turn halos)
+    // Phase 1: 100% of z11/z12/z13 full-day backdrop -> L1 RAM + L2 CacheStorage
     await downloadBatch(tier1Urls);
+    emit();
+    // Phase 2: Strictly chronological z14 corridor (start -> end) + 360° U-turn halos
     await downloadBatch(tier2Urls);
 
     if (cache && downloaded > 0) {

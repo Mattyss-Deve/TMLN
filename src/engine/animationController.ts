@@ -45,6 +45,7 @@ export {
   computeCinemaCurveLeadDeg,
   computeTurnAwareForwardPaddingRatio,
   FAST_TRANSIT_THRESHOLD_MPS,
+  FORWARD_PADDING_BOTTOM_PX,
   FORWARD_PADDING_TOP_RATIO,
   GROUND_SPEED_LPF_TAU_SEC,
   HERO_ORBIT_BEARING_DEG_PER_SEC,
@@ -53,14 +54,16 @@ export {
   REGIONAL_SPRINT_THRESHOLD_MPS,
   resolveStabilizedCameraTargets,
   resolveStabilizedCameraTargetsInPlace,
+  stepPhaseLockedCameraInPlace,
   UTURN_PADDING_TOP_RATIO,
   UTURN_ZOOM_PULLBACK,
   type CameraAltitudeBand,
+  type PhaseLockedCameraOutput,
+  type PhaseLockedCameraTarget,
   type StabilizedCameraParams,
   type StabilizedCameraTarget,
 } from './springCamera';
 import {
-  computeCinemaAccelLagMeters,
   computeCinemaCurveLeadDeg,
 } from './springCamera';
 
@@ -1027,7 +1030,6 @@ export class AnimationController {
   private smoothedCraftRollDeg = 0;
   private smoothedAccelMps2 = 0;
   private smoothedBrakeIntensity = 0;
-  private smoothedCinemaAccelLagM = 0;
   private smoothedCinemaCurveLeadDeg = 0;
   private prevRawSpeedKmh = 0;
   private prevSampleTimeMs = 0;
@@ -1833,12 +1835,6 @@ export class AnimationController {
       rawSpeedKmh,
       approachingStop
     );
-    const rawCinemaAccelLagM = computeCinemaAccelLagMeters(
-      rawAccelMps2,
-      rawSpeedKmh,
-      effectiveMultiplier,
-      true
-    );
     const rawCinemaCurveLeadDeg = computeCinemaCurveLeadDeg(
       rawSignedCurvatureDeg,
       rawSpeedKmh,
@@ -1854,7 +1850,6 @@ export class AnimationController {
       this.smoothedCraftRollDeg = rawCraftRollDeg;
       this.smoothedAccelMps2 = 0;
       this.smoothedBrakeIntensity = rawBrakeIntensity;
-      this.smoothedCinemaAccelLagM = 0;
       this.smoothedCinemaCurveLeadDeg = rawCinemaCurveLeadDeg;
       this.hasSmoothed = true;
     } else {
@@ -1901,11 +1896,6 @@ export class AnimationController {
         this.smoothedBrakeIntensity,
         rawBrakeIntensity,
         1 - Math.exp(-dtRealSec * brakeRate)
-      );
-      this.smoothedCinemaAccelLagM = lerp(
-        this.smoothedCinemaAccelLagM,
-        rawCinemaAccelLagM,
-        1 - Math.exp(-dtRealSec * 4.5)
       );
       this.smoothedCinemaCurveLeadDeg = lerp(
         this.smoothedCinemaCurveLeadDeg,
@@ -1979,7 +1969,7 @@ export class AnimationController {
     f.accelMps2 = mode === 'STILL' ? 0 : this.smoothedAccelMps2;
     f.brakeIntensity = isFlightArc ? 0 : this.smoothedBrakeIntensity;
     f.isSubway = isSubway;
-    f.cinemaAccelLagM = mode === 'STILL' || isFlightArc ? 0 : this.smoothedCinemaAccelLagM;
+    f.cinemaAccelLagM = 0;
     f.cinemaCurveLeadDeg = mode === 'STILL' || isFlightArc ? 0 : this.smoothedCinemaCurveLeadDeg;
 
     // Zero-allocation O(1) Chrono-Ghost pace duel evaluation

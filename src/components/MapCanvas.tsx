@@ -19,21 +19,20 @@ import {
 } from '../engine/spaceTimeCubeLayer';
 import {
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
-  CAMERA_PITCH_SMOOTH_TIME_SEC,
-  CAMERA_ZOOM_SMOOTH_TIME_SEC,
   CINEMA_MAX_CURVE_LEAD_DEG,
-  computeCinemaAccelLagMeters,
   computeLookAheadMeters,
   computeSpeedBreathingTargets,
   computeTurnAwareForwardPaddingRatio,
   createSpringCameraState,
+  FORWARD_PADDING_BOTTOM_PX,
+  FORWARD_PADDING_TOP_RATIO,
   HERO_ORBIT_BEARING_DEG_PER_SEC,
   HERO_ORBIT_MIN_DWELL_MS,
   HERO_ORBIT_PITCH_DEG,
   offsetLatLngMeters,
   resolveStabilizedCameraTargetsInPlace,
-  stepAngleSpringInPlace,
   stepCriticalSpringInPlace,
+  stepPhaseLockedCameraInPlace,
   type FlightCameraContext,
   type StabilizedCameraTarget,
 } from '../engine/springCamera';
@@ -109,12 +108,15 @@ import {
   CHRONOMAP_PROTOCOL_PREFIX,
   extractLiveStyleTileTemplates,
   isCacheableTileUrl,
-  PRECACHE_TIMEOUT_MS,
   precacheCorridorTiles,
   registerChronomapTileProtocol,
   rewriteStyleSourcesToChronomapProtocol,
   toChronomapProtocolUrl,
+  waitForResolvedStyleTileTemplates,
 } from '../utils/tileCache';
+
+const LINE_GRADIENT_MIN_PROGRESS_DELTA = 0.0015;
+const LINE_GRADIENT_MIN_INTERVAL_MS = 1000 / 30;
 
 // Ensure MapLibre native `chronomap://` tile cache protocol is registered before any map mounts
 registerChronomapTileProtocol();
@@ -1248,8 +1250,10 @@ export function MapCanvas({
   const styleSwitchSeqRef = useRef(0);
 
   const lastTrailProgressRef = useRef<number>(-1);
+  const lastTrailPaintTimeMsRef = useRef<number>(0);
   const lastTrailMetaRef = useRef<string>('');
   const lastTrailSpeedNormRef = useRef<number>(-1);
+  const isApplyingFrameRef = useRef<boolean>(false);
   const cachedRoadLayersRef = useRef<CachedRoadLayer[]>([]);
   const cachedWaterLayersRef = useRef<CachedWaterLayer[]>([]);
   const cachedLabelLayersRef = useRef<CachedLabelLayer[]>([]);
@@ -1322,7 +1326,7 @@ export function MapCanvas({
     bottom: number;
     left: number;
     right: number;
-  }>({ top: 0, bottom: 40, left: 0, right: 0 });
+  }>({ top: 0, bottom: FORWARD_PADDING_BOTTOM_PX, left: 0, right: 0 });
 
   /**
    * Choreographed 3D Memory Focus: smoothly elevates and blooms confirmed
@@ -1488,15 +1492,24 @@ export function MapCanvas({
       const subwayConduitActive = isProRef.current && frame.isSubway;
       const metaKey = `${frame.tripId}:${effectiveStyle}:${speedGraded ? '2' : 'm'}:${curSettings.accentTheme}:${glowScale.toFixed(2)}:${curSettings.routeWidth}:${isPlayingNow ? 'p' : 's'}:${subwayConduitActive ? 'sub' : 'surf'}`;
       const metaChanged = metaKey !== lastTrailMetaRef.current;
+      const nowTrailPerf = performance.now();
+      const progressDelta = Math.abs(frame.lineProgress - lastTrailProgressRef.current);
+      const elapsedTrailMs = nowTrailPerf - lastTrailPaintTimeMsRef.current;
+      const isEndpointSnap =
+        (frame.lineProgress <= 0 || frame.lineProgress >= 1) && progressDelta > 0;
       if (
         !force &&
         !metaChanged &&
-        frame.lineProgress === lastTrailProgressRef.current
+        !isDeterministicRenderRef.current &&
+        !isEndpointSnap &&
+        (progressDelta < LINE_GRADIENT_MIN_PROGRESS_DELTA ||
+          elapsedTrailMs < LINE_GRADIENT_MIN_INTERVAL_MS)
       ) {
         return;
       }
 
       lastTrailProgressRef.current = frame.lineProgress;
+      lastTrailPaintTimeMsRef.current = nowTrailPerf;
       lastTrailMetaRef.current = metaKey;
 
       const accent = ACCENT_THEMES[curSettings.accentTheme];
@@ -1994,59 +2007,6 @@ export function MapCanvas({
         }
       }
 
-      // 3b. Direct 120Hz Pitch-Reactive 3D Transport Craft Rig, Volumetric Headlights & Brake Flares
-      const puck = puckRef.current;
-      const currentPitchDeg = typeof map.getPitch === 'function' ? map.getPitch() : 0;
-      if (puck) {
-        puck.marker.setLngLat([frame.lng, frame.lat]);
-        puck.marker.setRotation(frame.bearing);
-        puck.rig.update({
-          frame,
-          mapPitchDeg: currentPitchDeg,
-          enable3D: effectiveEnable3D,
-          mapStyle: effectiveStyle,
-          solarElevationDeg: solar.elevationDeg,
-          solarAzimuthDeg: solar.azimuthDeg,
-          shadowDxPx: craftShadowDx,
-          shadowDyPx: craftShadowDy,
-          shadowOpacity: craftShadowOpacity,
-          groundPoolOpacity: craftGroundPoolOpacity,
-          isPro: proActive,
-          enabled3DCrafts: curSettings.graphics.transportCrafts3D,
-          nowPerfMs: nowPerf,
-        });
-      }
-
-      // 3c. Direct 120Hz Translucent 3D Ghost Craft Rig & Overtake Shimmer + Light Haptic
-      const ghostPuck = ghostPuckRef.current;
-      if (ghostPuck) {
-        const showGhost = frame.ghostActive && ghostModeRef.current !== 'OFF';
-        if (showGhost) {
-          ghostPuck.marker.setLngLat([frame.ghostLng, frame.ghostLat]);
-          ghostPuck.marker.setRotation(frame.ghostBearing);
-          if (frame.ghostOvertakeSeq > lastGhostOvertakeSeqRef.current) {
-            lastGhostOvertakeSeqRef.current = frame.ghostOvertakeSeq;
-            ghostPuck.rig.triggerOvertakeShimmer(nowPerf);
-            if (!isDeterministicRenderRef.current) {
-              triggerOvertakePulse();
-              if (proActive) {
-                const gpt = map.project([frame.ghostLng, frame.ghostLat]);
-                const vw = map.getCanvas()?.clientWidth || window.innerWidth || 1;
-                triggerSpatialCue('ghost_overtake', computeScreenSpacePan(gpt.x, vw));
-              }
-            }
-          }
-        }
-        ghostPuck.rig.update({
-          visible: showGhost,
-          mode: frame.ghostMode,
-          ghostProfile: ghostModeRef.current,
-          mapPitchDeg: currentPitchDeg,
-          enable3D: effectiveEnable3D,
-          nowPerfMs: nowPerf,
-        });
-      }
-
       // 3d. Conditional 3D Space-Time Cube WebGL Sky-Beacon & Laser Plumb-Line (ZERO GPU cost when OFF)
       const cubeActive = proActive && curSettings.graphics.spaceTimeCube;
       if (cubeActive && map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
@@ -2059,7 +2019,9 @@ export function MapCanvas({
         );
       }
 
-      // 4. DJI-Style Bezier Director Camera Spline OR Critically Damped Spring-Damper Camera Physics
+      // 4. Single-Tick Phase-Locked 120Hz Camera (`map.jumpTo`) + Craft Lock (Zero-Frame Desync)
+      // Execute `map.jumpTo(...)` FIRST and update `PlayerCraft` / `GhostCraft` DOM transforms
+      // immediately afterward in the exact same `requestAnimationFrame` callback.
       if (!isStagingRef.current && !isDeterministicRenderRef.current) {
         const mode = cameraModeRef.current;
         const activeSpline = compiledSplineRef.current;
@@ -2090,248 +2052,253 @@ export function MapCanvas({
               directorOrbitAccumRef.current += pose.orbitDegPerSec * dtSec;
             }
             controller.setExternalSpeedScale(pose.speedMultiplier);
-            map.jumpTo({
-              center: [pose.lng, pose.lat],
-              zoom: pose.zoom,
-              pitch: curSettings.enable3D ? pose.pitch : 0,
-              bearing: pose.bearing,
-              padding: zeroPaddingRef.current,
-            });
+            isApplyingFrameRef.current = true;
+            try {
+              map.jumpTo({
+                center: [pose.lng, pose.lat],
+                zoom: pose.zoom,
+                pitch: curSettings.enable3D ? pose.pitch : 0,
+                bearing: pose.bearing,
+                padding: zeroPaddingRef.current,
+              });
+            } finally {
+              isApplyingFrameRef.current = false;
+            }
           }
         } else {
           controller.setExternalSpeedScale(1);
           directorLastPerfMsRef.current = null;
           directorOrbitAccumRef.current = 0;
 
-        const inCinemaDirector = cinemaModeRef.current && mode !== 'FREE';
-        if (mode === 'CHASE' || mode === 'DRONE' || inCinemaDirector) {
-          const cam = springCamRef.current;
-          if (nowPerf < cam.transitionUntilMs) {
-            cam.lastTimestampMs = nowPerf;
-          } else {
-            const isDrone = mode === 'DRONE' || inCinemaDirector;
-            const flightArcs = controller.getFlightArcs();
-            const activeArc =
-              frame.isFlightArc &&
-              frame.flightArcIndex >= 0 &&
-              frame.flightArcIndex < flightArcs.length
-                ? flightArcs[frame.flightArcIndex]
+          const inCinemaDirector = cinemaModeRef.current && mode !== 'FREE';
+          if (mode === 'CHASE' || mode === 'DRONE' || inCinemaDirector) {
+            const cam = springCamRef.current;
+            if (nowPerf < cam.transitionUntilMs) {
+              cam.lastTimestampMs = nowPerf;
+            } else {
+              const isDrone = mode === 'DRONE' || inCinemaDirector;
+              const flightArcs = controller.getFlightArcs();
+              const activeArc =
+                frame.isFlightArc &&
+                frame.flightArcIndex >= 0 &&
+                frame.flightArcIndex < flightArcs.length
+                  ? flightArcs[frame.flightArcIndex]
+                  : null;
+              const flightContext: FlightCameraContext | null = activeArc
+                ? {
+                    distanceM: activeArc.distanceM,
+                    arcProgress: frame.flightArcProgress,
+                  }
                 : null;
-            const flightContext: FlightCameraContext | null = activeArc
-              ? {
-                  distanceM: activeArc.distanceM,
-                  arcProgress: frame.flightArcProgress,
-                }
-              : null;
-            const stabilized = resolveStabilizedCameraTargetsInPlace(
-              cam,
-              {
-                speedKmh: frame.speedKmh,
-                mode: frame.mode,
-                enable3D: curSettings.enable3D,
-                isDrone,
-                speedPreset: frame.speedPreset,
-                effectiveMultiplier: frame.effectiveMultiplier,
-                activeSegmentKind: frame.activeSegment?.kind ?? null,
-                activeSegmentDistanceM: frame.activeSegment?.distanceM ?? 0,
-                flightContext,
-                uTurnProximity: frame.uTurnProximity,
-              },
-              nowPerf,
-              stabilizedTargetRef.current
-            );
-
-            // Arrival Hero Orbit: smoothly ease into 60° pitch + gentle 7°/sec orbit at major stops (dwell > 4 min)
-            const majorStopActive =
-              frame.isPlaying &&
-              !inCinemaDirector &&
-              curSettings.enable3D &&
-              proActive &&
-              curSettings.graphics.stopDioramas3D &&
-              Boolean(
-                frame.activeVisit &&
-                  frame.activeVisit.dwellDurationMs > HERO_ORBIT_MIN_DWELL_MS
+              const stabilized = resolveStabilizedCameraTargetsInPlace(
+                cam,
+                {
+                  speedKmh: frame.speedKmh,
+                  mode: frame.mode,
+                  enable3D: curSettings.enable3D,
+                  isDrone,
+                  speedPreset: frame.speedPreset,
+                  effectiveMultiplier: frame.effectiveMultiplier,
+                  activeSegmentKind: frame.activeSegment?.kind ?? null,
+                  activeSegmentDistanceM: frame.activeSegment?.distanceM ?? 0,
+                  flightContext,
+                  uTurnProximity: frame.uTurnProximity,
+                },
+                nowPerf,
+                stabilizedTargetRef.current
               );
 
-            const dtSec = cam.initialized
-              ? clamp((nowPerf - cam.lastTimestampMs) / 1000, 0.004, 0.05)
-              : 0.016;
-
-            if (majorStopActive && frame.activeVisit) {
-              if (cam.heroOrbitVisitId !== frame.activeVisit.id) {
-                cam.heroOrbitVisitId = frame.activeVisit.id;
-                cam.heroOrbitBearingOffsetDeg = 0;
-              }
-              cam.heroOrbitActive = true;
-              cam.heroOrbitBlend = clamp(cam.heroOrbitBlend + dtSec * 1.4, 0, 1);
-              cam.heroOrbitBearingOffsetDeg =
-                (cam.heroOrbitBearingOffsetDeg + HERO_ORBIT_BEARING_DEG_PER_SEC * dtSec) % 360;
-            } else {
-              cam.heroOrbitActive = false;
-              cam.heroOrbitBlend = clamp(cam.heroOrbitBlend - dtSec * 1.8, 0, 1);
-              if (cam.heroOrbitBlend <= 0.01) {
-                cam.heroOrbitVisitId = null;
-                cam.heroOrbitBearingOffsetDeg = 0;
-              }
-            }
-
-            const heroBlend = cam.heroOrbitBlend;
-            let targetZoom =
-              heroBlend > 0.01
-                ? stabilized.zoom + (15.5 - stabilized.zoom) * heroBlend
-                : stabilized.zoom;
-            let targetPitch =
-              heroBlend > 0.01 && curSettings.enable3D
-                ? stabilized.pitch + (HERO_ORBIT_PITCH_DEG - stabilized.pitch) * heroBlend
-                : stabilized.pitch;
-
-            // Cinema Chase Micro-Dynamics: spring-damped acceleration lag + ±6° look-into-turn curve lead
-            const rawLagM =
-              heroBlend > 0.05 || frame.mode === 'STILL' || frame.isFlightArc
-                ? 0
-                : computeCinemaAccelLagMeters(
-                    frame.accelMps2,
-                    frame.speedKmh,
-                    frame.effectiveMultiplier,
-                    isDrone
-                  );
-            const rawLeadDeg =
-              heroBlend > 0.05 || frame.mode === 'STILL' || frame.isFlightArc
-                ? 0
-                : clamp(
-                    frame.cinemaCurveLeadDeg,
-                    -CINEMA_MAX_CURVE_LEAD_DEG,
-                    CINEMA_MAX_CURVE_LEAD_DEG
-                  );
-
-            if (cam.initialized) {
-              stepCriticalSpringInPlace(cam.accelLagM, rawLagM, 0.36, dtSec);
-              stepCriticalSpringInPlace(cam.curveLeadDeg, rawLeadDeg, 0.34, dtSec);
-            } else {
-              cam.accelLagM.value = 0;
-              cam.accelLagM.velocity = 0;
-              cam.curveLeadDeg.value = rawLeadDeg;
-              cam.curveLeadDeg.velocity = 0;
-            }
-
-            let targetBearing =
-              frame.mode === 'STILL'
-                ? cam.bearing.value
-                : (frame.bearing + cam.curveLeadDeg.value + 360) % 360;
-
-            if (heroBlend > 0.01) {
-              targetBearing =
-                (frame.bearing + cam.heroOrbitBearingOffsetDeg + 360) % 360;
-            } else if (inCinemaDirector) {
-              const driftDeg = Math.sin((nowPerf / 25000) * Math.PI * 2) * 18;
-              const baseHeading =
-                frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
-              targetBearing = (baseHeading + driftDeg + 360) % 360;
-              if (!curSettings.enable3D) {
-                targetPitch = 0;
-              }
-            }
-
-            // Velocity-scaled look-ahead minus spring-damped acceleration lag (strictly inside pre-cached corridor)
-            const leadMeters = computeLookAheadMeters(
-              frame.speedKmh,
-              frame.mode !== 'STILL' && frame.mode !== 'FLYING',
-              frame.effectiveMultiplier
-            );
-            const netLeadMeters =
-              heroBlend > 0.05
-                ? 0
-                : Math.max(
-                    -10,
-                    (isDrone ? leadMeters * 1.15 : leadMeters) - cam.accelLagM.value
-                  );
-            const anchorLat =
-              heroBlend > 0.1 && frame.activeVisit ? frame.activeVisit.lat : frame.lat;
-            const anchorLng =
-              heroBlend > 0.1 && frame.activeVisit ? frame.activeVisit.lng : frame.lng;
-            const leadCenter =
-              netLeadMeters >= 0
-                ? offsetLatLngMeters(anchorLat, anchorLng, frame.bearing, netLeadMeters)
-                : offsetLatLngMeters(
-                    anchorLat,
-                    anchorLng,
-                    (frame.bearing + 180) % 360,
-                    -netLeadMeters
-                  );
-
-            if (!cam.initialized) {
-              cam.lng.value = leadCenter.lng;
-              cam.lng.velocity = 0;
-              cam.lat.value = leadCenter.lat;
-              cam.lat.velocity = 0;
-              cam.bearing.value = targetBearing;
-              cam.bearing.velocity = 0;
-              cam.zoom.value = targetZoom;
-              cam.zoom.velocity = 0;
-              cam.pitch.value = targetPitch;
-              cam.pitch.velocity = 0;
-              cam.lastTimestampMs = nowPerf;
-              cam.initialized = true;
-            } else {
-              cam.lastTimestampMs = nowPerf;
-
-              stepCriticalSpringInPlace(cam.lng, leadCenter.lng, 0.24, dtSec);
-              stepCriticalSpringInPlace(cam.lat, leadCenter.lat, 0.24, dtSec);
-              stepCriticalSpringInPlace(
-                cam.zoom,
-                targetZoom,
-                CAMERA_ZOOM_SMOOTH_TIME_SEC,
-                dtSec
-              );
-              stepCriticalSpringInPlace(
-                cam.pitch,
-                targetPitch,
-                CAMERA_PITCH_SMOOTH_TIME_SEC,
-                dtSec
-              );
-              if (frame.mode !== 'STILL' || inCinemaDirector || heroBlend > 0.01) {
-                stepAngleSpringInPlace(
-                  cam.bearing,
-                  targetBearing,
-                  heroBlend > 0.01
-                    ? 0.55
-                    : inCinemaDirector
-                      ? 0.65
-                      : isDrone
-                        ? 0.42
-                        : 0.48,
-                  dtSec,
-                  CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC
+              // Arrival Hero Orbit: smoothly ease into 60° pitch + gentle 7°/sec orbit at major stops (dwell > 4 min)
+              const majorStopActive =
+                frame.isPlaying &&
+                !inCinemaDirector &&
+                curSettings.enable3D &&
+                proActive &&
+                curSettings.graphics.stopDioramas3D &&
+                Boolean(
+                  frame.activeVisit &&
+                    frame.activeVisit.dwellDurationMs > HERO_ORBIT_MIN_DWELL_MS
                 );
+
+              const dtSec = cam.initialized
+                ? clamp((nowPerf - cam.lastTimestampMs) / 1000, 0.004, 0.05)
+                : 0.016;
+
+              if (majorStopActive && frame.activeVisit) {
+                if (cam.heroOrbitVisitId !== frame.activeVisit.id) {
+                  cam.heroOrbitVisitId = frame.activeVisit.id;
+                  cam.heroOrbitBearingOffsetDeg = 0;
+                }
+                cam.heroOrbitActive = true;
+                cam.heroOrbitBlend = clamp(cam.heroOrbitBlend + dtSec * 1.4, 0, 1);
+                cam.heroOrbitBearingOffsetDeg =
+                  (cam.heroOrbitBearingOffsetDeg + HERO_ORBIT_BEARING_DEG_PER_SEC * dtSec) % 360;
+              } else {
+                cam.heroOrbitActive = false;
+                cam.heroOrbitBlend = clamp(cam.heroOrbitBlend - dtSec * 1.8, 0, 1);
+                if (cam.heroOrbitBlend <= 0.01) {
+                  cam.heroOrbitVisitId = null;
+                  cam.heroOrbitBearingOffsetDeg = 0;
+                }
+              }
+
+              const heroBlend = cam.heroOrbitBlend;
+              const targetZoom =
+                heroBlend > 0.01
+                  ? stabilized.zoom + (15.5 - stabilized.zoom) * heroBlend
+                  : stabilized.zoom;
+              let targetPitch =
+                heroBlend > 0.01 && curSettings.enable3D
+                  ? stabilized.pitch + (HERO_ORBIT_PITCH_DEG - stabilized.pitch) * heroBlend
+                  : stabilized.pitch;
+
+              // Subtle ±6° look-into-turn curve lead on bearing (zero positional lag)
+              const rawLeadDeg =
+                heroBlend > 0.05 || frame.mode === 'STILL' || frame.isFlightArc
+                  ? 0
+                  : clamp(
+                      frame.cinemaCurveLeadDeg,
+                      -CINEMA_MAX_CURVE_LEAD_DEG,
+                      CINEMA_MAX_CURVE_LEAD_DEG
+                    );
+
+              if (cam.initialized) {
+                stepCriticalSpringInPlace(cam.curveLeadDeg, rawLeadDeg, 0.24, dtSec);
+              } else {
+                cam.curveLeadDeg.value = rawLeadDeg;
+                cam.curveLeadDeg.velocity = 0;
+              }
+
+              let targetBearing =
+                frame.mode === 'STILL'
+                  ? cam.bearing.value
+                  : (frame.bearing + cam.curveLeadDeg.value + 360) % 360;
+
+              if (heroBlend > 0.01) {
+                targetBearing =
+                  (frame.bearing + cam.heroOrbitBearingOffsetDeg + 360) % 360;
+              } else if (inCinemaDirector) {
+                const driftDeg = Math.sin((nowPerf / 25000) * Math.PI * 2) * 18;
+                const baseHeading =
+                  frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
+                targetBearing = (baseHeading + driftDeg + 360) % 360;
+                if (!curSettings.enable3D) {
+                  targetPitch = 0;
+                }
+              }
+
+              // Strictly phase-locked (0 ms positional lag) to player craft's exact interpolated (lng, lat)
+              const anchorLat =
+                heroBlend > 0.1 && frame.activeVisit ? frame.activeVisit.lat : frame.lat;
+              const anchorLng =
+                heroBlend > 0.1 && frame.activeVisit ? frame.activeVisit.lng : frame.lng;
+
+              stepPhaseLockedCameraInPlace(
+                cam,
+                {
+                  lng: anchorLng,
+                  lat: anchorLat,
+                  zoom: targetZoom,
+                  pitch: targetPitch,
+                  bearing: targetBearing,
+                  updateBearing:
+                    frame.mode !== 'STILL' || inCinemaDirector || heroBlend > 0.01,
+                  bearingSmoothTimeSec:
+                    heroBlend > 0.01
+                      ? 0.42
+                      : inCinemaDirector
+                        ? 0.48
+                        : isDrone
+                          ? 0.22
+                          : 0.24,
+                  maxBearingSlewDegPerSec: CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
+                },
+                nowPerf
+              );
+
+              // Moderate forward viewport padding (top: 24% of viewport, bottom: 32px)
+              const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
+              const pad = forwardPaddingRef.current;
+              const baseTopRatio = computeTurnAwareForwardPaddingRatio(frame.uTurnProximity);
+              const topRatio =
+                heroBlend > 0.01
+                  ? baseTopRatio + (0.18 - baseTopRatio) * heroBlend
+                  : baseTopRatio;
+              pad.top = Math.round(vh * topRatio);
+              pad.bottom = FORWARD_PADDING_BOTTOM_PX;
+              pad.left = 0;
+              pad.right = 0;
+
+              isApplyingFrameRef.current = true;
+              try {
+                map.jumpTo({
+                  center: [cam.lng.value, cam.lat.value],
+                  zoom: cam.zoom.value,
+                  pitch: cam.pitch.value,
+                  bearing: cam.bearing.value,
+                  padding: pad,
+                });
+              } finally {
+                isApplyingFrameRef.current = false;
               }
             }
-
-            // Turn-aware forward-look frustum padding (relaxes during U-turns and Arrival Hero Orbit)
-            const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
-            const pad = forwardPaddingRef.current;
-            const baseTopRatio = computeTurnAwareForwardPaddingRatio(frame.uTurnProximity);
-            const topRatio =
-              heroBlend > 0.01
-                ? baseTopRatio + (0.18 - baseTopRatio) * heroBlend
-                : baseTopRatio;
-            pad.top = Math.round(vh * topRatio);
-            pad.bottom = 40;
-            pad.left = 0;
-            pad.right = 0;
-
-            map.jumpTo({
-              center: [cam.lng.value, cam.lat.value],
-              zoom: cam.zoom.value,
-              pitch: cam.pitch.value,
-              bearing: cam.bearing.value,
-              padding: pad,
-            });
           }
-        }
         }
       }
 
-      // 5. Project 3D Floating Glass Stop Dioramas via map.project() at 120Hz (zero React re-renders)
+      // 4b. Single-Tick 120Hz PlayerCraft & GhostCraft CSS `translate3d(...)` Sync (post-jumpTo)
+      const currentPitchDeg = typeof map.getPitch === 'function' ? map.getPitch() : 0;
+      const puck = puckRef.current;
+      if (puck) {
+        puck.marker.setLngLat([frame.lng, frame.lat]);
+        puck.marker.setRotation(frame.bearing);
+        puck.rig.update({
+          frame,
+          mapPitchDeg: currentPitchDeg,
+          enable3D: effectiveEnable3D,
+          mapStyle: effectiveStyle,
+          solarElevationDeg: solar.elevationDeg,
+          solarAzimuthDeg: solar.azimuthDeg,
+          shadowDxPx: craftShadowDx,
+          shadowDyPx: craftShadowDy,
+          shadowOpacity: craftShadowOpacity,
+          groundPoolOpacity: craftGroundPoolOpacity,
+          isPro: proActive,
+          enabled3DCrafts: curSettings.graphics.transportCrafts3D,
+          nowPerfMs: nowPerf,
+        });
+      }
+
+      const ghostPuck = ghostPuckRef.current;
+      if (ghostPuck) {
+        const showGhost = frame.ghostActive && ghostModeRef.current !== 'OFF';
+        if (showGhost) {
+          ghostPuck.marker.setLngLat([frame.ghostLng, frame.ghostLat]);
+          ghostPuck.marker.setRotation(frame.ghostBearing);
+          if (frame.ghostOvertakeSeq > lastGhostOvertakeSeqRef.current) {
+            lastGhostOvertakeSeqRef.current = frame.ghostOvertakeSeq;
+            ghostPuck.rig.triggerOvertakeShimmer(nowPerf);
+            if (!isDeterministicRenderRef.current) {
+              triggerOvertakePulse();
+              if (proActive) {
+                const gpt = map.project([frame.ghostLng, frame.ghostLat]);
+                const vw = map.getCanvas()?.clientWidth || window.innerWidth || 1;
+                triggerSpatialCue('ghost_overtake', computeScreenSpacePan(gpt.x, vw));
+              }
+            }
+          }
+        }
+        ghostPuck.rig.update({
+          visible: showGhost,
+          mode: frame.ghostMode,
+          ghostProfile: ghostModeRef.current,
+          mapPitchDeg: currentPitchDeg,
+          enable3D: effectiveEnable3D,
+          nowPerfMs: nowPerf,
+        });
+      }
+
+      // 5. Project 3D Floating Obsidian-Glass Stop Dioramas (5 nearest within 1.2km, camera-dirty guarded)
       dioramaOverlayRef.current?.updateFrame(
         map,
         frame,
@@ -3114,6 +3081,7 @@ export function MapCanvas({
       }
 
       lastTrailProgressRef.current = -1;
+      lastTrailPaintTimeMsRef.current = 0;
       lastTrailMetaRef.current = '';
       lastSolarUpdateRef.current = null;
       styleLoadedRef.current = true;
@@ -3181,8 +3149,8 @@ export function MapCanvas({
 
         const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
         const pad = forwardPaddingRef.current;
-        pad.top = Math.round(vh * 0.34);
-        pad.bottom = 40;
+        pad.top = Math.round(vh * FORWARD_PADDING_TOP_RATIO);
+        pad.bottom = FORWARD_PADDING_BOTTOM_PX;
         pad.left = 0;
         pad.right = 0;
 
@@ -3318,9 +3286,15 @@ export function MapCanvas({
             label: 'Caching corridor map tiles...',
           });
 
-          // Stage 2a: 10-Worker 3-Tier Pyramid CacheStorage Pre-Loader
-          // (z11 + z13 full day bbox + 2-tile margin, then z14 250m-densified corridor + 2-tile halo)
-          const liveTemplates = extractLiveStyleTileTemplates(map);
+          // Stage 2a: 16-Worker L1 RAM + L2 CacheStorage Chronological Pre-Loader (v3.3.0)
+          // Waits for resolved style TileJSON templates first so zero preload requests miss cache keys.
+          const liveTemplates = await waitForResolvedStyleTileTemplates(
+            map,
+            1800,
+            stagingAbortCtrl.signal
+          );
+          if (cancelled || seq !== stagingSeqRef.current) return;
+
           await precacheCorridorTiles(
             targetTrip.waypoints,
             settingsRef.current.mapStyle,
@@ -3338,12 +3312,12 @@ export function MapCanvas({
             },
             {
               bounds: targetTrip.bounds,
+              map,
               styleSources: map.getStyle()?.sources as
                 | Record<string, unknown>
                 | undefined,
               liveTemplates,
               keyframeViewpoints: extractKeyframeViewpoints(directorKeyframesRef.current),
-              timeoutMs: PRECACHE_TIMEOUT_MS,
               signal: stagingAbortCtrl.signal,
             }
           );
@@ -3530,8 +3504,8 @@ export function MapCanvas({
 
                 const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
                 const pad = forwardPaddingRef.current;
-                pad.top = Math.round(vh * 0.34);
-                pad.bottom = 40;
+                pad.top = Math.round(vh * FORWARD_PADDING_TOP_RATIO);
+                pad.bottom = FORWARD_PADDING_BOTTOM_PX;
                 pad.left = 0;
                 pad.right = 0;
 
@@ -3644,13 +3618,13 @@ export function MapCanvas({
       pitch: settingsRef.current.enable3D ? 52 : 0,
       bearing: 0,
       maxPitch: 68,
-      fadeDuration: 80,
+      fadeDuration: 0,
       pixelRatio: Math.min(
         window.devicePixelRatio || 1,
         settingsRef.current.graphics.pixelRatioCap
       ),
       cancelPendingTileRequestsWhileZooming: false,
-      maxTileCacheSize: 4000,
+      maxTileCacheSize: 5000,
       maxTileCacheZoomLevels: 14,
       transformRequest: (url: string, resourceType?: string) => {
         if (
@@ -3690,9 +3664,9 @@ export function MapCanvas({
     map.on('rotatestart', unlockToFreeMode);
     map.on('pitchstart', unlockToFreeMode);
 
-    // Keep 3D Floating Glass Stop Dioramas smoothly projected during Free/Overview manual camera moves
+    // Keep 3D Floating Obsidian-Glass Stop Dioramas smoothly projected during Free/Overview manual moves
     const syncDioramasOnCameraMove = () => {
-      if (!styleLoadedRef.current || !tripRef.current) return;
+      if (isApplyingFrameRef.current || !styleLoadedRef.current || !tripRef.current) return;
       dioramaOverlayRef.current?.updateFrame(
         map,
         controller.getSnapshot(),
@@ -3701,6 +3675,13 @@ export function MapCanvas({
       );
     };
     map.on('move', syncDioramasOnCameraMove);
+
+    // Rewrite vector/raster TileJSON sources to `chronomap://` immediately once their concrete tiles resolve
+    const syncResolvedTileProtocol = () => {
+      if (!styleLoadedRef.current) return;
+      rewriteStyleSourcesToChronomapProtocol(map);
+    };
+    map.on('sourcedata', syncResolvedTileProtocol);
 
     map.on('error', (ev) => {
       const errObj = ev?.error as { message?: string; status?: number } | undefined;
@@ -3744,6 +3725,7 @@ export function MapCanvas({
       ghostPuckRef.current?.marker.remove();
       ghostPuckRef.current = null;
       map.off('move', syncDioramasOnCameraMove);
+      map.off('sourcedata', syncResolvedTileProtocol);
       map.remove();
       mapRef.current = null;
       if (externalMapRef.current) {
@@ -3896,6 +3878,7 @@ export function MapCanvas({
         settingsRef.current.mapStyle,
         undefined,
         {
+          map,
           styleSources: map.getStyle()?.sources as
             | Record<string, unknown>
             | undefined,
@@ -4113,7 +4096,7 @@ export function MapCanvas({
 
       const labelEl = document.createElement('div');
       labelEl.className =
-        'absolute bottom-9 left-1/2 px-2 py-1 rounded-lg bg-slate-950/85 border border-white/15 backdrop-blur-md text-[10px] font-medium text-slate-100 whitespace-nowrap shadow-xl pointer-events-none opacity-0 group-hover:opacity-100 transition-all duration-150';
+        'absolute bottom-9 left-1/2 px-2 py-1 rounded-lg bg-[#090e18]/90 border border-white/[0.14] text-[10px] font-medium text-slate-100 whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_22px_rgba(0,0,0,0.48)] pointer-events-none opacity-0 group-hover:opacity-100 transition-all duration-150';
       labelEl.style.transform = 'translate(-50%, 0)';
       labelEl.innerHTML = `<span class="font-semibold">${escapeHtml(
         displayName
@@ -4267,10 +4250,10 @@ export function MapCanvas({
         cardEl.appendChild(badge);
       }
 
-      // Floating Memory Focus caption pill (reveals smoothly on focus)
+      // Floating Memory Focus caption pill (reveals smoothly on focus, zero backdrop-filter overdraw)
       const captionEl = document.createElement('div');
       captionEl.className =
-        'absolute bottom-[118px] left-1/2 px-2 py-0.5 rounded-md bg-[#070a11]/90 border border-white/15 backdrop-blur-md text-[9px] font-mono text-slate-100 whitespace-nowrap shadow-xl pointer-events-none transition-all duration-300';
+        'absolute bottom-[118px] left-1/2 px-2 py-0.5 rounded-md bg-[#090e18]/90 border border-white/[0.14] text-[9px] font-mono text-slate-100 whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_22px_rgba(0,0,0,0.48)] pointer-events-none transition-all duration-300';
       captionEl.style.opacity = '0';
       captionEl.style.transform = 'translateX(-50%) translateY(4px)';
       captionEl.textContent = `${formatClock(stack.timestampMs).slice(0, 5)} · ${
@@ -4556,13 +4539,14 @@ export function MapCanvas({
 
         // Pre-cache all Director camera keyframe viewpoints before reel recording starts
         if (options.keyframeViewpoints && options.keyframeViewpoints.length > 0) {
-          const liveTemplates = extractLiveStyleTileTemplates(map);
+          const liveTemplates = await waitForResolvedStyleTileTemplates(map, 1200, signal);
           await precacheCorridorTiles(
             options.keyframeViewpoints.map((v) => ({ lat: v.lat, lng: v.lng })),
             targetStyle,
             undefined,
             {
               bounds,
+              map,
               styleSources: map.getStyle()?.sources as
                 | Record<string, unknown>
                 | undefined,
@@ -4798,6 +4782,7 @@ export function MapCanvas({
 
         lastSolarUpdateRef.current = null;
         lastTrailProgressRef.current = -1;
+        lastTrailPaintTimeMsRef.current = 0;
         lastTrailMetaRef.current = '';
         controller.seekToProgress(restoreProgress);
         const restoredSnap = controller.getSnapshot();
@@ -4920,7 +4905,7 @@ export function MapCanvas({
             <span className="absolute -bottom-[1px] -right-[1px] w-4 h-4 border-b-2 border-r-2 border-white/90 rounded-br-sm" />
 
             {/* Safe-Zone Framing Badge */}
-            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#070a11]/80 border border-white/15 backdrop-blur-md text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap flex items-center gap-1.5">
+            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#090e18]/90 border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
               <span>
                 SAFE ZONE · {cropGuide.aspectRatio} · {cropDimensionsLabel}

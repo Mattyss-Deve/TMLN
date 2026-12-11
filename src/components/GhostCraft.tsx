@@ -52,6 +52,7 @@ export function createGhostCraftRig(): GhostCraftRigHandle {
   const root = document.createElement('div');
   root.className = 'relative w-28 h-28 pointer-events-none select-none';
   root.style.willChange = 'transform, opacity';
+  root.style.backdropFilter = 'none';
   root.style.display = 'none';
 
   // Soft spectral halo pool underneath the ghost craft
