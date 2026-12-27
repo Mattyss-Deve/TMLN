@@ -661,7 +661,7 @@ export const StopDioramaOverlay = forwardRef<
               />
 
               {/* Grounded Footprint Aperture Dot */}
-              <div className="w-2 h-2 -mt-1 rounded-full bg-white border border-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)] pointer-events-none" />
+              <div className="w-2 h-2 -mt-1 rounded-full bg-[#F4F5F7] border border-[#38BDF8] pointer-events-none" />
             </div>
           </div>
         );

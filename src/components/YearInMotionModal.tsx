@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Crown,
   Download,
   Film,
   Loader2,
@@ -23,10 +22,9 @@ import type {
   Trip,
   UnitSystem,
 } from '../types/timeline';
-import type { ProFeatureId } from '../utils/entitlements';
 import { formatDistance, formatHours } from '../utils/format';
 import { clamp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
-import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
+import { ACCENT_THEMES } from '../utils/settings';
 import {
   getAudioStream,
   spatialFoleyEngine,
@@ -51,9 +49,7 @@ interface YearInMotionModalProps {
   units: UnitSystem;
   accentTheme: AccentThemeId;
   mapStyle: MapStyleId;
-  isPro: boolean;
   getTrip: (tripId: string, viewMode: TimelineViewMode) => Promise<Trip | null>;
-  onOpenPaywall: (feature?: ProFeatureId | null) => void;
   onNotify: (kind: 'success' | 'info' | 'error', title: string, desc?: string) => void;
 }
 
@@ -154,8 +150,7 @@ function renderMontageCanvasFrame(
   tileBitmapCache: Map<string, ImageBitmap>,
   elapsedSec: number,
   units: UnitSystem,
-  accentPrimary: string,
-  isPro: boolean
+  accentPrimary: string
 ): { activeChapter: LoadedChapterData | null; isFinale: boolean } {
   const s = Math.min(w, h) / 720;
   const isFinale = elapsedSec >= plan.finaleStartSec || chapters.length === 0;
@@ -610,16 +605,7 @@ function renderMontageCanvasFrame(
     ctx.fill();
   }
 
-  // Free tier subtle corner imprint (Pro / 7-Day Trial is 100% watermark-free)
-  if (!isPro) {
-    const label = `ChronoMap ${APP_VERSION}`;
-    ctx.font = `600 ${Math.round(13 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    const lw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(label, w - padX - lw, h - Math.round(24 * s));
-  }
-
+  // v3.4.0: All Year-in-Motion montages are 100% watermark-free.
   return { activeChapter, isFinale };
 }
 
@@ -631,9 +617,7 @@ export function YearInMotionModal({
   units,
   accentTheme,
   mapStyle,
-  isPro,
   getTrip,
-  onOpenPaywall,
   onNotify,
 }: YearInMotionModalProps) {
   const accent = ACCENT_THEMES[accentTheme];
@@ -841,10 +825,9 @@ export function YearInMotionModal({
         tileBitmapsRef.current,
         tSec,
         units,
-        accent.primary,
-        isPro
+        accent.primary
       );
-      if (isPlaying && !audioMuted && isPro) {
+      if (isPlaying && !audioMuted) {
         const mode = isFinale
           ? 'FLYING'
           : activeChapter?.chapter.modes.find((m) => m !== 'STILL') ?? 'TRANSIT';
@@ -901,7 +884,6 @@ export function YearInMotionModal({
     combinedBounds,
     units,
     accent.primary,
-    isPro,
     audioMuted,
   ]);
 
@@ -952,7 +934,7 @@ export function YearInMotionModal({
       | undefined;
 
     const foleyAudio =
-      isPro && !audioMuted && spatialFoleyEngine.isFoleyActive()
+      !audioMuted && spatialFoleyEngine.isFoleyActive()
         ? getAudioStream()
         : null;
     const audioTracks = foleyAudio?.getAudioTracks() ?? [];
@@ -999,8 +981,7 @@ export function YearInMotionModal({
           tileBitmapsRef.current,
           tSec,
           units,
-          accent.primary,
-          isPro
+          accent.primary
         );
         if (audioTracks.length > 0) {
           const mode = isFinale
@@ -1092,7 +1073,6 @@ export function YearInMotionModal({
     combinedBounds,
     units,
     accent.primary,
-    isPro,
     audioMuted,
     onNotify,
   ]);
@@ -1101,7 +1081,7 @@ export function YearInMotionModal({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md ${
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/80 animate-scrim-in ${
         isFullscreen ? 'p-0' : 'p-2.5 sm:p-5'
       }`}
       onClick={isExporting ? undefined : onClose}
@@ -1110,10 +1090,10 @@ export function YearInMotionModal({
       aria-label="Year-in-Motion 60s Hyperlapse Montage"
     >
       <div
-        className={`flex flex-col instrument-surface-strong overflow-hidden ${
+        className={`flex flex-col obsidian-sheet overflow-hidden animate-sheet-up ${
           isFullscreen
             ? 'w-full h-full rounded-none'
-            : 'w-full max-w-4xl max-h-[92vh] rounded-2xl'
+            : 'w-full max-w-4xl max-h-[92vh] rounded-[20px]'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -1173,7 +1153,7 @@ export function YearInMotionModal({
               />
 
               {isPreparing && (
-                <div className="absolute inset-0 bg-black/70 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+                <div className="absolute inset-0 bg-[#090A0C]/85 flex flex-col items-center justify-center gap-2.5 p-4 text-center">
                   <Loader2
                     className="w-6 h-6 animate-spin"
                     style={{ color: accent.primary }}
@@ -1192,7 +1172,7 @@ export function YearInMotionModal({
               )}
 
               {isExporting && (
-                <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-4 text-center">
+                <div className="absolute inset-0 bg-[#090A0C]/90 flex flex-col items-center justify-center gap-3 p-4 text-center">
                   <Sparkles className="w-6 h-6 animate-pulse" style={{ color: accent.primary }} />
                   <div className="text-xs font-semibold text-white">
                     Encoding {aspect} 60s Montage Reel ({exportPercent}%)
@@ -1384,19 +1364,9 @@ export function YearInMotionModal({
             {/* Export Aspect & Action */}
             <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <span className="text-[11px] font-medium text-[#9CA3AF]">
                   Export Reel
                 </span>
-                {!isPro && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenPaywall('year_in_motion_export')}
-                    className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-300 hover:text-amber-200"
-                  >
-                    <Crown className="w-3 h-3" />
-                    <span>Remove watermark</span>
-                  </button>
-                )}
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -1437,9 +1407,7 @@ export function YearInMotionModal({
                 }}
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>
-                  Export {aspect} Montage {isPro ? '(Clean)' : '(Free Imprint)'}
-                </span>
+                <span>Export {aspect} Montage</span>
               </button>
             </div>
 

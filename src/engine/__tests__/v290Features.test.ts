@@ -174,9 +174,9 @@ describe('v2.9.0 Offline Smart Place Intelligence & 3D Stop Dioramas', () => {
     expect(transferVisit.intelligence?.roleBadge).toBe('TRANSFER');
     expect(inferPlaceCategory(transferVisit)).toBe('transit');
 
-    // Entitlement gating: Stop Dioramas downgrade to compact Free pins when isPro === false
-    const freeSettings = sanitizeSettingsForEntitlement(DEFAULT_SETTINGS, false);
-    expect(freeSettings.graphics.stopDioramas3D).toBe(false);
+    // v3.4.0: Stop Dioramas remain unconditionally unlocked for all users
+    const retainedSettings = sanitizeSettingsForEntitlement(DEFAULT_SETTINGS, false);
+    expect(retainedSettings.graphics.stopDioramas3D).toBe(true);
   });
 });
 

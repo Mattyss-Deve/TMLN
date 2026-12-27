@@ -230,7 +230,7 @@ export function CinemaOverlay({
           }`}
           style={{ bottom: 'calc(clamp(44px, 11vh, 104px) + 14px)' }}
         >
-          <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 rounded-xl bg-black/55 backdrop-blur-md border border-white/[0.08] text-xs text-slate-100">
+          <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 rounded-[10px] bg-[#111317]/90 border border-white/[0.10] text-xs text-[#F4F5F7]">
             <span className="text-slate-300">{formatDate(frame.currentTimeMs)}</span>
             <span className="text-slate-600">•</span>
             <span className="font-medium text-white truncate max-w-[200px] sm:max-w-[260px]">

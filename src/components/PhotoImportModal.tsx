@@ -170,7 +170,7 @@ export function PhotoImportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 animate-scrim-in"
       onClick={isImporting ? undefined : onClose}
       role="dialog"
       aria-modal="true"

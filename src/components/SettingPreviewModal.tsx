@@ -1312,14 +1312,14 @@ export function SettingPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-5 bg-black/70 backdrop-blur-sm cursor-pointer"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-5 bg-black/75 cursor-pointer animate-scrim-in"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={`${meta.title} Preview`}
     >
       <div
-        className="w-full max-w-[356px] rounded-2xl border border-white/[0.14] overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.75)] backdrop-blur-2xl"
+        className="w-full max-w-[356px] rounded-[20px] border border-white/[0.12] bg-[#111317] overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.72)] animate-sheet-up"
         style={{ backgroundColor: 'rgba(10, 13, 20, 0.94)' }}
         onClick={(e) => {
           if (isSpatialFoley) {

@@ -91,7 +91,7 @@ export function createDefaultRenderConfig(
       speed: true,
       distance: true,
       modeBadge: true,
-      watermark: true,
+      watermark: false,
       photos: true,
     },
   };
@@ -720,8 +720,8 @@ function compositeStudioFrame(
     ctx.fillRect(0, 0, width, topH);
   }
 
-  if (hasTelemetry || overlays.watermark) {
-    const botH = Math.round((hasTelemetry ? 270 : 120) * s);
+  if (hasTelemetry) {
+    const botH = Math.round(270 * s);
     const botVig = ctx.createLinearGradient(0, height - botH, 0, height);
     botVig.addColorStop(0, 'rgba(7, 10, 16, 0)');
     botVig.addColorStop(0.45, 'rgba(7, 10, 16, 0.56)');
@@ -791,7 +791,7 @@ function compositeStudioFrame(
     const barH = Math.round(
       (hasTopRow && hasMetricRow ? 116 : 74) * s
     );
-    const bottomGap = Math.round((overlays.watermark ? 54 : 32) * s);
+    const bottomGap = Math.round(32 * s);
     const barY = height - barH - bottomGap;
 
     drawRoundedRect(ctx, barX, barY, barW, barH, 16 * s);
@@ -878,25 +878,8 @@ function compositeStudioFrame(
     ctx.fill();
   }
 
-  // 5. Optional ChronoMap v1.9.0 Watermark Stamp
-  if (overlays.watermark) {
-    const footerY = height - Math.round(26 * s);
-    ctx.font = `500 ${Math.round(14 * s)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('100% On-Device Studio Render', padX, footerY);
-
-    const brand = `ChronoMap ${APP_VERSION}`;
-    ctx.font = `600 ${Math.round(15 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    const brandW = ctx.measureText(brand).width;
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
-    ctx.fillText(brand, width - padX - brandW, footerY);
-
-    ctx.beginPath();
-    ctx.arc(width - padX - brandW - 11 * s, footerY, 3.2 * s, 0, Math.PI * 2);
-    ctx.fillStyle = accent.primary;
-    ctx.fill();
-  }
+  // v3.4.0: All Render Studio reels are 100% watermark-free.
+  void APP_VERSION;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -945,11 +928,7 @@ export async function runDeterministicRender({
   signal,
   onDiagnostics,
 }: DeterministicRenderRequest): Promise<RenderExportResult | null> {
-  if (!isPro) {
-    throw new Error(
-      'Render Studio video export requires ChronoMap Pro or an active 7-day trial.'
-    );
-  }
+  void isPro;
 
   const codec = selectHardwareMimeType();
   if (!codec) {
@@ -1094,7 +1073,7 @@ export async function runDeterministicRender({
 
     // Attach synchronized 3D Spatial Foley audio bus when active & supported
     const foleyAudioStream =
-      isPro && spatialFoleyEngine.isFoleyActive() ? getAudioStream() : null;
+      spatialFoleyEngine.isFoleyActive() ? getAudioStream() : null;
     const foleyAudioTracks = foleyAudioStream?.getAudioTracks() ?? [];
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getTracks()];
     let audioAttached = false;

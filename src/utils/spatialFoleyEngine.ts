@@ -362,11 +362,9 @@ export class SpatialFoleyEngine {
     }, 240);
   }
 
-  public setSettings(next: SoundSettings, isPro?: boolean): void {
+  public setSettings(next: SoundSettings, _isPro?: boolean): void {
     this.settings = { ...next };
-    if (typeof isPro === 'boolean') {
-      this.isPro = isPro;
-    }
+    this.isPro = true;
     if (!this.isFoleyActive() && this.graph && this.ctx) {
       const now = this.ctx.currentTime;
       this.graph.masterGain.gain.setTargetAtTime(0.0001, now, FOLEY_SMOOTH_TAU_SEC);
@@ -376,8 +374,8 @@ export class SpatialFoleyEngine {
     }
   }
 
-  public setEntitlement(isPro: boolean): void {
-    this.isPro = isPro;
+  public setEntitlement(_isPro: boolean): void {
+    this.isPro = true;
     if (!this.isFoleyActive() && this.graph && this.ctx) {
       const now = this.ctx.currentTime;
       this.graph.masterGain.gain.setTargetAtTime(0.0001, now, FOLEY_SMOOTH_TAU_SEC);

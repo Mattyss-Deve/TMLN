@@ -363,17 +363,8 @@ const SOLAR_STOPS: PaletteStop[] = [
  */
 export function resolveEffectiveMapStyle(
   mapStyle: MapStyleId,
-  isPro: boolean
+  _isPro = true
 ): MapStyleId {
-  if (
-    !isPro &&
-    (mapStyle === 'SATELLITE' ||
-      mapStyle === 'DYNAMIC' ||
-      mapStyle === 'clay' ||
-      mapStyle === 'lidar')
-  ) {
-    return 'DAYLIGHT';
-  }
   return mapStyle;
 }
 
@@ -430,10 +421,10 @@ export function computeValleyMistFactor(
 export function computeSolarAtmosphere(
   solar: SolarState,
   mapStyle: MapStyleId,
-  isPro = true
+  _isPro = true
 ): SolarAtmosphere {
-  const effectiveStyle = resolveEffectiveMapStyle(mapStyle, isPro);
-  const elev = !isPro && mapStyle === 'DYNAMIC' ? 45 : solar.elevationDeg;
+  const effectiveStyle = resolveEffectiveMapStyle(mapStyle, true);
+  const elev = solar.elevationDeg;
   let s0 = SOLAR_STOPS[0];
   let s1 = SOLAR_STOPS[SOLAR_STOPS.length - 1];
   let localT = 0;

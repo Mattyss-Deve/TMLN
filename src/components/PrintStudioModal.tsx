@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Crown,
   Download,
   Frame,
   Grid,
@@ -16,7 +15,6 @@ import type {
   Trip,
   UnitSystem,
 } from '../types/timeline';
-import type { ProFeatureId } from '../utils/entitlements';
 import { formatDistance } from '../utils/format';
 import {
   buildPosterDatasetFromTrips,
@@ -40,9 +38,7 @@ interface PrintStudioModalProps {
   index: TimelineSummaryIndex | null;
   units: UnitSystem;
   accentTheme: AccentThemeId;
-  isPro: boolean;
   getTrip: (tripId: string, viewMode: TimelineViewMode) => Promise<Trip | null>;
-  onOpenPaywall: (feature?: ProFeatureId | null) => void;
   onNotify: (kind: 'success' | 'info' | 'error', title: string, desc?: string) => void;
 }
 
@@ -94,9 +90,7 @@ export function PrintStudioModal({
   index,
   units,
   accentTheme,
-  isPro,
   getTrip,
-  onOpenPaywall,
   onNotify,
 }: PrintStudioModalProps) {
   const accent = ACCENT_THEMES[accentTheme];
@@ -162,8 +156,8 @@ export function PrintStudioModal({
   const resolvedTitle = customTitle.trim() || defaults.title;
   const resolvedSubtitle = customSubtitle.trim() || defaults.subtitle;
   const targetDims = useMemo(
-    () => computeSafePosterDimensions(aspect, isPro),
-    [aspect, isPro]
+    () => computeSafePosterDimensions(aspect, true),
+    [aspect]
   );
 
   // Load trips matching selected scope
@@ -236,7 +230,7 @@ export function PrintStudioModal({
           totalDistanceM: dataset.totalDistanceM,
           journeyCount: dataset.journeyCount,
           units,
-          isPro,
+          isPro: true,
           showRouteGlow,
           showStopMarkers,
           showGridCoordinates,
@@ -264,7 +258,6 @@ export function PrintStudioModal({
     resolvedSubtitle,
     dataset,
     units,
-    isPro,
     showRouteGlow,
     showStopMarkers,
     showGridCoordinates,
@@ -285,7 +278,7 @@ export function PrintStudioModal({
         totalDistanceM: dataset.totalDistanceM,
         journeyCount: dataset.journeyCount,
         units,
-        isPro,
+        isPro: true,
         showRouteGlow,
         showStopMarkers,
         showGridCoordinates,
@@ -325,7 +318,6 @@ export function PrintStudioModal({
     resolvedTitle,
     resolvedSubtitle,
     units,
-    isPro,
     showRouteGlow,
     showStopMarkers,
     showGridCoordinates,
@@ -337,14 +329,14 @@ export function PrintStudioModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/75 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-5 bg-black/75 animate-scrim-in"
       onClick={isExporting ? undefined : onClose}
       role="dialog"
       aria-modal="true"
       aria-label="4K Cartographic Print Studio"
     >
       <div
-        className="w-full max-w-5xl max-h-[92vh] flex flex-col rounded-2xl instrument-surface-strong overflow-hidden"
+        className="w-full max-w-5xl max-h-[92vh] flex flex-col rounded-[20px] obsidian-sheet overflow-hidden animate-sheet-up"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -388,7 +380,7 @@ export function PrintStudioModal({
                 className="max-w-full max-h-[60vh] w-auto h-auto block"
               />
               {(isLoadingScope || isRenderingPreview) && (
-                <div className="absolute inset-0 bg-black/55 backdrop-blur-[2px] flex items-center justify-center gap-2 text-xs text-white">
+                <div className="absolute inset-0 bg-[#090A0C]/75 flex items-center justify-center gap-2 text-xs text-white">
                   <Loader2 className="w-4 h-4 animate-spin" style={{ color: accent.primary }} />
                   <span>
                     {isLoadingScope ? 'Gathering trajectories...' : 'Compositing print...'}
@@ -655,19 +647,8 @@ export function PrintStudioModal({
               </button>
             </div>
 
-            {/* Export / Pro 4K Action */}
+            {/* 4K Export Action */}
             <div className="space-y-2">
-              {!isPro && (
-                <button
-                  type="button"
-                  onClick={() => onOpenPaywall('print_studio_4k')}
-                  className="w-full px-3 py-1.5 rounded-lg border border-amber-400/35 bg-amber-500/10 text-amber-200 text-[11px] font-medium flex items-center justify-center gap-1.5 hover:bg-amber-500/20"
-                >
-                  <Crown className="w-3.5 h-3.5" />
-                  <span>Unlock 4K Archival Prints (2880×3840)</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 disabled={isExporting || isLoadingScope || dataset.routes.length === 0}

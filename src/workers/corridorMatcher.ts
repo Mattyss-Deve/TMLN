@@ -737,15 +737,12 @@ export function formatSplitDelta(deltaSeconds: number): string {
 export function selectGhostTableForMode(
   matchResult: CorridorMatchResult | null,
   mode: GhostMode,
-  isPro: boolean
+  _isPro = true
 ): GhostPaceTable | null {
   if (!matchResult || matchResult.matchCount === 0 || mode === 'OFF') {
     return null;
   }
   if (mode === 'AVG') {
-    return matchResult.avgGhost;
-  }
-  if (!isPro) {
     return matchResult.avgGhost;
   }
   if (mode === 'BEST') {

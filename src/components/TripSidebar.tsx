@@ -1,26 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
   Camera,
   Check,
   ChevronDown,
-  ChevronUp,
-  Compass,
-  Database,
-  Film,
-  Flame,
-  Frame,
-  Image as ImageIcon,
-  Layers,
+  ChevronLeft,
   Loader2,
-  MapPin,
   Pencil,
   Play,
-  Plus,
   Search,
-  Sparkles,
   Star,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -42,14 +32,10 @@ import {
 } from '../utils/format';
 import { MODE_COLORS, MODE_LABELS } from '../utils/geo';
 import { resolveVisitDisplayName } from '../utils/geocoder';
-import { triggerCrownTick } from '../utils/haptics';
 import {
   groupPhotoPinsIntoStacks,
   resolveDayCoverPin,
 } from '../utils/photoStore';
-import { computeSeasonState } from '../utils/seasons';
-import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
-import { playScrubberTick, unlockAudioContext } from '../utils/soundEngine';
 import {
   getDayMetaKey,
   isDayDeleted,
@@ -60,14 +46,50 @@ import {
   ModeIcon,
   SUBTYPE_COLORS,
   SUBTYPE_LABELS,
-  SubtypeIcon,
 } from './ModeIcon';
-import { SeasonBadge } from './SeasonBadge';
 
-const SLOT_HEIGHT = 56;
-const WHEEL_WINDOW_RADIUS = 55;
+export const DAY_ROW_HEIGHT = 76;
+export const VIRTUAL_OVERSCAN = 6;
 
-type DiscoveryFilter = 'ALL' | 'FAVORITES' | 'ON_THIS_DAY' | 'LONGEST';
+export interface VirtualWindowRange {
+  startIndex: number;
+  endIndex: number;
+  totalHeight: number;
+  offsetY: number;
+}
+
+/**
+ * Pure O(1) virtual window calculator for the 120Hz full-width Day Feed.
+ * Renders only visible rows plus `overscan` items above and below.
+ */
+export function computeVirtualWindow(
+  totalCount: number,
+  scrollTop: number,
+  viewportHeight: number,
+  rowHeight = DAY_ROW_HEIGHT,
+  overscan = VIRTUAL_OVERSCAN
+): VirtualWindowRange {
+  if (totalCount <= 0 || rowHeight <= 0) {
+    return { startIndex: 0, endIndex: -1, totalHeight: 0, offsetY: 0 };
+  }
+  const safeTop = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0);
+  const safeViewport = Math.max(
+    rowHeight,
+    Number.isFinite(viewportHeight) ? viewportHeight : rowHeight * 8
+  );
+  const visibleStart = Math.floor(safeTop / rowHeight);
+  const visibleCount = Math.ceil(safeViewport / rowHeight);
+  const startIndex = Math.max(0, visibleStart - overscan);
+  const endIndex = Math.min(totalCount - 1, visibleStart + visibleCount + overscan);
+  return {
+    startIndex,
+    endIndex,
+    totalHeight: totalCount * rowHeight,
+    offsetY: startIndex * rowHeight,
+  };
+}
+
+type DiscoveryFilter = 'ALL' | 'FAVORITES' | 'LONGEST' | 'ON_THIS_DAY';
 
 interface TripSidebarProps {
   isOpen: boolean;
@@ -91,11 +113,6 @@ interface TripSidebarProps {
   units: UnitSystem;
   accentTheme: AccentThemeId;
   seasonOverride: SeasonOverride;
-  isPro?: boolean;
-  showHeatmap: boolean;
-  onOpenStatsModal: () => void;
-  onOpenYearInMotion?: () => void;
-  onOpenPrintStudio?: () => void;
   userDaysMeta: UserDaysMetadata;
   onToggleFavorite: (item: TripSummary) => void;
   onRenameDay: (item: TripSummary, nextTitle: string) => void;
@@ -130,7 +147,7 @@ function SidebarPhotoThumb({
   }, [blob]);
 
   if (!url) {
-    return <div className={`bg-slate-900/90 ${className}`} />;
+    return <div className={`bg-[#181B20] ${className}`} />;
   }
 
   return <img src={url} alt={alt} className={className} loading="lazy" />;
@@ -144,99 +161,130 @@ function getTodayMonthDay(): string {
 }
 
 function parseDateParts(dateKey: string): {
-  monthShort: string;
-  dayNum: string;
-  weekdayShort: string;
-  yearShort: string;
+  dayPadded: string;
+  monthUpper: string;
+  weekdayUpper: string;
+  fullDateLabel: string;
 } {
   const parts = dateKey.split('-');
   if (parts.length !== 3) {
-    return { monthShort: dateKey, dayNum: '', weekdayShort: '', yearShort: '' };
+    return {
+      dayPadded: '--',
+      monthUpper: dateKey,
+      weekdayUpper: '',
+      fullDateLabel: dateKey,
+    };
   }
   const y = Number(parts[0]);
   const m = Number(parts[1]);
   const d = Number(parts[2]);
   const local = new Date(y, m - 1, d);
   return {
-    monthShort: local.toLocaleDateString(undefined, { month: 'short' }),
-    dayNum: String(d),
-    weekdayShort: local.toLocaleDateString(undefined, { weekday: 'short' }),
-    yearShort: String(y).slice(-2),
+    dayPadded: String(d).padStart(2, '0'),
+    monthUpper: local
+      .toLocaleDateString(undefined, { month: 'short' })
+      .toUpperCase(),
+    weekdayUpper: local
+      .toLocaleDateString(undefined, { weekday: 'short' })
+      .toUpperCase(),
+    fullDateLabel: local.toLocaleDateString(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }),
   };
 }
 
-function formatCompactYearMonth(ym: string): string {
+function formatMonthLabel(ym: string): string {
   const parts = ym.split('-');
   if (parts.length !== 2) return ym;
   const local = new Date(Number(parts[0]), Number(parts[1]) - 1, 1);
-  const mon = local.toLocaleDateString(undefined, { month: 'short' });
-  return `${mon} '${parts[0].slice(-2)}`;
-}
-
-function formatFullReadableDate(dateKey: string, fallback: string): string {
-  const parts = dateKey.split('-');
-  if (parts.length !== 3) return fallback;
-  const y = Number(parts[0]);
-  const m = Number(parts[1]);
-  const d = Number(parts[2]);
-  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
-    return fallback;
-  }
-  const local = new Date(y, m - 1, d);
-  return local.toLocaleDateString(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
-
-function computeWheelRowMetrics(absDist: number): { opacity: number; scale: number } {
-  if (absDist <= 0.08) {
-    return { opacity: 1, scale: 1.04 };
-  }
-  if (absDist <= 1) {
-    const t = (absDist - 0.08) / 0.92;
-    return {
-      opacity: 1 - t * (1 - 0.78),
-      scale: 1.04 - t * (1.04 - 0.95),
-    };
-  }
-  if (absDist <= 2) {
-    const t = absDist - 1;
-    return {
-      opacity: 0.78 - t * (0.78 - 0.55),
-      scale: 0.95 - t * (0.95 - 0.88),
-    };
-  }
-  const t = Math.min(1, absDist - 2);
-  return {
-    opacity: 0.55 - t * (0.55 - 0.36),
-    scale: 0.88 - t * (0.88 - 0.82),
-  };
+  return local.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
 }
 
 /**
- * Crisp SVG Area Mini-Map Preview rendered inside the Live Day Inspector Card:
- * Projects downsampled route polylines with cos(lat) aspect correction, start/end
- * markers, visit pins, fine coordinate grid, and bounding neighborhood context.
+ * Subtle deterministic inline SVG route sparkline for each row in the virtualized
+ * Day Feed (zero worker latency, zero allocation churn, clean minimalist geometry).
  */
-function DayAreaMiniMap({
+function RouteSparkline({
+  seedKey,
+  segmentCount,
+  isActive,
+}: {
+  seedKey: string;
+  segmentCount: number;
+  isActive: boolean;
+}) {
+  const pathD = useMemo(() => {
+    let h = 2166136261;
+    for (let i = 0; i < seedKey.length; i++) {
+      h ^= seedKey.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const pts: Array<[number, number]> = [];
+    const steps = Math.max(4, Math.min(7, segmentCount + 2));
+    for (let i = 0; i < steps; i++) {
+      h ^= h << 13;
+      h ^= h >>> 17;
+      h ^= h << 5;
+      const t = i / (steps - 1);
+      const x = 3 + t * 38;
+      const jitter = ((h >>> 0) % 1000) / 1000;
+      const y = 4 + jitter * 18;
+      pts.push([Number(x.toFixed(1)), Number(y.toFixed(1))]);
+    }
+    let d = `M ${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [px, py] = pts[i - 1];
+      const [cx, cy] = pts[i];
+      const mx = Number(((px + cx) / 2).toFixed(1));
+      const my = Number(((py + cy) / 2).toFixed(1));
+      d += ` Q ${px} ${py}, ${mx} ${my}`;
+    }
+    const last = pts[pts.length - 1];
+    d += ` L ${last[0]} ${last[1]}`;
+    return d;
+  }, [seedKey, segmentCount]);
+
+  return (
+    <svg
+      width="44"
+      height="26"
+      viewBox="0 0 44 26"
+      className="shrink-0 hidden xs:block sm:block"
+      aria-hidden="true"
+    >
+      <path
+        d={pathD}
+        fill="none"
+        stroke={isActive ? '#38BDF8' : 'rgba(156, 163, 175, 0.45)'}
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Full-width editorial route preview map for View 2 (Day Detail Sheet).
+ * Zero raw lat/lng coordinates, zero neon glows.
+ */
+function DayDetailPreviewMap({
   preview,
   loading,
-  accentColor,
   nicknames,
   geocodeCache,
 }: {
   preview: TripPreviewData | null;
   loading: boolean;
-  accentColor: string;
   nicknames: Record<string, string>;
   geocodeCache: Record<string, string>;
 }) {
-  const W = 280;
-  const H = 136;
-  const PAD = 18;
+  const W = 380;
+  const H = 186;
+  const PAD = 22;
 
   const projected = useMemo(() => {
     if (!preview) return null;
@@ -268,7 +316,15 @@ function DayAreaMiniMap({
           .join(' ');
         return { mode: pl.mode, d, color: MODE_COLORS[pl.mode] };
       })
-      .filter((p): p is { mode: TripPreviewData['polylines'][number]['mode']; d: string; color: string } => p !== null);
+      .filter(
+        (
+          p
+        ): p is {
+          mode: TripPreviewData['polylines'][number]['mode'];
+          d: string;
+          color: string;
+        } => p !== null
+      );
 
     const startPt = preview.startCoord
       ? project(preview.startCoord[0], preview.startCoord[1])
@@ -287,176 +343,113 @@ function DayAreaMiniMap({
       };
     });
 
-    const contextLabel =
+    const caption =
       visits.length >= 2
         ? `${visits[0].label} → ${visits[visits.length - 1].label}`
         : visits.length === 1
           ? visits[0].label
-          : 'Route corridor';
+          : 'Route overview';
 
-    return { paths, startPt, endPt, visits, contextLabel };
+    return { paths, startPt, endPt, visits, caption };
   }, [preview, nicknames, geocodeCache]);
 
   return (
-    <div className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#060911]">
+    <div className="relative rounded-[14px] overflow-hidden border border-white/[0.08] bg-[#0B0D11]">
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-[132px] sm:h-[144px] block"
+        className="w-full h-[180px] sm:h-[200px] block"
         role="img"
-        aria-label="Route area mini-map preview"
+        aria-label="Route preview map"
       >
-        <defs>
-          <radialGradient id="minimap-vig" cx="50%" cy="50%" r="72%">
-            <stop offset="0%" stopColor="#0f172a" stopOpacity="0.45" />
-            <stop offset="100%" stopColor="#050810" stopOpacity="0.95" />
-          </radialGradient>
-          <filter id="minimap-glow" x="-25%" y="-25%" width="150%" height="150%">
-            <feGaussianBlur stdDeviation="2.4" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
+        <rect width={W} height={H} fill="#0B0D11" />
 
-        <rect width={W} height={H} fill="url(#minimap-vig)" />
-
-        {/* Subtle cartographic graticule */}
-        {[34, 68, 102].map((y) => (
+        {/* Subtle editorial cartographic hairlines */}
+        {[46, 93, 140].map((y) => (
           <line
             key={`h-${y}`}
             x1="0"
             y1={y}
             x2={W}
             y2={y}
-            stroke="rgba(148,163,184,0.08)"
-            strokeWidth="0.75"
+            stroke="rgba(255,255,255,0.04)"
+            strokeWidth="1"
           />
         ))}
-        {[56, 112, 168, 224].map((x) => (
+        {[76, 152, 228, 304].map((x) => (
           <line
             key={`v-${x}`}
             x1={x}
             y1="0"
             x2={x}
             y2={H}
-            stroke="rgba(148,163,184,0.08)"
-            strokeWidth="0.75"
+            stroke="rgba(255,255,255,0.04)"
+            strokeWidth="1"
           />
         ))}
 
-        {/* Route polylines */}
+        {/* Clean Crisp Route Polylines (zero glow filter) */}
         {projected &&
           projected.paths.map((p, idx) => (
-            <g key={`${p.mode}-${idx}`}>
-              <path
-                d={p.d}
-                fill="none"
-                stroke={p.color}
-                strokeWidth="5"
-                strokeOpacity="0.24"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d={p.d}
-                fill="none"
-                stroke={p.color}
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                filter="url(#minimap-glow)"
-              />
-            </g>
+            <path
+              key={`${p.mode}-${idx}`}
+              d={p.d}
+              fill="none"
+              stroke={p.color}
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           ))}
 
-        {/* Visit pins */}
+        {/* Stop Dots */}
         {projected &&
           projected.visits.map((v) => (
-            <g key={v.id}>
-              <circle
-                cx={v.x}
-                cy={v.y}
-                r="4.2"
-                fill="rgba(52, 211, 153, 0.22)"
-              />
-              <circle
-                cx={v.x}
-                cy={v.y}
-                r="2.1"
-                fill="#e2e8f0"
-                stroke="#060911"
-                strokeWidth="0.9"
-              />
-            </g>
+            <circle
+              key={v.id}
+              cx={v.x}
+              cy={v.y}
+              r="2.8"
+              fill="#F4F5F7"
+              stroke="#0B0D11"
+              strokeWidth="1.2"
+            />
           ))}
 
-        {/* Start & End markers */}
+        {/* Origin & Destination Markers */}
         {projected?.startPt && (
-          <g>
-            <circle
-              cx={projected.startPt[0]}
-              cy={projected.startPt[1]}
-              r="5.5"
-              fill="rgba(16, 185, 129, 0.28)"
-            />
-            <circle
-              cx={projected.startPt[0]}
-              cy={projected.startPt[1]}
-              r="3"
-              fill="#34d399"
-              stroke="#ffffff"
-              strokeWidth="1.1"
-            />
-          </g>
+          <circle
+            cx={projected.startPt[0]}
+            cy={projected.startPt[1]}
+            r="4"
+            fill="#34D399"
+            stroke="#0B0D11"
+            strokeWidth="1.5"
+          />
         )}
         {projected?.endPt && (
-          <g>
-            <circle
-              cx={projected.endPt[0]}
-              cy={projected.endPt[1]}
-              r="5.5"
-              fill={`${accentColor}38`}
-            />
-            <circle
-              cx={projected.endPt[0]}
-              cy={projected.endPt[1]}
-              r="3"
-              fill={accentColor}
-              stroke="#ffffff"
-              strokeWidth="1.1"
-            />
-          </g>
+          <circle
+            cx={projected.endPt[0]}
+            cy={projected.endPt[1]}
+            r="4"
+            fill="#38BDF8"
+            stroke="#0B0D11"
+            strokeWidth="1.5"
+          />
         )}
-
-        {/* Tiny compass N mark */}
-        <text
-          x={W - 11}
-          y={14}
-          textAnchor="middle"
-          fontSize="7.5"
-          fontFamily="monospace"
-          fill="rgba(148,163,184,0.6)"
-        >
-          N
-        </text>
       </svg>
 
-      {/* Clean Full-Width Route Label Caption (no raw coordinates) */}
-      <div className="absolute inset-x-0 bottom-0 px-3 pt-5 pb-2 bg-gradient-to-t from-[#050810]/95 via-[#050810]/70 to-transparent">
-        <div className="w-full truncate text-[11.5px] text-slate-100 font-medium">
+      {/* Clean Origin -> Destination Caption */}
+      <div className="absolute inset-x-0 bottom-0 px-3.5 pt-6 pb-2.5 bg-gradient-to-t from-[#0B0D11] via-[#0B0D11]/80 to-transparent">
+        <div className="text-[12px] font-medium text-[#F4F5F7] truncate">
           {loading && !projected
             ? 'Loading route preview...'
-            : projected?.contextLabel || 'Route corridor'}
+            : projected?.caption || 'Route overview'}
         </div>
       </div>
 
       {loading && !projected && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#060911]/55">
-          <Loader2
-            className="w-4 h-4 animate-spin"
-            style={{ color: accentColor }}
-          />
+        <div className="absolute inset-0 flex items-center justify-center bg-[#0B0D11]/55">
+          <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8]" strokeWidth={1.5} />
         </div>
       )}
     </div>
@@ -480,13 +473,6 @@ export function TripSidebar({
   parseStage,
   onCancelParse,
   units,
-  accentTheme,
-  seasonOverride,
-  isPro = true,
-  showHeatmap,
-  onOpenStatsModal,
-  onOpenYearInMotion,
-  onOpenPrintStudio,
   userDaysMeta,
   onToggleFavorite,
   onRenameDay,
@@ -496,55 +482,66 @@ export function TripSidebar({
   isRestoringCache,
   photoPins,
   dayCoverPhotoIds,
-  pendingPhotoCount,
-  onOpenPhotoImport,
   onSelectPhotoStack,
 }: TripSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const wheelRef = useRef<HTMLDivElement>(null);
+  const feedScrollRef = useRef<HTMLDivElement>(null);
   const previewCacheRef = useRef<Map<string, TripPreviewData>>(new Map());
   const previewReqSeqRef = useRef(0);
-  const lastWheelIndexRef = useRef<number>(-1);
-  const scrollRafRef = useRef<number | null>(null);
-  const programmaticScrollRef = useRef(false);
+  const deleteTimerRef = useRef<number | null>(null);
 
-  const [isDragging, setIsDragging] = useState(false);
   const [discoveryFilter, setDiscoveryFilter] = useState<DiscoveryFilter>('ALL');
   const [monthFilter, setMonthFilter] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [inspectedIdx, setInspectedIdx] = useState(0);
-  const [scrollFloat, setScrollFloat] = useState(0);
-  const [wheelViewportHeight, setWheelViewportHeight] = useState(320);
+  // Virtualized scroll state
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(520);
+  const scrollRafRef = useRef<number | null>(null);
+
+  // View 2: Full-width Day Detail Sheet state
+  const [detailItemId, setDetailItemId] = useState<string | null>(null);
   const [activePreview, setActivePreview] = useState<TripPreviewData | null>(null);
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
-
-  // Inline rename & 2-tap delete confirm state
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
-  const deleteTimerRef = useRef<number | null>(null);
 
-  const accent = ACCENT_THEMES[accentTheme];
   const todayMonthDay = useMemo(() => getTodayMonthDay(), []);
 
-  const photoCountByDay = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const pin of photoPins) {
-      if (pin.status === 'discarded') continue;
-      map.set(pin.dayId, (map.get(pin.dayId) ?? 0) + 1);
+  // Reset detail sheet when drawer closes or index changes
+  useEffect(() => {
+    if (!isOpen) {
+      setDetailItemId(null);
+      setIsEditingTitle(false);
+      setPendingDeleteKey(null);
     }
-    return map;
-  }, [photoPins]);
+  }, [isOpen]);
 
-  // Clear preview cache when a new timeline index is loaded
   useEffect(() => {
     previewCacheRef.current.clear();
     setActivePreview(null);
+    setDetailItemId(null);
   }, [index]);
 
-  // Active non-deleted list with custom user titles resolved
+  // Escape key closes Detail first, then Sheet
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (detailItemId) {
+          setDetailItemId(null);
+        } else {
+          onToggleOpen();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, detailItemId, onToggleOpen]);
+
+  // Active non-deleted list with custom titles resolved
   const activeList: TripSummary[] = useMemo(() => {
     if (!index) return [];
     const raw = viewMode === 'DAY' ? index.days : index.journeys;
@@ -558,15 +555,13 @@ export function TripSidebar({
       });
   }, [index, viewMode, userDaysMeta]);
 
-  const discoveryCounts = useMemo(() => {
-    let favorites = 0;
-    let onThisDay = 0;
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
     for (const item of activeList) {
-      if (isDayFavorite(userDaysMeta, item)) favorites++;
-      if (item.dateKey.slice(5) === todayMonthDay) onThisDay++;
+      if (item.yearMonth) set.add(item.yearMonth);
     }
-    return { favorites, onThisDay };
-  }, [activeList, userDaysMeta, todayMonthDay]);
+    return Array.from(set).sort((a, b) => (a < b ? 1 : -1));
+  }, [activeList]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -607,45 +602,27 @@ export function TripSidebar({
     searchQuery,
   ]);
 
-  const scrollToWheelIndex = useCallback(
-    (targetIdx: number, behavior: ScrollBehavior = 'smooth', fireHaptic = false) => {
-      const clamped = Math.max(0, Math.min(filteredItems.length - 1, targetIdx));
-      setInspectedIdx(clamped);
-      setScrollFloat(clamped);
-      if (fireHaptic && clamped !== lastWheelIndexRef.current) {
-        unlockAudioContext();
-        triggerCrownTick();
-        playScrubberTick();
-      }
-      lastWheelIndexRef.current = clamped;
-
-      const el = wheelRef.current;
-      if (el) {
-        programmaticScrollRef.current = true;
-        el.scrollTo({ top: clamped * SLOT_HEIGHT, behavior });
-        window.setTimeout(() => {
-          programmaticScrollRef.current = false;
-        }, behavior === 'smooth' ? 280 : 40);
-      }
-    },
-    [filteredItems.length]
+  const detailItem = useMemo(
+    () =>
+      detailItemId
+        ? filteredItems.find((it) => it.id === detailItemId) ??
+          activeList.find((it) => it.id === detailItemId) ??
+          null
+        : null,
+    [detailItemId, filteredItems, activeList]
   );
 
-  // Measure wheel viewport height precisely via ResizeObserver so center spacer
-  // aligns item idx dead-on inside the fixed center reticle at scrollTop = idx * SLOT_HEIGHT
+  // Measure virtualized scroll viewport
   useEffect(() => {
     if (!isOpen) return;
-    const el = wheelRef.current;
+    const el = feedScrollRef.current;
     if (!el) return;
-
     const measure = () => {
-      const h = el.clientHeight;
-      if (h > 0) {
-        setWheelViewportHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+      if (el.clientHeight > 0) {
+        setViewportHeight(el.clientHeight);
       }
     };
     measure();
-
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(measure);
       ro.observe(el);
@@ -655,118 +632,24 @@ export function TripSidebar({
     return () => window.removeEventListener('resize', measure);
   }, [isOpen, filteredItems.length]);
 
-  // Sync wheel position when drawer opens, resizes, or filter/list changes
+  // Reset scroll when filters change
   useEffect(() => {
-    if (!isOpen || filteredItems.length === 0) return;
-    const matchIdx = selectedTripId
-      ? filteredItems.findIndex((it) => it.id === selectedTripId)
-      : -1;
-    const nextIdx =
-      matchIdx >= 0
-        ? matchIdx
-        : Math.min(inspectedIdx, Math.max(0, filteredItems.length - 1));
-    scrollToWheelIndex(nextIdx, 'auto', false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    isOpen,
-    wheelViewportHeight,
-    viewMode,
-    discoveryFilter,
-    monthFilter,
-    filteredItems.length,
-  ]);
-
-  const clampedIdx =
-    filteredItems.length > 0
-      ? Math.max(0, Math.min(filteredItems.length - 1, inspectedIdx))
-      : 0;
-  const inspectedItem = filteredItems[clampedIdx] ?? null;
-  const inspectedMetaKey = inspectedItem ? getDayMetaKey(inspectedItem) : null;
-
-  // Reset inline edit & delete confirmation when inspected day changes
-  useEffect(() => {
-    setIsEditingTitle(false);
-    setPendingDeleteKey(null);
-    if (deleteTimerRef.current !== null) {
-      window.clearTimeout(deleteTimerRef.current);
-      deleteTimerRef.current = null;
+    const el = feedScrollRef.current;
+    if (el) {
+      el.scrollTop = 0;
     }
-  }, [inspectedItem?.id]);
+    setScrollTop(0);
+  }, [viewMode, discoveryFilter, monthFilter, searchQuery]);
 
-  // Fetch lightweight preview coordinates + mode subtype breakdown for Live Day Inspector
-  useEffect(() => {
-    if (!isOpen || !inspectedItem) {
-      setActivePreview(null);
-      setIsLoadingPreview(false);
-      return;
-    }
-
-    const cacheKey = `${inspectedItem.viewMode}:${inspectedItem.id}`;
-    const cached = previewCacheRef.current.get(cacheKey);
-    if (cached) {
-      setActivePreview(cached);
-      setIsLoadingPreview(false);
-      return;
-    }
-
-    const reqSeq = ++previewReqSeqRef.current;
-    setIsLoadingPreview(true);
-
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const preview = await onGetTripPreview(
-            inspectedItem.id,
-            inspectedItem.viewMode
-          );
-          if (reqSeq !== previewReqSeqRef.current) return;
-          if (preview) {
-            previewCacheRef.current.set(cacheKey, preview);
-          }
-          setActivePreview(preview);
-        } catch {
-          if (reqSeq === previewReqSeqRef.current) {
-            setActivePreview(null);
-          }
-        } finally {
-          if (reqSeq === previewReqSeqRef.current) {
-            setIsLoadingPreview(false);
-          }
-        }
-      })();
-    }, 35);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [isOpen, inspectedItem, onGetTripPreview]);
-
-  const handleWheelScroll = useCallback(() => {
-    const el = wheelRef.current;
-    if (!el || filteredItems.length === 0) return;
-
+  const handleFeedScroll = useCallback(() => {
+    const el = feedScrollRef.current;
+    if (!el) return;
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
-      const curTop = el.scrollTop;
-      const floatIdx = curTop / SLOT_HEIGHT;
-      const nearest = Math.max(
-        0,
-        Math.min(filteredItems.length - 1, Math.round(floatIdx))
-      );
-
-      setScrollFloat(floatIdx);
-      if (nearest !== lastWheelIndexRef.current) {
-        if (!programmaticScrollRef.current && lastWheelIndexRef.current !== -1) {
-          unlockAudioContext();
-          triggerCrownTick();
-          playScrubberTick();
-        }
-        lastWheelIndexRef.current = nearest;
-        setInspectedIdx(nearest);
-      }
+      setScrollTop(el.scrollTop);
     });
-  }, [filteredItems.length]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -779,6 +662,74 @@ export function TripSidebar({
     };
   }, []);
 
+  // Load route preview when View 2 (Day Detail) opens
+  useEffect(() => {
+    if (!isOpen || !detailItem) {
+      setActivePreview(null);
+      setIsLoadingPreview(false);
+      return;
+    }
+
+    setIsEditingTitle(false);
+    setPendingDeleteKey(null);
+
+    const cacheKey = `${detailItem.viewMode}:${detailItem.id}`;
+    const cached = previewCacheRef.current.get(cacheKey);
+    if (cached) {
+      setActivePreview(cached);
+      setIsLoadingPreview(false);
+      return;
+    }
+
+    const reqSeq = ++previewReqSeqRef.current;
+    setIsLoadingPreview(true);
+
+    void (async () => {
+      try {
+        const preview = await onGetTripPreview(detailItem.id, detailItem.viewMode);
+        if (reqSeq !== previewReqSeqRef.current) return;
+        if (preview) {
+          previewCacheRef.current.set(cacheKey, preview);
+        }
+        setActivePreview(preview);
+      } catch {
+        if (reqSeq === previewReqSeqRef.current) {
+          setActivePreview(null);
+        }
+      } finally {
+        if (reqSeq === previewReqSeqRef.current) {
+          setIsLoadingPreview(false);
+        }
+      }
+    })();
+  }, [isOpen, detailItem, onGetTripPreview]);
+
+  const detailDayPhotoStacks = useMemo(() => {
+    if (!detailItem) return [];
+    const matching = photoPins.filter(
+      (p) => p.dayId === detailItem.dateKey && p.status !== 'discarded'
+    );
+    return groupPhotoPinsIntoStacks(matching);
+  }, [detailItem, photoPins]);
+
+  const detailCoverPin = useMemo(() => {
+    if (!detailItem) return null;
+    return resolveDayCoverPin(detailItem.dateKey, photoPins, dayCoverPhotoIds);
+  }, [detailItem, photoPins, dayCoverPhotoIds]);
+
+  const virtualWindow = useMemo(
+    () => computeVirtualWindow(filteredItems.length, scrollTop, viewportHeight),
+    [filteredItems.length, scrollTop, viewportHeight]
+  );
+
+  const visibleRows = useMemo(() => {
+    if (virtualWindow.endIndex < virtualWindow.startIndex) return [];
+    return filteredItems.slice(
+      virtualWindow.startIndex,
+      virtualWindow.endIndex + 1
+    );
+  }, [filteredItems, virtualWindow.startIndex, virtualWindow.endIndex]);
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -787,1057 +738,738 @@ export function TripSidebar({
     }
   };
 
-  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      onFileSelected(file);
-    }
-  };
-
   const commitTitleRename = () => {
-    if (!inspectedItem) return;
-    onRenameDay(inspectedItem, titleDraft);
+    if (!detailItem) return;
+    onRenameDay(detailItem, titleDraft);
     setIsEditingTitle(false);
   };
 
-  const handleDeleteTap = () => {
-    if (!inspectedItem || !inspectedMetaKey) return;
-    if (pendingDeleteKey === inspectedMetaKey) {
-      if (deleteTimerRef.current !== null) {
-        window.clearTimeout(deleteTimerRef.current);
-        deleteTimerRef.current = null;
-      }
+  const handleDeleteTap = (item: TripSummary) => {
+    const key = getDayMetaKey(item);
+    if (pendingDeleteKey === key) {
       setPendingDeleteKey(null);
-      onDeleteDay(inspectedItem);
-    } else {
-      setPendingDeleteKey(inspectedMetaKey);
-      if (deleteTimerRef.current !== null) {
-        window.clearTimeout(deleteTimerRef.current);
-      }
-      deleteTimerRef.current = window.setTimeout(() => {
-        setPendingDeleteKey(null);
-        deleteTimerRef.current = null;
-      }, 3500);
+      setDetailItemId(null);
+      onDeleteDay(item);
+      return;
     }
+    setPendingDeleteKey(key);
+    if (deleteTimerRef.current !== null) {
+      window.clearTimeout(deleteTimerRef.current);
+    }
+    deleteTimerRef.current = window.setTimeout(() => {
+      setPendingDeleteKey(null);
+      deleteTimerRef.current = null;
+    }, 3200);
   };
 
-  if (!isOpen) {
-    return null;
-  }
+  if (!isOpen) return null;
 
-  const filterChips: { id: DiscoveryFilter; label: string; count?: number }[] = [
-    { id: 'ALL', label: 'All' },
-    {
-      id: 'FAVORITES',
-      label: 'Favorites ★',
-      count: discoveryCounts.favorites > 0 ? discoveryCounts.favorites : undefined,
-    },
-    {
-      id: 'ON_THIS_DAY',
-      label: 'On This Day',
-      count: discoveryCounts.onThisDay > 0 ? discoveryCounts.onThisDay : undefined,
-    },
-    { id: 'LONGEST', label: 'Longest' },
-  ];
+  const isDetailOpen = Boolean(detailItem);
+  const detailMetaKey = detailItem ? getDayMetaKey(detailItem) : null;
+  const isDetailFav = detailItem ? isDayFavorite(userDaysMeta, detailItem) : false;
+  const detailDateParts = detailItem ? parseDateParts(detailItem.dateKey) : null;
 
-  // Windowed wheel range for smooth 60fps inertial scroll on 2,000+ day histories
-  const totalCount = filteredItems.length;
-  const winStart =
-    totalCount > 220 ? Math.max(0, clampedIdx - WHEEL_WINDOW_RADIUS) : 0;
-  const winEnd =
-    totalCount > 220
-      ? Math.min(totalCount, clampedIdx + WHEEL_WINDOW_RADIUS + 1)
-      : totalCount;
-  const centerPadPx = Math.max(
-    0,
-    Math.round(wheelViewportHeight / 2 - SLOT_HEIGHT / 2)
+  // Proportional transport mode summary for View 2
+  const subtypeTotals = activePreview?.modeBreakdown ?? [];
+  const totalSubtypeDist = Math.max(
+    1,
+    subtypeTotals.reduce((acc, s) => acc + s.distanceM, 0)
   );
-  const topSpacerPx = centerPadPx + winStart * SLOT_HEIGHT;
-  const bottomSpacerPx =
-    centerPadPx + Math.max(0, (totalCount - winEnd) * SLOT_HEIGHT);
-  const wheelSlice = filteredItems.slice(winStart, winEnd);
-
-  const inspectedIsFavorite = inspectedItem
-    ? isDayFavorite(userDaysMeta, inspectedItem)
-    : false;
-  const inspectedIsPlaying = inspectedItem?.id === selectedTripId;
-  const isConfirmingDelete =
-    inspectedMetaKey !== null && pendingDeleteKey === inspectedMetaKey;
-  const inspectedLat =
-    activePreview?.tripId === inspectedItem?.id
-      ? activePreview.startCoord?.[1] ??
-        (activePreview.bounds[0][1] + activePreview.bounds[1][1]) / 2
-      : 50;
-  const inspectedSeason = inspectedItem
-    ? computeSeasonState(inspectedItem.startTimeMs, inspectedLat, seasonOverride)
-    : null;
-  const inspectedDayPins = inspectedItem
-    ? photoPins.filter(
-        (p) => p.dayId === inspectedItem.dateKey && p.status !== 'discarded'
-      )
-    : [];
-  const inspectedConfirmedPins = inspectedDayPins.filter(
-    (p) => p.status === 'confirmed'
-  );
-  const inspectedPhotoStacks = groupPhotoPinsIntoStacks(
-    inspectedConfirmedPins.length > 0
-      ? inspectedConfirmedPins
-      : inspectedDayPins
-  );
-  const inspectedCoverPin = inspectedItem
-    ? resolveDayCoverPin(inspectedItem.dateKey, photoPins, dayCoverPhotoIds)
-    : null;
 
   return (
-    <aside
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setIsDragging(false);
-      }}
-      onDrop={handleDrop}
-      className={`fixed safe-top-drawer left-2.5 sm:left-3 bottom-3 z-30 w-[min(95vw,584px)] flex flex-col rounded-2xl instrument-surface-strong overflow-hidden transition-colors ${
-        isDragging ? 'ring-1 ring-cyan-400/60' : ''
-      }`}
+    <div
+      className="fixed inset-0 z-40 flex items-end sm:items-stretch sm:justify-start bg-black/55 animate-scrim-in"
+      onClick={onToggleOpen}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Journeys and Days Selector"
     >
       <input
         ref={fileInputRef}
         type="file"
-        accept=".json,application/json"
+        accept=".json,.zip,.chronomap,application/json,application/zip"
         onChange={handleFileChange}
         className="hidden"
       />
 
-      {/* Row 1: Zero-Overlap Segmented Pill (Days | Trips) + 32px Circular Icon Actions */}
-      <div className="px-3 py-2.5 border-b border-white/[0.06] flex items-center justify-between gap-2">
-        <div className="flex items-center shrink-0">
-          {index ? (
-            <div className="inline-flex items-center p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.08] shrink-0">
-              <button
-                type="button"
-                onClick={() => onViewModeChange('DAY')}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums whitespace-nowrap transition-all border shrink-0"
-                style={{
-                  backgroundColor: viewMode === 'DAY' ? accent.softBg : 'transparent',
-                  borderColor: viewMode === 'DAY' ? accent.border : 'transparent',
-                  color: viewMode === 'DAY' ? accent.text : '#94a3b8',
-                }}
-              >
-                <span>Days</span>
-                <span className="font-mono text-[11px] opacity-85 tabular-nums">
-                  {index.days.filter((d) => !isDayDeleted(userDaysMeta, d)).length}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onViewModeChange('JOURNEY')}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold tabular-nums whitespace-nowrap transition-all border shrink-0"
-                style={{
-                  backgroundColor:
-                    viewMode === 'JOURNEY' ? accent.softBg : 'transparent',
-                  borderColor:
-                    viewMode === 'JOURNEY' ? accent.border : 'transparent',
-                  color: viewMode === 'JOURNEY' ? accent.text : '#94a3b8',
-                }}
-              >
-                <span>Trips</span>
-                <span className="font-mono text-[11px] opacity-85 tabular-nums">
-                  {index.journeys.filter((j) => !isDayDeleted(userDaysMeta, j)).length}
-                </span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 shrink-0">
-              <div
-                className="w-7 h-7 rounded-lg border flex items-center justify-center shrink-0"
-                style={{
-                  backgroundColor: accent.softBg,
-                  borderColor: accent.border,
-                }}
-              >
-                <Compass className="w-4 h-4" style={{ color: accent.primary }} />
-              </div>
-              <h1 className="text-sm font-semibold tracking-tight text-white">
-                ChronoMap
-              </h1>
-            </div>
-          )}
+      {/* Full-Width Mobile Sheet / Desktop Side Sheet (20px radius on mobile) */}
+      <aside
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full h-[90vh] sm:h-full sm:w-[440px] flex flex-col rounded-t-[20px] sm:rounded-none sm:rounded-r-[20px] obsidian-sheet overflow-hidden animate-sheet-up"
+      >
+        {/* Subtle Mobile Drag Handle */}
+        <div className="sm:hidden pt-2.5 pb-1 flex justify-center shrink-0">
+          <div className="w-9 h-1 rounded-full bg-white/15" />
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {index && (
-            <>
-              <button
-                type="button"
-                onClick={() => setSearchOpen((v) => !v)}
-                className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
-                style={
-                  searchOpen
-                    ? {
-                        color: accent.text,
-                        backgroundColor: accent.softBg,
-                        borderColor: accent.border,
-                      }
-                    : undefined
-                }
-                title="Search dates or places"
-                aria-label="Search dates or places"
-              >
-                <Search className="w-4 h-4" />
-              </button>
-              {onOpenYearInMotion && (
-                <button
-                  type="button"
-                  onClick={onOpenYearInMotion}
-                  className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
-                  title="Year-in-Motion 60s Montage"
-                  aria-label="Year-in-Motion 60s Montage"
-                >
-                  <Film className="w-4 h-4" style={{ color: accent.primary }} />
-                </button>
-              )}
-              {onOpenPrintStudio && (
-                <button
-                  type="button"
-                  onClick={onOpenPrintStudio}
-                  className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
-                  title="4K Cartographic Print Studio"
-                  aria-label="4K Cartographic Print Studio"
-                >
-                  <Frame className="w-4 h-4 text-amber-300" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onOpenStatsModal}
-                className="relative w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
-                title={
-                  isPro
-                    ? 'All-Time Stats & Heatmap'
-                    : 'All-Time Stats & Heatmap (Pro)'
-                }
-                aria-label="All-Time Stats & Heatmap"
-              >
-                {showHeatmap && isPro ? (
-                  <Flame className="w-4 h-4 text-rose-400" />
-                ) : (
-                  <BarChart3 className="w-4 h-4" />
-                )}
-                {!isPro && (
-                  <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
-                title="Import Google Timeline JSON"
-                aria-label="Import Google Timeline JSON"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            onClick={onToggleOpen}
-            className="w-8 h-8 rounded-full flex items-center justify-center border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:text-white hover:bg-white/[0.1] active:scale-[0.95] transition-all shrink-0"
-            aria-label="Close day selector"
-            title="Close day selector"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Quick-Launch Studio Actions Strip (Year-in-Motion 60s + 4K Print Studio) */}
-      {index && (onOpenYearInMotion || onOpenPrintStudio) && (
-        <div className="px-3 py-2 border-b border-white/[0.06] bg-white/[0.015] flex items-center gap-1.5">
-          {onOpenYearInMotion && (
-            <button
-              type="button"
-              onClick={onOpenYearInMotion}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold active:scale-[0.98] transition-all"
-              style={{
-                backgroundColor: accent.softBg,
-                borderColor: accent.border,
-                color: accent.text,
-              }}
-            >
-              <Film className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Year-in-Motion 60s</span>
-            </button>
-          )}
-          {onOpenPrintStudio && (
-            <button
-              type="button"
-              onClick={onOpenPrintStudio}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-[11px] font-semibold text-slate-200 active:scale-[0.98] transition-all shrink-0"
-            >
-              <Frame className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span>Print Studio</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Dedicated Full-Width Slide-Open Search Bar Row directly beneath Header */}
-      {index && searchOpen && (
-        <div className="px-3 py-2 border-b border-white/[0.06] bg-white/[0.02]">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              autoFocus
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search places, dates, or modes..."
-              className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-white/[0.05] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                aria-label="Clear search"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Parsing Progress Strip (if active) */}
-      {(isParsing || isRestoringCache) && (
-        <div className="px-3.5 py-2 border-b border-white/[0.06] bg-white/[0.02] space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span
-              className="font-medium truncate pr-2 flex items-center gap-1.5"
-              style={{ color: accent.text }}
-            >
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span className="truncate">
-                {isRestoringCache
-                  ? 'Restoring cached timeline...'
-                  : parseStage || 'Parsing file...'}
-              </span>
-            </span>
-            {!isRestoringCache && (
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="font-mono text-[11px] text-slate-300 tabular-nums">
-                  {Math.round(parseProgress)}%
-                </span>
-                <button
-                  type="button"
-                  onClick={onCancelParse}
-                  className="text-slate-400 hover:text-rose-300"
-                  title="Cancel parsing"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
-            <div
-              className="h-full transition-all duration-150"
-              style={{
-                width: `${Math.max(8, isRestoringCache ? 45 : parseProgress)}%`,
-                backgroundColor: accent.primary,
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Row 2: Single Horizontal Pill Strip (All, Favorites, On This Day, Longest, Month ▾, Photos) */}
-      {index && (
-        <div className="px-3 py-2 border-b border-white/[0.06]">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {filterChips.map((chip) => {
-              const active = discoveryFilter === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => setDiscoveryFilter(chip.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border active:scale-[0.98] transition-all shrink-0"
-                  style={{
-                    backgroundColor: active
-                      ? accent.softBg
-                      : 'rgba(255,255,255,0.03)',
-                    borderColor: active
-                      ? accent.border
-                      : 'rgba(255,255,255,0.07)',
-                    color: active ? accent.text : '#94a3b8',
-                  }}
-                >
-                  <span>{chip.label}</span>
-                  {chip.count !== undefined && (
-                    <span className="font-mono text-[10px] tabular-nums opacity-80">
-                      {chip.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {index.yearMonths.length > 1 && (
-              <label className="relative inline-flex items-center shrink-0">
-                <select
-                  aria-label="Filter by month"
-                  value={monthFilter}
-                  onChange={(e) => setMonthFilter(e.target.value)}
-                  className="appearance-none pl-2.5 pr-6 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border cursor-pointer focus:outline-none transition-all"
-                  style={{
-                    backgroundColor: monthFilter
-                      ? accent.softBg
-                      : 'rgba(255,255,255,0.03)',
-                    borderColor: monthFilter
-                      ? accent.border
-                      : 'rgba(255,255,255,0.07)',
-                    color: monthFilter ? accent.text : '#94a3b8',
-                  }}
-                >
-                  <option value="" className="bg-[#0b101b] text-slate-200">
-                    Month
-                  </option>
-                  {index.yearMonths.map((ym) => (
-                    <option
-                      key={ym}
-                      value={ym}
-                      className="bg-[#0b101b] text-slate-100"
-                    >
-                      {formatCompactYearMonth(ym)}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  className="w-3 h-3 pointer-events-none absolute right-2"
-                  style={{ color: monthFilter ? accent.text : '#94a3b8' }}
-                />
-              </label>
-            )}
-
-            <button
-              type="button"
-              onClick={onOpenPhotoImport}
-              className="relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border border-white/[0.07] bg-white/[0.03] text-slate-300 hover:text-white active:scale-[0.98] transition-all shrink-0"
-              title="Photo memories & co-import"
-            >
-              <ImageIcon className="w-3 h-3" style={{ color: accent.primary }} />
-              <span>Photos</span>
-              {pendingPhotoCount > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-              )}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Split-Screen Body */}
-      {!index ? (
-        <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-8 gap-3">
-          <div className="w-11 h-11 rounded-xl instrument-inset flex items-center justify-center">
-            <MapPin className="w-5 h-5 text-slate-400" />
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs font-semibold text-slate-100">
-              No timeline loaded
-            </p>
-            <p className="text-[11px] text-slate-400 max-w-xs leading-relaxed">
-              Import a Google Timeline{' '}
-              <code style={{ color: accent.primary }}>.json</code> file or preview
-              the Prague Golden Hour demo journey.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="px-3 py-2 rounded-lg instrument-inset hover:bg-white/[0.08] text-xs font-medium text-slate-100 active:scale-[0.98]"
-            >
-              + Import JSON
-            </button>
-            <button
-              type="button"
-              onClick={onLoadSample}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium active:scale-[0.98]"
-              style={{
-                backgroundColor: accent.buttonBg,
-                color: accent.buttonText,
-              }}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Prague Preview</span>
-            </button>
-          </div>
-        </div>
-      ) : filteredItems.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-8">
-          <p className="text-xs font-medium text-slate-300">
-            {discoveryFilter === 'FAVORITES'
-              ? 'No favorite days yet'
-              : discoveryFilter === 'ON_THIS_DAY'
-                ? `No entries recorded on ${todayMonthDay}`
-                : `No ${viewMode === 'DAY' ? 'days' : 'journeys'} match current filters`}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setDiscoveryFilter('ALL');
-              setMonthFilter('');
-              setSearchQuery('');
+        {/* GPU-Composited 2-View Horizontal Slider (Feed <-> Day Detail) */}
+        <div className="relative flex-1 min-h-0 overflow-hidden">
+          <div
+            className="flex w-[200%] h-full transition-transform duration-200 ease-out will-change-transform"
+            style={{
+              transform: isDetailOpen
+                ? 'translate3d(-50%, 0, 0)'
+                : 'translate3d(0%, 0, 0)',
             }}
-            className="mt-2.5 px-3 py-1.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-[11px] font-medium active:scale-[0.98]"
-            style={{ color: accent.text }}
           >
-            Reset filters
-          </button>
-        </div>
-      ) : (
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* LEFT PANE (~38%): iPhone-Style 3D Cylindrical Drum Wheel */}
-          <div className="w-[38%] min-w-[116px] shrink-0 border-r border-white/[0.08] relative flex flex-col bg-[#060910]/65">
-            {/* Crisp Single-Day Step Up Button */}
-            <button
-              type="button"
-              disabled={clampedIdx <= 0}
-              onClick={() => scrollToWheelIndex(clampedIdx - 1, 'smooth', true)}
-              className="h-7 shrink-0 flex items-center justify-center border-b border-white/[0.06] text-slate-400 hover:text-white hover:bg-white/[0.06] active:scale-[0.97] disabled:opacity-25 transition-all z-20"
-              aria-label="Previous day on wheel"
-              title="Step up 1 day"
-            >
-              <ChevronUp className="w-4 h-4" />
-            </button>
+            {/* ===============================================================
+                VIEW 1 — CLEAN FULL-WIDTH JOURNEY FEED (DEFAULT VIEW)
+               =============================================================== */}
+            <div className="w-1/2 h-full flex flex-col min-w-0">
+              {/* Minimal Top Header: Segmented Days | Trips + Search & Close */}
+              <div className="px-4 sm:px-5 pt-2.5 pb-3 flex items-center justify-between gap-3 shrink-0">
+                <div className="inline-flex p-0.5 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
+                  {(
+                    [
+                      { id: 'DAY' as TimelineViewMode, label: 'Days' },
+                      { id: 'JOURNEY' as TimelineViewMode, label: 'Trips' },
+                    ] as const
+                  ).map((tab) => {
+                    const active = viewMode === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => onViewModeChange(tab.id)}
+                        className={`px-3.5 py-1.5 rounded-[8px] text-[13px] font-medium transition-colors ${
+                          active
+                            ? 'bg-[#21252C] text-[#F4F5F7]'
+                            : 'text-[#9CA3AF] hover:text-[#F4F5F7]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {/* 3D Scroll-Snap Drum Viewport */}
-            <div className="relative flex-1 min-h-0 overflow-hidden">
-              {/* Subtle Top & Bottom Cylindrical Depth Fade Gradients */}
-              <div
-                className="pointer-events-none absolute inset-x-0 top-0 h-10 z-10"
-                style={{
-                  background:
-                    'linear-gradient(to bottom, rgba(7,10,17,0.68) 0%, rgba(7,10,17,0.22) 55%, rgba(7,10,17,0) 100%)',
-                }}
-              />
-              <div
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-10 z-10"
-                style={{
-                  background:
-                    'linear-gradient(to top, rgba(7,10,17,0.68) 0%, rgba(7,10,17,0.22) 55%, rgba(7,10,17,0) 100%)',
-                }}
-              />
-
-              {/* Fixed Center Selection Reticle */}
-              <div
-                className="pointer-events-none absolute inset-x-1.5 top-1/2 -translate-y-1/2 h-[56px] rounded-xl z-10 border transition-colors"
-                style={{
-                  backgroundColor: accent.softBg,
-                  borderColor: accent.border,
-                  boxShadow: `inset 0 1px 0 rgba(255,255,255,0.12), 0 0 18px ${accent.glow}`,
-                }}
-              >
-                <div
-                  className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-r-full"
-                  style={{ backgroundColor: accent.primary }}
-                />
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen((v) => {
+                        if (v) setSearchQuery('');
+                        return !v;
+                      });
+                    }}
+                    className={`w-9 h-9 rounded-[8px] flex items-center justify-center transition-colors ${
+                      searchOpen
+                        ? 'bg-[#21252C] text-[#38BDF8]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20]'
+                    }`}
+                    aria-label="Toggle search"
+                  >
+                    <Search className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleOpen}
+                    className="w-9 h-9 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+                    aria-label="Close selector"
+                  >
+                    <X className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                </div>
               </div>
 
-              {/* Inertial Scroll-Snap Drum Track (exact ResizeObserver-centered spacers) */}
-              <div
-                ref={wheelRef}
-                onScroll={handleWheelScroll}
-                className="h-full overflow-y-auto no-scrollbar wheel-drum-scroll px-1.5"
-                style={{
-                  perspective: '520px',
-                }}
-              >
-                {topSpacerPx > 0 && <div style={{ height: `${topSpacerPx}px` }} />}
+              {/* Smoothly Revealed Full-Width Search Input */}
+              {searchOpen && (
+                <div className="px-4 sm:px-5 pb-3 shrink-0">
+                  <div className="relative flex items-center">
+                    <Search
+                      className="w-4 h-4 text-[#6B7280] absolute left-3 pointer-events-none"
+                      strokeWidth={1.5}
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search places, dates, or modes..."
+                      autoFocus
+                      className="w-full pl-9 pr-8 py-2 rounded-[10px] bg-[#181B20] border border-white/[0.10] text-[13px] text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 p-1 text-[#6B7280] hover:text-[#F4F5F7]"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
-                {wheelSlice.map((item, localIdx) => {
-                  const idx = winStart + localIdx;
-                  const dist = idx - scrollFloat;
-                  const absDist = Math.abs(dist);
-                  const rotateX = Math.max(-48, Math.min(48, -dist * 15));
-                  const isCenter = idx === clampedIdx;
-                  const metrics = computeWheelRowMetrics(absDist);
-                  const opacity = isCenter && absDist < 0.35 ? 1 : metrics.opacity;
-                  const scale = isCenter && absDist < 0.35 ? 1.04 : metrics.scale;
-                  const isFav = isDayFavorite(userDaysMeta, item);
-                  const dayPhotoCount = photoCountByDay.get(item.dateKey) ?? 0;
-                  const parts = parseDateParts(item.dateKey);
-
+              {/* Single-Row Filter & Month Strip */}
+              <div className="px-4 sm:px-5 pb-3 border-b border-white/[0.08] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+                {(
+                  [
+                    { id: 'ALL' as DiscoveryFilter, label: 'All' },
+                    { id: 'FAVORITES' as DiscoveryFilter, label: 'Favorites' },
+                    { id: 'LONGEST' as DiscoveryFilter, label: 'Longest' },
+                    { id: 'ON_THIS_DAY' as DiscoveryFilter, label: 'On This Day' },
+                  ] as const
+                ).map((chip) => {
+                  const active = discoveryFilter === chip.id;
                   return (
                     <button
-                      key={item.id}
+                      key={chip.id}
                       type="button"
-                      onClick={() => scrollToWheelIndex(idx, 'smooth', true)}
-                      className="wheel-drum-slot w-full flex flex-col justify-center px-2.5 text-left focus:outline-none"
-                      style={{
-                        height: `${SLOT_HEIGHT}px`,
-                        transform: `rotateX(${rotateX.toFixed(1)}deg) scale(${scale.toFixed(3)})`,
-                        opacity: Number(opacity.toFixed(2)),
-                      }}
+                      onClick={() => setDiscoveryFilter(chip.id)}
+                      className={`px-3 py-1.5 rounded-[8px] text-[12px] font-medium whitespace-nowrap transition-colors shrink-0 ${
+                        active
+                          ? 'bg-[#F4F5F7] text-[#0B0C0E]'
+                          : 'bg-[#181B20] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span
-                          className={`text-xs font-semibold tabular-nums truncate ${
-                            isCenter ? 'text-white' : 'text-slate-300'
-                          }`}
-                        >
-                          {parts.monthShort} {parts.dayNum}
-                        </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {dayPhotoCount > 0 && (
-                            <span
-                              className="inline-flex items-center gap-0.5 text-[9px] font-mono text-cyan-300/90 tabular-nums"
-                              title={`${dayPhotoCount} linked photo${
-                                dayPhotoCount === 1 ? '' : 's'
-                              }`}
-                            >
-                              <Camera className="w-2.5 h-2.5" />
-                              <span>{dayPhotoCount}</span>
-                            </span>
-                          )}
-                          {isFav && (
-                            <Star className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
-                          )}
-                          <span
-                            className={`text-[10px] font-mono tabular-nums ${
-                              isCenter ? 'text-slate-300' : 'text-slate-500'
-                            }`}
-                          >
-                            &apos;{parts.yearShort}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between gap-1 mt-0.5 text-[10.5px]">
-                        <span
-                          className={`truncate ${
-                            isCenter ? 'text-slate-200' : 'text-slate-400'
-                          }`}
-                        >
-                          {viewMode === 'JOURNEY'
-                            ? formatShortTime(item.startTimeMs)
-                            : parts.weekdayShort}
-                        </span>
-                        <span
-                          className="font-mono font-medium tabular-nums shrink-0"
-                          style={{ color: isCenter ? accent.text : '#94a3b8' }}
-                        >
-                          {formatDistance(item.distanceM, units)}
-                        </span>
-                      </div>
+                      {chip.label}
                     </button>
                   );
                 })}
 
-                {bottomSpacerPx > 0 && (
-                  <div style={{ height: `${bottomSpacerPx}px` }} />
+                {availableMonths.length > 0 && (
+                  <div className="relative shrink-0 ml-auto">
+                    <select
+                      aria-label="Filter by month"
+                      value={monthFilter}
+                      onChange={(e) => setMonthFilter(e.target.value)}
+                      className={`appearance-none pl-3 pr-7 py-1.5 rounded-[8px] text-[12px] font-medium border focus:outline-none cursor-pointer transition-colors ${
+                        monthFilter
+                          ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                          : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      <option value="">Month</option>
+                      {availableMonths.map((ym) => (
+                        <option key={ym} value={ym}>
+                          {formatMonthLabel(ym)}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="w-3.5 h-3.5 text-[#9CA3AF] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                      strokeWidth={1.5}
+                    />
+                  </div>
                 )}
               </div>
-            </div>
 
-            {/* Crisp Single-Day Step Down Button */}
-            <button
-              type="button"
-              disabled={clampedIdx >= filteredItems.length - 1}
-              onClick={() => scrollToWheelIndex(clampedIdx + 1, 'smooth', true)}
-              className="h-7 shrink-0 flex items-center justify-center border-t border-white/[0.06] text-slate-400 hover:text-white hover:bg-white/[0.06] active:scale-[0.97] disabled:opacity-25 transition-all z-20"
-              aria-label="Next day on wheel"
-              title="Step down 1 day"
-            >
-              <ChevronDown className="w-4 h-4" />
-            </button>
-          </div>
+              {/* Active Parse Progress Strip */}
+              {isParsing && (
+                <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.08] bg-[#181B20] flex items-center justify-between gap-3 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0 text-[12px] text-[#F4F5F7]">
+                    <Loader2
+                      className="w-3.5 h-3.5 animate-spin text-[#38BDF8] shrink-0"
+                      strokeWidth={1.5}
+                    />
+                    <span className="truncate">
+                      {parseStage || 'Loading timeline...'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[12px] font-mono tabular-nums text-[#9CA3AF]">
+                      {Math.round(parseProgress)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onCancelParse}
+                      className="p-1 text-[#9CA3AF] hover:text-[#F4F5F7]"
+                      aria-label="Cancel parsing"
+                    >
+                      <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </div>
+              )}
 
-          {/* RIGHT PANE (~62%): Flagship Open-Hierarchy Day Inspector */}
-          <div className="w-[62%] flex-1 flex flex-col min-w-0 overflow-y-auto obsidian-scroll p-3.5 gap-3.5">
-            {inspectedItem && (
-              <>
-                {/* 1. Hero Area Mini-Map Preview */}
-                <DayAreaMiniMap
-                  preview={
-                    activePreview?.tripId === inspectedItem.id
-                      ? activePreview
-                      : null
-                  }
-                  loading={isLoadingPreview}
-                  accentColor={accent.primary}
-                  nicknames={userDaysMeta.placeNicknames}
-                  geocodeCache={geocodeCache}
-                />
-
-                {/* 2. Clean Date, Season Badge, Actions & Editable Day Title */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <span
-                        className="text-xs font-medium tracking-tight whitespace-nowrap"
-                        style={{ color: accent.text }}
-                      >
-                        {formatFullReadableDate(
-                          inspectedItem.dateKey,
-                          inspectedItem.dateLabel
-                        )}
-                        {viewMode === 'JOURNEY'
-                          ? ` · ${formatShortTime(inspectedItem.startTimeMs)}`
-                          : ''}
-                      </span>
-                      {isPro && inspectedSeason && (
-                        <SeasonBadge season={inspectedSeason.season} />
-                      )}
+              {/* 120Hz Virtualized Full-Width Day List */}
+              <div
+                ref={feedScrollRef}
+                onScroll={handleFeedScroll}
+                className="flex-1 min-h-0 overflow-y-auto obsidian-scroll"
+              >
+                {!index || activeList.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center px-6 text-center gap-3">
+                    <div className="text-[14px] font-medium text-[#F4F5F7]">
+                      {isRestoringCache
+                        ? 'Loading saved timeline...'
+                        : 'No journeys loaded yet'}
                     </div>
-
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {/* Clean Icon-Only Favorite Star Toggle */}
+                    <p className="text-[12px] text-[#9CA3AF] max-w-[260px] leading-relaxed">
+                      Import a Google Timeline export or preview the sample Prague journey.
+                    </p>
+                    <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => onToggleFavorite(inspectedItem)}
-                        className={`p-1.5 rounded-lg transition-all active:scale-[0.95] ${
-                          inspectedIsFavorite
-                            ? 'bg-amber-400/15 text-amber-400'
-                            : 'text-slate-400 hover:text-amber-300 hover:bg-white/[0.06]'
-                        }`}
-                        title={
-                          inspectedIsFavorite
-                            ? 'Remove from Favorites'
-                            : 'Add to Favorites'
-                        }
-                        aria-label={
-                          inspectedIsFavorite
-                            ? 'Remove from Favorites'
-                            : 'Add to Favorites'
-                        }
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-4 py-2 rounded-[8px] btn-primary-alabaster text-[13px] font-semibold transition-colors"
                       >
-                        <Star
-                          className={`w-4 h-4 ${
-                            inspectedIsFavorite ? 'fill-current' : ''
-                          }`}
-                        />
+                        Import Timeline
                       </button>
-
-                      {/* Clean Icon-Only 2-Tap Delete Button */}
                       <button
                         type="button"
-                        onClick={handleDeleteTap}
-                        className={`flex items-center gap-1 p-1.5 rounded-lg text-[10.5px] font-medium transition-all active:scale-[0.95] ${
-                          isConfirmingDelete
-                            ? 'px-2 bg-rose-500/20 text-rose-200 border border-rose-400/40'
-                            : 'text-slate-400 hover:text-rose-300 hover:bg-white/[0.06]'
-                        }`}
-                        title={
-                          isConfirmingDelete
-                            ? 'Tap again to hide this day (restorable in Settings)'
-                            : 'Delete / hide day'
-                        }
-                        aria-label="Delete day"
+                        onClick={onLoadSample}
+                        className="px-4 py-2 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[13px] font-medium text-[#F4F5F7] transition-colors"
                       >
-                        <Trash2 className="w-4 h-4 shrink-0" />
-                        {isConfirmingDelete && <span>Confirm?</span>}
+                        Try Demo
                       </button>
                     </div>
                   </div>
-
-                  {/* Inline Editable Day Title (17px Bold) */}
-                  {isEditingTitle ? (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        autoFocus
-                        value={titleDraft}
-                        onChange={(e) => setTitleDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            commitTitleRename();
-                          } else if (e.key === 'Escape') {
-                            setIsEditingTitle(false);
-                          }
-                        }}
-                        placeholder="Custom day title..."
-                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white/[0.06] border border-white/25 text-sm font-semibold text-white focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={commitTitleRename}
-                        className="p-1.5 rounded-lg text-emerald-300 bg-emerald-500/15 border border-emerald-400/35 active:scale-[0.96]"
-                        aria-label="Save day title"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setIsEditingTitle(false)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06]"
-                        aria-label="Cancel rename"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                ) : filteredItems.length === 0 ? (
+                  <div className="py-16 px-6 text-center space-y-2">
+                    <div className="text-[14px] font-medium text-[#F4F5F7]">
+                      No matching {viewMode === 'DAY' ? 'days' : 'trips'}
                     </div>
-                  ) : (
                     <button
                       type="button"
                       onClick={() => {
-                        setTitleDraft(inspectedItem.title);
-                        setIsEditingTitle(true);
+                        setDiscoveryFilter('ALL');
+                        setMonthFilter('');
+                        setSearchQuery('');
                       }}
-                      className="w-full group flex items-start justify-between gap-2 text-left rounded-lg hover:bg-white/[0.03] px-1.5 py-0.5 -mx-1.5 transition-colors"
-                      title="Tap to rename day"
+                      className="text-[12px] font-medium text-[#38BDF8] hover:underline"
                     >
-                      <span className="text-[17px] font-bold tracking-tight text-white leading-snug line-clamp-2">
-                        {inspectedItem.title}
-                      </span>
-                      <Pencil className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-200 shrink-0 mt-1" />
+                      Reset filters
                     </button>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <div
+                    className="relative w-full"
+                    style={{ height: `${virtualWindow.totalHeight}px` }}
+                  >
+                    <div
+                      className="absolute inset-x-0 top-0 divide-y divide-white/[0.08]"
+                      style={{
+                        transform: `translate3d(0, ${virtualWindow.offsetY}px, 0)`,
+                      }}
+                    >
+                      {visibleRows.map((item) => {
+                        const isSelected = item.id === selectedTripId;
+                        const fav = isDayFavorite(userDaysMeta, item);
+                        const dateParts = parseDateParts(item.dateKey);
+                        const stopText = `${item.visitCount} ${
+                          item.visitCount === 1 ? 'stop' : 'stops'
+                        }`;
 
-                {/* 3. Open Unified Tabular KPI Strip (No Narrow Boxes, Subtle Vertical Hairlines) */}
-                <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <span className="text-xs font-mono font-semibold text-white tabular-nums whitespace-nowrap">
-                    {formatDistance(inspectedItem.distanceM, units)}
-                  </span>
-                  <span className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-                  <span className="text-xs font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
-                    {formatDuration(
-                      activePreview?.tripId === inspectedItem.id
-                        ? activePreview.activeDurationMs
-                        : inspectedItem.durationMs
-                    )}
-                  </span>
-                  <span className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-                  <span className="text-xs font-mono font-semibold text-slate-200 tabular-nums whitespace-nowrap">
-                    {inspectedItem.visitCount}{' '}
-                    <span className="font-sans font-normal text-slate-400">
-                      {inspectedItem.visitCount === 1 ? 'stop' : 'stops'}
-                    </span>
-                  </span>
-                </div>
-
-                {/* 4. Compact Inline Transport Pills */}
-                <div className="flex flex-wrap gap-1.5">
-                  {activePreview?.tripId === inspectedItem.id &&
-                  activePreview.modeBreakdown.length > 0
-                    ? activePreview.modeBreakdown.map((item) => {
-                        const color = SUBTYPE_COLORS[item.subtype];
                         return (
-                          <span
-                            key={item.subtype}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.035] border border-white/[0.07] text-[11px] font-medium whitespace-nowrap"
-                            title={`${SUBTYPE_LABELS[item.subtype]}: ${formatDistance(
-                              item.distanceM,
-                              units
-                            )} · ${formatDuration(item.durationMs)}`}
+                          <div
+                            key={item.id}
+                            style={{ height: `${DAY_ROW_HEIGHT}px` }}
+                            onClick={() => setDetailItemId(item.id)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setDetailItemId(item.id);
+                              }
+                            }}
+                            className={`px-4 sm:px-5 flex items-center gap-3.5 cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-[#181B20]'
+                                : 'hover:bg-[#181B20]/60 active:bg-[#181B20]'
+                            }`}
                           >
-                            <span style={{ color }}>
-                              <SubtypeIcon
-                                subtype={item.subtype}
-                                className="w-3 h-3"
-                              />
-                            </span>
-                            <span className="text-slate-200">
-                              {SUBTYPE_LABELS[item.subtype]}
-                            </span>
-                            <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
-                              {formatDistance(item.distanceM, units)}
-                            </span>
-                          </span>
-                        );
-                      })
-                    : inspectedItem.modes
-                        .filter(
-                          (m) => m !== 'STILL' || inspectedItem.modes.length === 1
-                        )
-                        .map((mode) => (
-                          <span
-                            key={mode}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.035] border border-white/[0.07] text-[11px] font-medium whitespace-nowrap"
-                            style={{ color: MODE_COLORS[mode] }}
-                          >
-                            <ModeIcon mode={mode} className="w-3 h-3" />
-                            <span className="text-slate-200">
-                              {MODE_LABELS[mode]}
-                            </span>
-                          </span>
-                        ))}
-                </div>
+                            {/* Left: Crisp Date Block */}
+                            <div className="w-[54px] shrink-0 flex flex-col items-start">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`text-[18px] font-semibold leading-none tabular-nums ${
+                                    isSelected
+                                      ? 'text-[#38BDF8]'
+                                      : 'text-[#F4F5F7]'
+                                  }`}
+                                >
+                                  {dateParts.dayPadded}
+                                </span>
+                                {fav && (
+                                  <Star
+                                    className="w-3 h-3 text-[#F4F5F7] fill-[#F4F5F7] shrink-0"
+                                    strokeWidth={1.5}
+                                  />
+                                )}
+                              </div>
+                              <span className="mt-1 text-[11px] font-medium text-[#6B7280] tracking-wide whitespace-nowrap">
+                                {dateParts.monthUpper} · {dateParts.weekdayUpper}
+                              </span>
+                            </div>
 
-                {/* 5. Synced Photo Memories Strip (Only shown when day has linked photos) */}
-                {inspectedCoverPin && (
-                  <div className="pt-2 border-t border-white/[0.06] space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-slate-300">
-                        {inspectedDayPins.length}{' '}
-                        {inspectedDayPins.length === 1
-                          ? 'Photo Memory'
-                          : 'Photo Memories'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onOpenPhotoImport}
-                        className="text-[11px] font-medium hover:underline shrink-0"
-                        style={{ color: accent.text }}
-                      >
-                        Manage
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                      {inspectedPhotoStacks.slice(0, 6).map((stack) => (
-                        <button
-                          key={stack.stackId}
-                          type="button"
-                          onClick={() => onSelectPhotoStack(stack)}
-                          className="relative w-11 h-11 rounded-lg overflow-hidden border border-white/12 shrink-0 hover:border-white/35 active:scale-[0.96] transition-all"
-                          title={stack.cover.title}
-                        >
-                          <SidebarPhotoThumb
-                            blob={stack.cover.thumbnailBlob}
-                            alt={stack.cover.title}
-                            className="w-full h-full object-cover"
-                          />
-                          {stack.photos.length > 1 && (
-                            <span className="absolute bottom-0.5 right-0.5 inline-flex items-center gap-0.5 px-1 rounded bg-black/80 text-[8px] font-mono text-white">
-                              <Layers className="w-2 h-2" />
-                              {stack.photos.length}
-                            </span>
-                          )}
-                        </button>
-                      ))}
+                            {/* Center: Readable Title + Inline Telemetry + Monochrome Mode Icons */}
+                            <div className="flex-1 min-w-0">
+                              <div className="text-[14px] font-medium text-[#F4F5F7] leading-snug truncate">
+                                {item.title}
+                              </div>
+                              <div className="mt-1 flex items-center gap-2 min-w-0">
+                                <span className="text-[12px] text-[#9CA3AF] tabular-nums truncate">
+                                  {formatDistance(item.distanceM, units)} ·{' '}
+                                  {formatDuration(item.durationMs)} · {stopText}
+                                </span>
+                                {item.modes.length > 0 && (
+                                  <span className="inline-flex items-center gap-1 text-[#6B7280] shrink-0">
+                                    {item.modes.slice(0, 3).map((m) => (
+                                      <ModeIcon
+                                        key={m}
+                                        mode={m}
+                                        className="w-3 h-3"
+                                      />
+                                    ))}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Right: Minimalist SVG Sparkline + 1-Tap Play Button */}
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <RouteSparkline
+                                seedKey={item.id}
+                                segmentCount={item.segmentCount}
+                                isActive={isSelected}
+                              />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectTrip(item.id, item.viewMode);
+                                }}
+                                disabled={isLoadingTrip}
+                                className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors shrink-0 ${
+                                  isSelected
+                                    ? 'btn-primary-alabaster'
+                                    : 'bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[#F4F5F7]'
+                                }`}
+                                title={`Play ${item.title}`}
+                                aria-label={`Play ${item.title}`}
+                              >
+                                <Play
+                                  className="w-3.5 h-3.5 fill-current translate-x-[0.5px]"
+                                  strokeWidth={1.5}
+                                />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
+              </div>
 
-                {/* 6. Minimal Key Stops Vertical Route Timeline (Start -> Key Stop -> End) */}
-                {activePreview?.tripId === inspectedItem.id &&
-                  activePreview.visits.length > 0 && (() => {
-                    const allVisits = activePreview.visits;
-                    const keyStops =
-                      allVisits.length <= 3
-                        ? allVisits
-                        : [
-                            allVisits[0],
-                            allVisits[Math.floor(allVisits.length / 2)],
-                            allVisits[allVisits.length - 1],
-                          ];
-                    return (
-                      <div className="pt-2.5 border-t border-white/[0.06] space-y-0">
-                        {keyStops.map((v, stopIdx) => {
-                          const isFirst = stopIdx === 0;
-                          const isLast = stopIdx === keyStops.length - 1;
-                          const dotColor = isFirst
-                            ? '#34d399'
-                            : isLast
-                              ? accent.primary
-                              : '#94a3b8';
-                          return (
-                            <div
-                              key={v.id}
-                              className="flex items-stretch gap-2.5 min-w-0"
-                            >
-                              <div className="flex flex-col items-center w-3 shrink-0">
-                                <span
-                                  className="w-2 h-2 rounded-full mt-1.5 shrink-0"
-                                  style={{ backgroundColor: dotColor }}
-                                />
-                                {!isLast && (
-                                  <span className="w-px flex-1 min-h-[14px] bg-white/[0.12] my-0.5" />
-                                )}
-                              </div>
-                              <div
-                                className={`flex items-baseline justify-between gap-2 min-w-0 flex-1 ${
-                                  isLast ? 'pb-0.5' : 'pb-2'
-                                }`}
-                              >
-                                <span className="text-xs text-slate-200 truncate">
-                                  {resolveVisitDisplayName(
-                                    v,
-                                    userDaysMeta.placeNicknames,
-                                    geocodeCache
-                                  )}
-                                </span>
-                                <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider shrink-0">
-                                  {keyStops.length === 1
-                                    ? 'Stop'
-                                    : isFirst
-                                      ? 'Start'
-                                      : isLast
-                                        ? 'End'
-                                        : 'Stop'}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
+              {/* Subtle Single-Line Footer Bar */}
+              <div className="px-4 sm:px-5 py-3 border-t border-white/[0.08] flex items-center justify-between gap-3 shrink-0 safe-bottom-dock">
+                <span className="text-[12px] text-[#6B7280] tabular-nums truncate">
+                  {cachedFileName || 'Sample Timeline'} ·{' '}
+                  {activeList.length.toLocaleString()}{' '}
+                  {viewMode === 'DAY'
+                    ? activeList.length === 1
+                      ? 'day'
+                      : 'days'
+                    : activeList.length === 1
+                      ? 'trip'
+                      : 'trips'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] hover:text-[#38BDF8] transition-colors shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>Import</span>
+                </button>
+              </div>
+            </div>
+
+            {/* ===============================================================
+                VIEW 2 — FULL-WIDTH DAY DETAIL SHEET
+               =============================================================== */}
+            <div className="w-1/2 h-full flex flex-col min-w-0">
+              {detailItem && detailDateParts && (
+                <>
+                  {/* Detail Top Bar: < All Days + Favorite, Rename, Delete */}
+                  <div className="px-4 sm:px-5 pt-2.5 pb-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setDetailItemId(null)}
+                      className="inline-flex items-center gap-1 py-1.5 pr-2 rounded-[8px] text-[13px] font-medium text-[#9CA3AF] hover:text-[#F4F5F7] transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
+                      <span>All {viewMode === 'DAY' ? 'Days' : 'Trips'}</span>
+                    </button>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavorite(detailItem)}
+                        className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+                        aria-label={
+                          isDetailFav ? 'Remove favorite' : 'Favorite day'
+                        }
+                        title="Favorite"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            isDetailFav
+                              ? 'text-[#F4F5F7] fill-[#F4F5F7]'
+                              : ''
+                          }`}
+                          strokeWidth={1.5}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTitleDraft(detailItem.title);
+                          setIsEditingTitle(true);
+                        }}
+                        className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+                        aria-label="Rename day"
+                        title="Rename"
+                      >
+                        <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTap(detailItem)}
+                        className={`h-8 px-2 rounded-[8px] flex items-center justify-center gap-1 text-[12px] font-medium transition-colors ${
+                          pendingDeleteKey === detailMetaKey
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                            : 'text-[#9CA3AF] hover:text-rose-300 hover:bg-[#181B20]'
+                        }`}
+                        aria-label="Delete day"
+                        title="Delete day"
+                      >
+                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                        {pendingDeleteKey === detailMetaKey && (
+                          <span>Confirm</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Scrollable Detail Content */}
+                  <div className="flex-1 min-h-0 overflow-y-auto obsidian-scroll px-4 sm:px-5 py-4 space-y-5">
+                    {/* Title & Date Header */}
+                    <div className="space-y-1">
+                      <div className="text-[12px] text-[#9CA3AF] tabular-nums">
+                        {detailDateParts.fullDateLabel} ·{' '}
+                        {formatShortTime(detailItem.startTimeMs)} –{' '}
+                        {formatShortTime(detailItem.endTimeMs)}
                       </div>
-                    );
-                  })()}
 
-                {/* 7. Primary Launch CTA ("Play Day" / "Play Journey") */}
-                <div className="mt-auto pt-1">
-                  <button
-                    type="button"
-                    disabled={isLoadingTrip}
-                    onClick={() =>
-                      onSelectTrip(inspectedItem.id, inspectedItem.viewMode)
-                    }
-                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] hover:brightness-110 transition-all disabled:opacity-60"
-                    style={{
-                      backgroundColor: accent.buttonBg,
-                      color: accent.buttonText,
-                      boxShadow: `0 6px 20px ${accent.glow}`,
-                    }}
-                  >
-                    {isLoadingTrip ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" />
+                      {isEditingTitle ? (
+                        <form
+                          className="flex items-center gap-2 pt-1"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            commitTitleRename();
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={titleDraft}
+                            onChange={(e) => setTitleDraft(e.target.value)}
+                            autoFocus
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-[8px] bg-[#181B20] border border-white/[0.14] text-[14px] text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
+                          />
+                          <button
+                            type="submit"
+                            className="w-8 h-8 rounded-[8px] btn-primary-alabaster flex items-center justify-center shrink-0"
+                            aria-label="Save title"
+                          >
+                            <Check className="w-4 h-4" strokeWidth={1.5} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingTitle(false)}
+                            className="w-8 h-8 rounded-[8px] bg-[#181B20] text-[#9CA3AF] hover:text-[#F4F5F7] flex items-center justify-center shrink-0"
+                            aria-label="Cancel rename"
+                          >
+                            <X className="w-4 h-4" strokeWidth={1.5} />
+                          </button>
+                        </form>
+                      ) : (
+                        <h3 className="text-[18px] font-semibold text-[#F4F5F7] leading-snug tracking-tight">
+                          {detailItem.title}
+                        </h3>
+                      )}
+                    </div>
+
+                    {/* Large Full-Width Rounded Route Preview Map */}
+                    <DayDetailPreviewMap
+                      preview={activePreview}
+                      loading={isLoadingPreview}
+                      nicknames={userDaysMeta.placeNicknames}
+                      geocodeCache={geocodeCache}
+                    />
+
+                    {/* Open Editorial KPI Strip (Single Unified Strip, Zero Truncation) */}
+                    <div className="grid grid-cols-3 divide-x divide-white/[0.08] py-1">
+                      <div className="pr-3">
+                        <div className="text-[11px] text-[#6B7280]">Distance</div>
+                        <div className="mt-1 text-[16px] font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                          {formatDistance(detailItem.distanceM, units)}
+                        </div>
+                      </div>
+                      <div className="px-3">
+                        <div className="text-[11px] text-[#6B7280]">Active Time</div>
+                        <div className="mt-1 text-[16px] font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                          {formatDuration(
+                            activePreview?.activeDurationMs ?? detailItem.durationMs
+                          )}
+                        </div>
+                      </div>
+                      <div className="pl-3">
+                        <div className="text-[11px] text-[#6B7280]">Stops</div>
+                        <div className="mt-1 text-[16px] font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                          {detailItem.visitCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Proportional Horizontal Transport-Mode Bar + Subtle Inline Labels */}
+                    {subtypeTotals.length > 0 && (
+                      <div className="pt-4 border-t border-white/[0.08] space-y-2.5">
+                        <div className="h-2 w-full rounded-full bg-[#181B20] overflow-hidden flex gap-0.5">
+                          {subtypeTotals.map((st) => {
+                            const pct = Math.max(
+                              3,
+                              (st.distanceM / totalSubtypeDist) * 100
+                            );
+                            return (
+                              <div
+                                key={st.subtype}
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: SUBTYPE_COLORS[st.subtype],
+                                }}
+                                className="h-full first:rounded-l-full last:rounded-r-full"
+                              />
+                            );
+                          })}
+                        </div>
+                        <div className="text-[12px] text-[#9CA3AF] leading-relaxed tabular-nums">
+                          {subtypeTotals
+                            .map(
+                              (st) =>
+                                `${SUBTYPE_LABELS[st.subtype]} ${formatDistance(
+                                  st.distanceM,
+                                  units
+                                )}`
+                            )
+                            .join(' · ')}
+                        </div>
+                      </div>
                     )}
-                    <span>
-                      {inspectedIsPlaying
-                        ? viewMode === 'DAY'
-                          ? 'Replay Day'
-                          : 'Replay Journey'
-                        : viewMode === 'DAY'
-                          ? 'Play Day'
-                          : 'Play Journey'}
-                    </span>
-                  </button>
-                </div>
-              </>
-            )}
+
+                    {/* Optional Linked Photo Memories Strip */}
+                    {detailDayPhotoStacks.length > 0 && (
+                      <div className="pt-4 border-t border-white/[0.08] space-y-2">
+                        <div className="flex items-center justify-between text-[12px] text-[#9CA3AF]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Camera className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            <span>
+                              {detailDayPhotoStacks.length} photo{' '}
+                              {detailDayPhotoStacks.length === 1 ? 'moment' : 'moments'}
+                            </span>
+                          </span>
+                          {detailCoverPin && (
+                            <span className="text-[11px] text-[#6B7280]">
+                              Tap to inspect
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                          {detailDayPhotoStacks.slice(0, 8).map((stack) => (
+                            <button
+                              key={stack.stackId}
+                              type="button"
+                              onClick={() => onSelectPhotoStack(stack)}
+                              className="w-14 h-14 rounded-[10px] overflow-hidden border border-white/[0.10] shrink-0"
+                            >
+                              <SidebarPhotoThumb
+                                blob={stack.cover.thumbnailBlob}
+                                alt="Day memory"
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Clean Vertical Stop Timeline (Start -> Key Stops -> End) */}
+                    {activePreview && activePreview.visits.length > 0 && (
+                      <div className="pt-4 border-t border-white/[0.08] space-y-2.5">
+                        <div className="text-[12px] font-medium text-[#9CA3AF]">
+                          Stops
+                        </div>
+                        <div className="relative pl-5 space-y-3">
+                          <div
+                            className="absolute left-[5px] top-2 bottom-2 w-px bg-white/[0.10]"
+                            aria-hidden="true"
+                          />
+                          {activePreview.visits.map((v, idx) => {
+                            const isFirst = idx === 0;
+                            const isLast = idx === activePreview.visits.length - 1;
+                            const label = resolveVisitDisplayName(
+                              v,
+                              userDaysMeta.placeNicknames,
+                              geocodeCache
+                            );
+                            return (
+                              <div
+                                key={v.id}
+                                className="relative flex items-baseline justify-between gap-3"
+                              >
+                                <span
+                                  className={`absolute -left-5 top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[#111317] ${
+                                    isFirst
+                                      ? 'bg-[#34D399]'
+                                      : isLast
+                                        ? 'bg-[#38BDF8]'
+                                        : 'bg-[#9CA3AF]'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span className="text-[13px] font-medium text-[#F4F5F7] truncate">
+                                  {label}
+                                </span>
+                                <span className="text-[12px] text-[#6B7280] tabular-nums shrink-0">
+                                  {formatDuration(v.dwellDurationMs)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Primary High-Contrast Play Journey CTA */}
+                  <div className="px-4 sm:px-5 py-3.5 border-t border-white/[0.08] shrink-0 safe-bottom-dock">
+                    <button
+                      type="button"
+                      disabled={isLoadingTrip}
+                      onClick={() =>
+                        onSelectTrip(detailItem.id, detailItem.viewMode)
+                      }
+                      className="w-full py-3 px-4 rounded-[12px] btn-primary-alabaster text-[14px] font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                    >
+                      {isLoadingTrip ? (
+                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                      ) : (
+                        <Play className="w-4 h-4 fill-current" strokeWidth={1.5} />
+                      )}
+                      <span>Play Journey</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
-      )}
-
-      {/* Subtle Instrument Footer with Version & Cache State */}
-      <div className="px-3.5 py-2 border-t border-white/[0.08] flex items-center justify-between gap-2 text-[10px] text-slate-500">
-        <span className="flex items-center gap-1.5 truncate">
-          {isLoadingTrip ? (
-            <Loader2
-              className="w-3 h-3 animate-spin shrink-0"
-              style={{ color: accent.primary }}
-            />
-          ) : (
-            <Database className="w-3 h-3 shrink-0 text-slate-500" />
-          )}
-          <span className="truncate">
-            {cachedFileName
-              ? `${cachedFileName} · Cached`
-              : 'Private on-device storage'}
-          </span>
-        </span>
-        <span className="font-mono tabular-nums text-slate-400 shrink-0">
-          ChronoMap {APP_VERSION}
-        </span>
-      </div>
-    </aside>
+      </aside>
+    </div>
   );
 }

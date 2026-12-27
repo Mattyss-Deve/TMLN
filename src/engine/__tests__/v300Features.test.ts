@@ -161,9 +161,9 @@ function buildSyntheticCommuteTrip(options: {
   };
 }
 
-describe('v3.3.0 Version & Build Metadata', () => {
-  it('exposes semantic version v3.3.0', () => {
-    expect(APP_VERSION).toBe('v3.3.0');
+describe('v3.4.0 Version & Build Metadata', () => {
+  it('exposes semantic version v3.4.0', () => {
+    expect(APP_VERSION).toBe('v3.4.0');
   });
 });
 
@@ -236,9 +236,9 @@ describe('v3.0.0 Chrono-Ghost Pace Racing & Recurring Corridor Duel', () => {
       );
     }
 
-    // Free tier gets AVG; Pro unlocks BEST & PREV
+    // v3.4.0: AVG, BEST, and PREV ghost modes are all unconditionally unlocked
     expect(selectGhostTableForMode(result, 'AVG', false)?.kind).toBe('AVG');
-    expect(selectGhostTableForMode(result, 'BEST', false)?.kind).toBe('AVG');
+    expect(selectGhostTableForMode(result, 'BEST', false)?.kind).toBe('BEST');
     expect(selectGhostTableForMode(result, 'BEST', true)?.kind).toBe('BEST');
     expect(selectGhostTableForMode(result, 'PREV', true)?.kind).toBe('PREV');
     expect(selectGhostTableForMode(result, 'OFF', true)).toBeNull();
@@ -385,7 +385,7 @@ describe('v3.0.0 3D Space-Time Cube Mode (Vertical Time-Extrusion)', () => {
       graphics: { ...DEFAULT_SETTINGS.graphics, spaceTimeCube: true },
     };
     expect(sanitizeSettingsForEntitlement(proCubeSettings, false).graphics.spaceTimeCube).toBe(
-      false
+      true
     );
     expect(sanitizeSettingsForEntitlement(proCubeSettings, true).graphics.spaceTimeCube).toBe(
       true

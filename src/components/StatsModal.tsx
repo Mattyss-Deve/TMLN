@@ -69,14 +69,14 @@ export function StatsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/65 animate-scrim-in"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Lifetime Stats and Heatmap"
     >
       <div
-        className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-xl instrument-surface-strong overflow-hidden"
+        className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-[20px] obsidian-sheet overflow-hidden animate-sheet-up"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

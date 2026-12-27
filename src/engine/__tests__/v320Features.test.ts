@@ -255,10 +255,10 @@ describe('ChronoMap v3.2.0 — 4K Cartographic Print Studio', () => {
     expect(pro169.height).toBe(2160);
     expect(pro169.clampedByGpu).toBe(false);
 
-    const free34 = computeSafePosterDimensions('3:4', false, 4096);
-    expect(free34.width).toBe(1440);
-    expect(free34.height).toBe(1920);
-    expect(free34.tierLabel).toBe('HD');
+    const unlocked34 = computeSafePosterDimensions('3:4', false, 4096);
+    expect(unlocked34.width).toBe(2880);
+    expect(unlocked34.height).toBe(3840);
+    expect(unlocked34.tierLabel).toBe('4K');
 
     // Constrained Android GPU with MAX_VIEWPORT_DIMS = 2048 clamps cleanly preserving aspect
     const aspects: PosterAspectId[] = ['3:4', '2:3', '1:1', '16:9'];
@@ -272,7 +272,7 @@ describe('ChronoMap v3.2.0 — 4K Cartographic Print Studio', () => {
     expect(clamped169.width / clamped169.height).toBeCloseTo(16 / 9, 2);
   });
 
-  it('resolves all 4 curated museum print edition palettes cleanly and bumps APP_VERSION to v3.3.0', () => {
+  it('resolves all 4 curated museum print edition palettes cleanly and bumps APP_VERSION to v3.4.0', () => {
     const ids: PosterEditionId[] = [
       'ALABASTER_CLAY',
       'OBSIDIAN_GOLD',
@@ -288,6 +288,6 @@ describe('ChronoMap v3.2.0 — 4K Cartographic Print Studio', () => {
     }
     expect(Object.keys(POSTER_EDITIONS)).toHaveLength(4);
     expect(resolvePosterEdition('UNKNOWN_EDITION').id).toBe('OBSIDIAN_GOLD');
-    expect(APP_VERSION).toBe('v3.3.0');
+    expect(APP_VERSION).toBe('v3.4.0');
   });
 });

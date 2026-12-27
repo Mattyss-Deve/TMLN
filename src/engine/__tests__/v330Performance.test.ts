@@ -98,8 +98,8 @@ function makeVisit(id: string, lat: number, lng: number): PlaceVisit {
 }
 
 describe('v3.3.0 120Hz Silky Performance, L1 RAM Tile Engine & Phase-Locked Camera', () => {
-  it('bumps APP_VERSION to v3.3.0 and configures 16 workers, 180m densification, 7.5s adaptive timeout, and 1500 L1 RAM slots', () => {
-    expect(APP_VERSION).toBe('v3.3.0');
+  it('preserves v3.3.0 120Hz performance tuning in v3.4.0 (16 workers, 180m densification, 7.5s adaptive timeout, 1500 L1 RAM slots)', () => {
+    expect(APP_VERSION).toBe('v3.4.0');
     expect(MAX_RAM_TILE_ENTRIES).toBe(1500);
     expect(CORRIDOR_DENSIFY_STEP_M).toBe(180);
     expect(PRECACHE_CONCURRENCY).toBe(16);

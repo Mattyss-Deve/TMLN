@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v3.3.0';
+export const APP_VERSION = 'v3.4.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 
 export interface AccentThemeConfig {
@@ -28,14 +28,14 @@ export interface AccentThemeConfig {
 export const ACCENT_THEMES: Record<AccentThemeId, AccentThemeConfig> = {
   CYAN: {
     id: 'CYAN',
-    name: 'Chrono Cyan',
-    primary: '#22d3ee',
-    glow: 'rgba(34, 211, 238, 0.35)',
-    softBg: 'rgba(34, 211, 238, 0.16)',
-    border: 'rgba(34, 211, 238, 0.48)',
-    text: '#a5f3fc',
-    buttonBg: '#22d3ee',
-    buttonText: '#020617',
+    name: 'Chrono Sky',
+    primary: '#38BDF8',
+    glow: 'rgba(56, 189, 248, 0.16)',
+    softBg: 'rgba(56, 189, 248, 0.12)',
+    border: 'rgba(56, 189, 248, 0.34)',
+    text: '#E0F2FE',
+    buttonBg: '#F4F5F7',
+    buttonText: '#0B0C0E',
   },
   CRIMSON: {
     id: 'CRIMSON',

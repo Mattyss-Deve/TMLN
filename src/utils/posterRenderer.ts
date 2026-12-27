@@ -5,7 +5,6 @@ import type {
 } from '../types/timeline';
 import { formatDistance } from './format';
 import { clamp, MODE_COLORS } from './geo';
-import { APP_VERSION } from './settings';
 import { lngLatToTile, TILE_CACHE_NAME } from './tileCache';
 
 export type PosterEditionId =
@@ -342,12 +341,13 @@ export function querySafeWebGLMaxDimension(): number {
  */
 export function computeSafePosterDimensions(
   aspect: PosterAspectId,
-  isPro: boolean,
+  _isPro = true,
   maxGpuDim = querySafeWebGLMaxDimension()
 ): PosterDimensions {
   const spec = POSTER_ASPECTS[aspect] ?? POSTER_ASPECTS['3:4'];
-  const targetW = isPro ? spec.proWidth : spec.freeWidth;
-  const targetH = isPro ? spec.proHeight : spec.freeHeight;
+  // v3.4.0: 4K archival resolution is unconditionally unlocked for every user.
+  const targetW = spec.proWidth;
+  const targetH = spec.proHeight;
   const safeLimit = clamp(
     Number.isFinite(maxGpuDim) ? Math.floor(maxGpuDim) : 4096,
     512,
@@ -359,7 +359,7 @@ export function computeSafePosterDimensions(
     return {
       width: targetW,
       height: targetH,
-      tierLabel: isPro ? '4K' : 'HD',
+      tierLabel: '4K',
       clampedByGpu: false,
     };
   }
@@ -370,7 +370,7 @@ export function computeSafePosterDimensions(
   return {
     width,
     height,
-    tierLabel: isPro ? '4K' : 'HD',
+    tierLabel: '4K',
     clampedByGpu: true,
   };
 }
@@ -1056,12 +1056,7 @@ export async function renderCartographicPoster(
     ruleY - Math.round(6 * s)
   );
 
-  if (!options.isPro) {
-    const imprint = `CHRONOMAP ${APP_VERSION}`;
-    ctx.textAlign = 'right';
-    ctx.fillText(imprint, mapX + mapW, ruleY - Math.round(6 * s));
-    ctx.textAlign = 'left';
-  }
+  // v3.4.0: All 4K Print Studio posters are 100% watermark-free.
 
   return {
     width,

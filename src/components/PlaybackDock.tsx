@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Camera,
-  ChevronUp,
   Clapperboard,
-  Film,
-  Loader2,
-  MoreHorizontal,
+  Gauge,
   Orbit,
   Pause,
   Play,
@@ -20,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import { SPEED_PRESETS } from '../engine/animationController';
-import { FREE_MAX_KEYFRAMES } from '../engine/keyframeSpline';
 import type {
   AccentThemeId,
   ActivitySubtype,
@@ -35,7 +30,6 @@ import {
   formatClock,
   formatDistance,
   formatDuration,
-  formatShortTime,
 } from '../utils/format';
 import { clamp } from '../utils/geo';
 import {
@@ -45,13 +39,12 @@ import {
   triggerSegmentPulse,
   triggerStopDetent,
 } from '../utils/haptics';
-import { ACCENT_THEMES } from '../utils/settings';
 import { playScrubberTick, unlockAudioContext } from '../utils/soundEngine';
 
 const SPARKLINE_BUCKETS = 80;
 const SPARKLINE_W = 400;
 const SPARKLINE_H = 30;
-const VERNIER_TICKS = 60; // Fine watch-bezel ruler ticks across 0..100%
+const VERNIER_TICKS = 60;
 
 interface PlaybackDockProps {
   trip: Trip | null;
@@ -59,7 +52,6 @@ interface PlaybackDockProps {
   sidebarOpen: boolean;
   units: UnitSystem;
   accentTheme: AccentThemeId;
-  isPro?: boolean;
   onTogglePlay: () => void;
   onSeekProgress: (progress: number) => void;
   onStepSegment: (delta: -1 | 1) => void;
@@ -68,10 +60,6 @@ interface PlaybackDockProps {
   smartPacing: boolean;
   onToggleSmartPacing: () => void;
   onToggleLoop: () => void;
-  onExportPostcard: () => void;
-  isExportingPostcard: boolean;
-  onOpenRenderStudio: () => void;
-  isRenderStudioActive: boolean;
   directorEnabled?: boolean;
   directorKeyframes?: CameraKeyframe[];
   onToggleDirector?: () => void;
@@ -86,39 +74,35 @@ interface PlaybackDockProps {
 export interface VernierStopDiamond {
   id: string;
   name: string;
-  progress: number; // 0..1 normalized arrival timestamp
+  progress: number;
   dwellDurationMs: number;
   roleBadge: 'HOME' | 'BASE' | 'TRANSFER' | null;
 }
 
-/**
- * Resolves the Vernier Chapter Track color for a trip segment:
- * Emerald Walk, Cyan Car/Bus, Amber Tram/Train, Violet Subway, Sky Flight.
- */
 export function getVernierSegmentColor(
   mode: TransportMode,
   subtype?: ActivitySubtype,
   isVisit = false
 ): string {
-  if (isVisit || mode === 'STILL') return 'rgba(148, 163, 184, 0.24)';
-  if (subtype === 'SUBWAY') return '#8b5cf6'; // Violet Subway
-  if (mode === 'FLYING' || subtype === 'FLYING') return '#38bdf8'; // Sky Flight
-  if (subtype === 'TRAM' || subtype === 'TRAIN' || (mode === 'TRANSIT' && subtype !== 'BUS')) {
-    return '#fbbf24'; // Amber Tram/Train
+  if (isVisit || mode === 'STILL') return 'rgba(156, 163, 175, 0.24)';
+  if (subtype === 'SUBWAY') return '#8b5cf6';
+  if (mode === 'FLYING' || subtype === 'FLYING') return '#38BDF8';
+  if (
+    subtype === 'TRAM' ||
+    subtype === 'TRAIN' ||
+    (mode === 'TRANSIT' && subtype !== 'BUS')
+  ) {
+    return '#fbbf24';
   }
-  if (mode === 'DRIVING' || subtype === 'BUS') return '#22d3ee'; // Cyan Car/Bus
-  if (mode === 'CYCLING' || subtype === 'CYCLING') return '#06b6d4'; // Cyan-teal Cycling
-  return '#34d399'; // Emerald Walk/Run
+  if (mode === 'DRIVING' || subtype === 'BUS') return '#38BDF8';
+  if (mode === 'CYCLING' || subtype === 'CYCLING') return '#22d3ee';
+  return '#34d399';
 }
 
-/**
- * Pre-computes a static multi-stop CSS linear-gradient reflecting the day's
- * transport modes along the Vernier scrubber track (zero per-frame work).
- */
 export function buildVernierChapterGradient(trip: Trip): string {
   const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
   if (trip.segments.length === 0) {
-    return 'linear-gradient(to right, #34d399 0%, #22d3ee 100%)';
+    return 'linear-gradient(to right, #34d399 0%, #38BDF8 100%)';
   }
 
   const stops: string[] = [];
@@ -127,13 +111,25 @@ export function buildVernierChapterGradient(trip: Trip): string {
 
   for (let i = 0; i < sorted.length; i++) {
     const seg = sorted[i];
-    const startPct = clamp(((seg.startTimeMs - trip.startTimeMs) / totalSpan) * 100, 0, 100);
-    const endPct = clamp(((seg.endTimeMs - trip.startTimeMs) / totalSpan) * 100, startPct, 100);
-    const col = getVernierSegmentColor(seg.mode, seg.subtype, seg.kind === 'VISIT');
+    const startPct = clamp(
+      ((seg.startTimeMs - trip.startTimeMs) / totalSpan) * 100,
+      0,
+      100
+    );
+    const endPct = clamp(
+      ((seg.endTimeMs - trip.startTimeMs) / totalSpan) * 100,
+      startPct,
+      100
+    );
+    const col = getVernierSegmentColor(
+      seg.mode,
+      seg.subtype,
+      seg.kind === 'VISIT'
+    );
 
     if (startPct > cursorPct + 0.15) {
-      stops.push(`rgba(148, 163, 184, 0.16) ${cursorPct.toFixed(2)}%`);
-      stops.push(`rgba(148, 163, 184, 0.16) ${startPct.toFixed(2)}%`);
+      stops.push(`rgba(156, 163, 175, 0.16) ${cursorPct.toFixed(2)}%`);
+      stops.push(`rgba(156, 163, 175, 0.16) ${startPct.toFixed(2)}%`);
     }
     const safeStart = Math.max(cursorPct, startPct);
     const safeEnd = Math.max(safeStart, endPct);
@@ -143,17 +139,13 @@ export function buildVernierChapterGradient(trip: Trip): string {
   }
 
   if (cursorPct < 100) {
-    stops.push(`rgba(148, 163, 184, 0.18) ${cursorPct.toFixed(2)}%`);
-    stops.push('rgba(148, 163, 184, 0.18) 100%');
+    stops.push(`rgba(156, 163, 175, 0.18) ${cursorPct.toFixed(2)}%`);
+    stops.push('rgba(156, 163, 175, 0.18) 100%');
   }
 
   return `linear-gradient(to right, ${stops.join(', ')})`;
 }
 
-/**
- * Extracts crisp Stop Diamonds at exact normalized arrival timestamps along
- * the Vernier chapter track.
- */
 export function extractVernierStopDiamonds(trip: Trip): VernierStopDiamond[] {
   const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
   return trip.visits.map((v) => ({
@@ -186,12 +178,16 @@ function buildVelocitySparkline(trip: Trip): {
   for (const seg of trip.segments) {
     if (seg.kind === 'VISIT' || seg.mode === 'STILL') continue;
     const startB = clamp(
-      Math.floor(((seg.startTimeMs - trip.startTimeMs) / totalSpan) * SPARKLINE_BUCKETS),
+      Math.floor(
+        ((seg.startTimeMs - trip.startTimeMs) / totalSpan) * SPARKLINE_BUCKETS
+      ),
       0,
       SPARKLINE_BUCKETS - 1
     );
     const endB = clamp(
-      Math.floor(((seg.endTimeMs - trip.startTimeMs) / totalSpan) * SPARKLINE_BUCKETS),
+      Math.floor(
+        ((seg.endTimeMs - trip.startTimeMs) / totalSpan) * SPARKLINE_BUCKETS
+      ),
       0,
       SPARKLINE_BUCKETS - 1
     );
@@ -231,8 +227,16 @@ function buildVelocitySparkline(trip: Trip): {
   const dwellBlocks = trip.segments
     .filter((s) => s.kind === 'VISIT')
     .map((s) => {
-      const leftRatio = clamp((s.startTimeMs - trip.startTimeMs) / totalSpan, 0, 1);
-      const widthRatio = clamp((s.endTimeMs - s.startTimeMs) / totalSpan, 0.008, 1);
+      const leftRatio = clamp(
+        (s.startTimeMs - trip.startTimeMs) / totalSpan,
+        0,
+        1
+      );
+      const widthRatio = clamp(
+        (s.endTimeMs - s.startTimeMs) / totalSpan,
+        0.008,
+        1
+      );
       return {
         x: Number((leftRatio * SPARKLINE_W).toFixed(1)),
         width: Number((widthRatio * SPARKLINE_W).toFixed(1)),
@@ -247,8 +251,6 @@ export function PlaybackDock({
   frame,
   sidebarOpen,
   units,
-  accentTheme,
-  isPro = true,
   onTogglePlay,
   onSeekProgress,
   onStepSegment,
@@ -257,10 +259,6 @@ export function PlaybackDock({
   smartPacing,
   onToggleSmartPacing,
   onToggleLoop,
-  onExportPostcard,
-  isExportingPostcard,
-  onOpenRenderStudio,
-  isRenderStudioActive,
   directorEnabled = false,
   directorKeyframes = [],
   onToggleDirector,
@@ -272,7 +270,7 @@ export function PlaybackDock({
   onJumpToKeyframe,
 }: PlaybackDockProps) {
   const dialRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const speedPopoverRef = useRef<HTMLDivElement>(null);
   const dockSwipeRef = useRef<{
     pointerId: number;
     startX: number;
@@ -281,18 +279,17 @@ export function PlaybackDock({
 
   const [dragProgress, setDragProgress] = useState<number | null>(null);
   const [snappedStopName, setSnappedStopName] = useState<string | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [manualExpand, setManualExpand] = useState(false);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const [directorBarOpen, setDirectorBarOpen] = useState(false);
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
   const isScrubbingRef = useRef(false);
   const lastTickIndexRef = useRef<number>(-1);
   const lastScrubProgressRef = useRef<number>(0);
 
-  // Auto-collapse secondary controls when playback resumes
+  // Close popovers when playback resumes
   useEffect(() => {
     if (frame?.isPlaying) {
-      setManualExpand(false);
-      setMenuOpen(false);
+      setSpeedOpen(false);
       setSelectedKeyframeId(null);
     }
   }, [frame?.isPlaying]);
@@ -309,15 +306,18 @@ export function PlaybackDock({
   }, [selectedKeyframeId, selectedKeyframe]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!speedOpen) return;
     const onDown = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
+      if (
+        speedPopoverRef.current &&
+        !speedPopoverRef.current.contains(e.target as Node)
+      ) {
+        setSpeedOpen(false);
       }
     };
     window.addEventListener('pointerdown', onDown);
     return () => window.removeEventListener('pointerdown', onDown);
-  }, [menuOpen]);
+  }, [speedOpen]);
 
   const sparkline = useMemo(
     () => (trip ? buildVelocitySparkline(trip) : null),
@@ -345,6 +345,7 @@ export function PlaybackDock({
     unlockAudioContext();
     triggerOvertakePulse();
     playScrubberTick(kf.progress);
+    setDirectorBarOpen(true);
     setSelectedKeyframeId((prev) => (prev === kf.id ? null : kf.id));
     if (onJumpToKeyframe) {
       onJumpToKeyframe(kf);
@@ -353,8 +354,6 @@ export function PlaybackDock({
     }
   };
 
-  // Vernier Watch-Bezel Scrub Ruler: dragging glides the precision ruler smoothly
-  // beneath the fixed center hairline needle; tapping jumps relative to center.
   const handleVernierPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!trip || !frame) return;
     const targetEl = e.target as HTMLElement | null;
@@ -379,7 +378,6 @@ export function PlaybackDock({
       const prevP = lastScrubProgressRef.current;
       lastScrubProgressRef.current = clamped;
 
-      // Detect crossing any Stop Diamond during Vernier scrub for crisp watch-crown haptic detent
       let crossedDiamond: VernierStopDiamond | null = null;
       const lo = Math.min(prevP, clamped);
       const hi = Math.max(prevP, clamped);
@@ -417,7 +415,6 @@ export function PlaybackDock({
       if (!isScrubbingRef.current) return;
       const dx = ev.clientX - startX;
       if (Math.abs(dx) > 3) moved = true;
-      // Gliding the ruler left advances forward in time under the fixed center needle
       const nextP = startProgress - dx / dialWidth;
       applyProgress(nextP);
     };
@@ -425,9 +422,9 @@ export function PlaybackDock({
     const onUp = (ev: PointerEvent) => {
       isScrubbingRef.current = false;
       if (!moved && dialEl) {
-        // Direct tap on ruler jumps relative to the center needle (magnetic snap to nearby stop diamond)
         const rect = dialEl.getBoundingClientRect();
-        const relFromCenter = (ev.clientX - (rect.left + rect.width / 2)) / rect.width;
+        const relFromCenter =
+          (ev.clientX - (rect.left + rect.width / 2)) / rect.width;
         const rawTarget = clamp(startProgress + relFromCenter, 0, 1);
         const nearestDiamond = stopDiamonds.find(
           (d) => Math.abs(d.progress - rawTarget) <= 0.018
@@ -438,7 +435,6 @@ export function PlaybackDock({
           applyProgress(rawTarget);
         }
       } else {
-        // Magnetic release snap if stopped directly atop a stop diamond
         const finalP = lastScrubProgressRef.current;
         const nearDiamond = stopDiamonds.find(
           (d) => Math.abs(d.progress - finalP) <= 0.008
@@ -458,7 +454,6 @@ export function PlaybackDock({
     window.addEventListener('pointerup', onUp);
   };
 
-  // Horizontal swipe on dock header (outside Vernier dial) steps previous/next day
   const handleDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!onStepTrip || !e.isPrimary) return;
     const target = e.target as HTMLElement | null;
@@ -485,9 +480,6 @@ export function PlaybackDock({
   if (!trip || !frame) return null;
 
   const displayProgress = dragProgress ?? frame.progress;
-  const accent = ACCENT_THEMES[accentTheme];
-
-  const isAutoCompact = frame.isPlaying && !manualExpand && dragProgress === null;
   const multiplierPresets = SPEED_PRESETS.filter((p) => p.kind === 'MULTIPLIER');
   const fitPresets = SPEED_PRESETS.filter((p) => p.kind === 'FIT_DURATION');
 
@@ -500,13 +492,11 @@ export function PlaybackDock({
         : false;
   };
 
-  const hasOverflowIndicator = frame.loop || isExportingPostcard;
-
   return (
     <div
       style={{ bottom: 'max(env(safe-area-inset-bottom, 0px), 12px)' }}
-      className={`fixed right-3 z-20 flex justify-center pointer-events-none transition-all duration-300 ${
-        sidebarOpen ? 'left-3 md:left-[356px]' : 'left-3'
+      className={`fixed right-3 z-20 flex justify-center pointer-events-none transition-all duration-200 ${
+        sidebarOpen ? 'left-3 sm:left-[456px]' : 'left-3'
       }`}
     >
       <div
@@ -515,17 +505,15 @@ export function PlaybackDock({
         onPointerCancel={() => {
           dockSwipeRef.current = null;
         }}
-        className={`relative pointer-events-auto w-full instrument-surface rounded-xl px-3 py-2 transition-all duration-300 ${
-          isAutoCompact ? 'max-w-[560px]' : 'max-w-[680px]'
-        }`}
+        className="relative pointer-events-auto w-full max-w-[600px] rounded-[16px] instrument-surface px-3 py-2.5 space-y-2"
       >
-        {/* Tiny Inline Keyframe Popover (Update Angle / Toggle 360° Orbit / Delete) */}
+        {/* Selected Keyframe Inline Editor Popover */}
         {selectedKeyframe && (
-          <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-30 instrument-surface-strong rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 whitespace-nowrap shadow-xl border border-amber-400/35">
-            <span className="text-[10px] font-mono font-semibold text-amber-300 tabular-nums px-1">
-              ◆ {Math.round(selectedKeyframe.progress * 100)}%
+          <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-30 obsidian-sheet rounded-[12px] px-2.5 py-1.5 flex items-center gap-1.5 whitespace-nowrap">
+            <span className="text-[11px] font-mono font-medium text-[#F4F5F7] tabular-nums px-1">
+              {Math.round(selectedKeyframe.progress * 100)}%
             </span>
-            <div className="w-px h-3.5 bg-white/10" />
+            <div className="w-px h-3.5 bg-white/[0.10]" />
             {onUpdateKeyframeAngle && (
               <button
                 type="button"
@@ -533,10 +521,9 @@ export function PlaybackDock({
                   onUpdateKeyframeAngle(selectedKeyframe.id);
                   setSelectedKeyframeId(null);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-medium text-slate-100 active:scale-[0.97] transition-all"
-                title="Capture current map camera angle into this keyframe"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] text-[11px] font-medium text-[#F4F5F7] transition-colors"
               >
-                <RefreshCw className="w-3 h-3 text-cyan-300" />
+                <RefreshCw className="w-3 h-3 text-[#38BDF8]" strokeWidth={1.5} />
                 <span>Update Angle</span>
               </button>
             )}
@@ -544,14 +531,13 @@ export function PlaybackDock({
               <button
                 type="button"
                 onClick={() => onToggleKeyframeOrbit(selectedKeyframe.id)}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-medium active:scale-[0.97] transition-all ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[8px] border text-[11px] font-medium transition-colors ${
                   selectedKeyframe.orbitDegPerSec !== 0
-                    ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
-                    : 'bg-white/[0.05] border-white/10 text-slate-300 hover:text-white'
+                    ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
                 }`}
-                title="Toggle 360° Orbit spin at this keyframe"
               >
-                <Orbit className="w-3 h-3" />
+                <Orbit className="w-3 h-3" strokeWidth={1.5} />
                 <span>360° Orbit</span>
               </button>
             )}
@@ -562,92 +548,169 @@ export function PlaybackDock({
                   onDeleteKeyframe(selectedKeyframe.id);
                   setSelectedKeyframeId(null);
                 }}
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-[10px] font-medium text-rose-200 active:scale-[0.97] transition-all"
-                title="Delete keyframe"
+                className="p-1.5 rounded-[8px] text-[#9CA3AF] hover:text-rose-300 hover:bg-rose-500/15 transition-colors"
                 aria-label="Delete keyframe"
               >
-                <Trash2 className="w-3 h-3" />
+                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>
             )}
             <button
               type="button"
               onClick={() => setSelectedKeyframeId(null)}
-              className="p-1 rounded-lg text-slate-400 hover:text-white"
-              aria-label="Close keyframe controls"
+              className="p-1 text-[#6B7280] hover:text-[#F4F5F7]"
+              aria-label="Close keyframe editor"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </div>
         )}
-        {/* Auto-Breathing Header Row (collapses smoothly during playback) */}
-        <div
-          className={`overflow-hidden transition-all duration-300 ${
-            isAutoCompact ? 'max-h-0 opacity-0 mb-0' : 'max-h-8 opacity-100 mb-1.5'
-          }`}
-        >
+
+        {/* Speed & Smart Pace Popover */}
+        {speedOpen && (
           <div
-            className="flex items-center justify-between gap-3 text-xs select-none"
-            title="Swipe left or right here to switch days"
+            ref={speedPopoverRef}
+            className="absolute right-0 bottom-full mb-2 z-30 w-[290px] rounded-[16px] obsidian-sheet p-3.5 space-y-3 animate-sheet-up"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="font-medium text-slate-100 truncate">
-                {trip.title}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-[#9CA3AF]">
+                Playback speed
               </span>
-              <span className="hidden sm:inline text-slate-600">·</span>
-              <span className="hidden sm:inline text-[11px] text-slate-400 tabular-nums shrink-0">
-                {formatDistance(trip.distanceM, units)} · {formatDuration(trip.durationMs)}
-              </span>
+              <button
+                type="button"
+                onClick={onToggleSmartPacing}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-[11px] font-medium border transition-colors ${
+                  smartPacing
+                    ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
+                }`}
+              >
+                <Sparkles
+                  className={`w-3 h-3 ${
+                    smartPacing ? 'text-[#38BDF8]' : 'text-[#6B7280]'
+                  }`}
+                  strokeWidth={1.5}
+                />
+                <span>Smart Pace</span>
+              </button>
             </div>
 
-            <div className="font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
-              <span>{formatClock(frame.currentTimeMs)}</span>
-              <span className="text-slate-600 mx-1">/</span>
-              <span className="text-slate-400">{formatShortTime(trip.endTimeMs)}</span>
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
+              {multiplierPresets.map((preset) => {
+                const active = isSamePreset(frame.speedPreset, preset);
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => onSelectSpeed(preset)}
+                    className={`py-1.5 rounded-[7px] text-[12px] font-mono tabular-nums transition-colors ${
+                      active
+                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
+              {fitPresets.map((preset) => {
+                const active = isSamePreset(frame.speedPreset, preset);
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => onSelectSpeed(preset)}
+                    className={`py-1.5 rounded-[7px] text-[12px] font-medium tabular-nums transition-colors ${
+                      active
+                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onStepSegment(-1)}
+                  className="w-8 h-8 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB]"
+                  title="Previous segment"
+                  aria-label="Previous segment"
+                >
+                  <SkipBack className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStepSegment(1)}
+                  className="w-8 h-8 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB]"
+                  title="Next segment"
+                  aria-label="Next segment"
+                >
+                  <SkipForward className="w-3.5 h-3.5" strokeWidth={1.5} />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onToggleLoop}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium border transition-colors ${
+                  frame.loop
+                    ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
+                }`}
+              >
+                <Repeat className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>{frame.loop ? 'Loop on' : 'Loop off'}</span>
+              </button>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Core Row: Play/Pause + Tactile Vernier Watch-Bezel Scrub Ruler */}
+        {/* Core Row: Play/Pause + Mode-Colored Vernier Scrubber + Speed Pill + Director Pill */}
         <div className="flex items-center gap-2">
-          {/* Compact Transport Button */}
+          {/* Primary Alabaster Play/Pause Button */}
           <button
             type="button"
             onClick={onTogglePlay}
-            className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 active:scale-[0.96] transition-all hover:brightness-110"
-            style={{
-              backgroundColor: accent.buttonBg,
-              color: accent.buttonText,
-            }}
+            className="w-9 h-9 rounded-[10px] btn-primary-alabaster flex items-center justify-center shrink-0 active:scale-[0.96] transition-transform"
             title={frame.isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             aria-label={frame.isPlaying ? 'Pause playback' : 'Play playback'}
           >
             {frame.isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" />
+              <Pause className="w-4 h-4 fill-current" strokeWidth={1.5} />
             ) : (
-              <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+              <Play
+                className="w-4 h-4 fill-current translate-x-[0.5px]"
+                strokeWidth={1.5}
+              />
             )}
           </button>
 
-          {/* Horizontal Vernier-Dial Watch-Bezel Scrub Ruler */}
+          {/* Precision Vernier Scrub Ruler */}
           <div
             ref={dialRef}
             onPointerDown={handleVernierPointerDown}
             role="slider"
-            aria-label="Vernier timeline scrub ruler"
+            aria-label="Timeline scrubber"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(displayProgress * 100)}
             tabIndex={0}
-            className="relative flex-1 h-9 rounded-lg bg-white/[0.03] border border-white/[0.08] overflow-hidden cursor-grab active:cursor-grabbing select-none touch-none"
+            className="relative flex-1 h-9 rounded-[10px] bg-[#181B20] border border-white/[0.08] overflow-hidden cursor-grab active:cursor-grabbing select-none touch-none"
           >
-            {/* Gliding Precision Scale (centered on current displayProgress) */}
             <div
               className="absolute top-0 bottom-0 left-1/2 w-full will-change-transform"
               style={{
                 transform: `translate3d(${-(displayProgress * 100)}%, 0, 0)`,
               }}
             >
-              {/* Velocity Sparkline & Dwell Blocks */}
+              {/* Velocity Sparkline */}
               {sparkline && (
                 <svg
                   viewBox={`0 0 ${SPARKLINE_W} ${SPARKLINE_H}`}
@@ -662,25 +725,25 @@ export function PlaybackDock({
                       y={SPARKLINE_H - 9}
                       width={b.width}
                       height={9}
-                      fill="rgba(52, 211, 153, 0.22)"
+                      fill="rgba(52, 211, 153, 0.16)"
                     />
                   ))}
                   <path
                     d={sparkline.areaPath}
-                    fill={accent.primary}
-                    fillOpacity="0.18"
+                    fill="#38BDF8"
+                    fillOpacity="0.12"
                   />
                   <path
                     d={sparkline.linePath}
                     fill="none"
-                    stroke={accent.primary}
+                    stroke="#38BDF8"
                     strokeWidth="1.2"
-                    strokeOpacity="0.72"
+                    strokeOpacity="0.65"
                   />
                 </svg>
               )}
 
-              {/* Fine Watch-Bezel Vernier Ticks */}
+              {/* Subtle Vernier Ticks */}
               <div className="absolute inset-x-0 top-0 h-3.5 flex items-start justify-between pointer-events-none">
                 {Array.from({ length: VERNIER_TICKS + 1 }).map((_, idx) => {
                   const isMajor = idx % 10 === 0;
@@ -690,108 +753,91 @@ export function PlaybackDock({
                       key={idx}
                       className="block w-px"
                       style={{
-                        height: isMajor ? '10px' : isMid ? '7px' : '4px',
+                        height: isMajor ? '9px' : isMid ? '6px' : '3px',
                         backgroundColor: isMajor
-                          ? 'rgba(255, 255, 255, 0.42)'
-                          : 'rgba(148, 163, 184, 0.24)',
+                          ? 'rgba(244, 245, 247, 0.34)'
+                          : 'rgba(156, 163, 175, 0.20)',
                       }}
                     />
                   );
                 })}
               </div>
 
-              {/* Color-Coded Multi-Stop Vernier Chapter Track Ribbon */}
+              {/* Mode-Colored Chapter Track Ribbon */}
               <div
-                className="absolute left-0 right-0 bottom-0 h-2 rounded-b-[6px] pointer-events-none"
+                className="absolute left-0 right-0 bottom-0 h-[5px] pointer-events-none"
                 style={{
                   backgroundImage: chapterGradient,
-                  opacity: 0.92,
+                  opacity: 0.9,
                 }}
               />
 
-              {/* Golden DJI Camera Keyframe Diamonds along the Vernier Ruler */}
+              {/* Camera Keyframe Diamonds */}
               {directorKeyframes.map((kf, idx) => {
                 const isSelected = selectedKeyframeId === kf.id;
-                const hasOrbit = kf.orbitDegPerSec !== 0;
                 return (
                   <button
                     key={kf.id}
                     type="button"
                     data-vernier-diamond="true"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleTapKeyframeDiamond(kf);
                     }}
-                    style={{
-                      left: `${(kf.progress * 100).toFixed(3)}%`,
-                    }}
-                    title={`Camera Keyframe #${idx + 1} (${Math.round(kf.progress * 100)}%${
-                      hasOrbit ? ' · 360° Orbit' : ''
-                    }) — tap to edit`}
+                    style={{ left: `${(kf.progress * 100).toFixed(3)}%` }}
+                    title={`Keyframe #${idx + 1} (${Math.round(kf.progress * 100)}%)`}
                     aria-label={`Camera Keyframe ${idx + 1}`}
-                    className="group/kf absolute top-[2px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-20 focus:outline-none"
+                    className="absolute top-[2px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-20 focus:outline-none"
                   >
                     <span
-                      className={`block rotate-45 transition-transform duration-150 group-hover/kf:scale-125 ${
-                        isSelected ? 'w-3 h-3 scale-110' : 'w-2.5 h-2.5'
+                      className={`block rotate-45 transition-transform ${
+                        isSelected ? 'w-2.5 h-2.5 scale-110' : 'w-2 h-2'
                       }`}
                       style={{
-                        backgroundColor: hasOrbit ? '#fde047' : '#fbbf24',
+                        backgroundColor: '#fbbf24',
                         border: isSelected
-                          ? '1.5px solid #ffffff'
-                          : '1px solid rgba(4, 7, 15, 0.92)',
-                        boxShadow: isSelected
-                          ? '0 0 12px rgba(251, 191, 36, 1)'
-                          : '0 0 8px rgba(251, 191, 36, 0.85)',
+                          ? '1.5px solid #F4F5F7'
+                          : '1px solid #090A0C',
                       }}
                     />
                   </button>
                 );
               })}
 
-              {/* Interactive Stop Diamonds at Exact Normalized Arrival Timestamps */}
+              {/* Stop Diamonds */}
               {stopDiamonds.map((diamond) => {
                 const isActiveStop = frame.activeVisit?.id === diamond.id;
                 const diamondColor =
                   diamond.roleBadge === 'HOME'
                     ? '#34d399'
                     : diamond.roleBadge === 'BASE'
-                      ? '#22d3ee'
+                      ? '#38BDF8'
                       : diamond.roleBadge === 'TRANSFER'
                         ? '#fbbf24'
-                        : '#f8fafc';
+                        : '#F4F5F7';
                 return (
                   <button
                     key={diamond.id}
                     type="button"
                     data-vernier-diamond="true"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSnapToStopDiamond(diamond);
                     }}
-                    style={{
-                      left: `${(diamond.progress * 100).toFixed(3)}%`,
-                    }}
-                    title={`Jump to ${diamond.name} (${formatDuration(diamond.dwellDurationMs)})`}
+                    style={{ left: `${(diamond.progress * 100).toFixed(3)}%` }}
+                    title={`${diamond.name} (${formatDuration(diamond.dwellDurationMs)})`}
                     aria-label={`Jump to stop ${diamond.name}`}
-                    className="group/diamond absolute bottom-[3px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-10 focus:outline-none"
+                    className="absolute bottom-[2px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-10 focus:outline-none"
                   >
                     <span
-                      className={`block rotate-45 transition-transform duration-150 group-hover/diamond:scale-125 ${
-                        isActiveStop ? 'w-2.5 h-2.5 scale-110' : 'w-2 h-2'
+                      className={`block rotate-45 transition-transform ${
+                        isActiveStop ? 'w-2.5 h-2.5' : 'w-2 h-2'
                       }`}
                       style={{
                         backgroundColor: isActiveStop ? '#34d399' : diamondColor,
-                        border: '1px solid rgba(4, 7, 15, 0.92)',
-                        boxShadow: isActiveStop
-                          ? '0 0 10px rgba(52, 211, 153, 0.95)'
-                          : `0 0 6px ${diamondColor}99`,
+                        border: '1px solid #090A0C',
                       }}
                     />
                   </button>
@@ -799,42 +845,33 @@ export function PlaybackDock({
               })}
             </div>
 
-            {/* Subtle Left/Right Optical Edge Fade on Vernier Window */}
+            {/* Subtle Edge Fade */}
             <div
-              className="absolute inset-y-0 left-0 w-7 pointer-events-none"
+              className="absolute inset-y-0 left-0 w-6 pointer-events-none"
               style={{
                 background:
-                  'linear-gradient(to right, rgba(10,13,20,0.85), rgba(10,13,20,0))',
+                  'linear-gradient(to right, rgba(24,27,32,0.9), rgba(24,27,32,0))',
               }}
             />
             <div
-              className="absolute inset-y-0 right-0 w-7 pointer-events-none"
+              className="absolute inset-y-0 right-0 w-6 pointer-events-none"
               style={{
                 background:
-                  'linear-gradient(to left, rgba(10,13,20,0.85), rgba(10,13,20,0))',
+                  'linear-gradient(to left, rgba(24,27,32,0.9), rgba(24,27,32,0))',
               }}
             />
 
-            {/* Fixed Center Vernier Hairline Needle with Active Accent Glow */}
-            <div
-              className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[2px] pointer-events-none"
-              style={{
-                backgroundColor: '#ffffff',
-                boxShadow: `0 0 10px ${accent.primary}, 0 0 4px #ffffff`,
-              }}
-            >
-              <div
-                className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-2 h-2 rotate-45"
-                style={{ backgroundColor: accent.primary }}
-              />
+            {/* Crisp Center Hairline Needle (Zero Neon Glow) */}
+            <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[1.5px] bg-[#F4F5F7] pointer-events-none">
+              <div className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rotate-45 bg-[#38BDF8]" />
             </div>
 
-            {/* Live Scrub Readout Pill when dragging */}
+            {/* Live Scrub Readout */}
             {dragProgress !== null && (
-              <div className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 text-[10px] font-mono text-white tabular-nums pointer-events-none flex items-center gap-1.5 max-w-[70%]">
+              <div className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded-[6px] bg-[#090A0C]/90 border border-white/[0.12] text-[10px] font-mono text-[#F4F5F7] tabular-nums pointer-events-none flex items-center gap-1.5 max-w-[70%]">
                 {snappedStopName && (
-                  <span className="text-emerald-300 truncate max-w-[110px]">
-                    ◆ {snappedStopName}
+                  <span className="text-emerald-400 truncate max-w-[110px]">
+                    {snappedStopName}
                   </span>
                 )}
                 <span>{formatClock(frame.currentTimeMs)}</span>
@@ -842,323 +879,93 @@ export function PlaybackDock({
             )}
           </div>
 
-          {/* Prominent High-Craft Render Studio Entry Button */}
+          {/* Compact Speed / Smart Pace Pill */}
           <button
             type="button"
-            disabled={isExportingPostcard || isRenderStudioActive}
-            onClick={onOpenRenderStudio}
-            className="h-9 px-2.5 sm:px-3 rounded-lg border flex items-center justify-center gap-1.5 text-xs font-semibold active:scale-[0.96] hover:brightness-110 transition-all shrink-0 disabled:opacity-50"
-            style={{
-              backgroundColor: accent.softBg,
-              borderColor: accent.border,
-              color: accent.text,
-              boxShadow: `0 0 16px ${accent.glow}`,
-            }}
-            title="Open Render Studio (Video Length, Graphics, Scale, FPS)"
-            aria-label="Open Render Studio"
+            onClick={() => setSpeedOpen((v) => !v)}
+            className={`h-9 px-2.5 rounded-[10px] border flex items-center gap-1.5 text-[12px] font-mono font-medium tabular-nums shrink-0 transition-colors ${
+              speedOpen
+                ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                : 'bg-[#181B20] border-white/[0.08] text-[#D1D5DB] hover:text-[#F4F5F7]'
+            }`}
+            title="Playback speed & Smart Pace"
+            aria-label="Playback speed"
+            aria-expanded={speedOpen}
           >
-            <Film className="w-3.5 h-3.5 shrink-0" style={{ color: accent.primary }} />
-            <span>Render</span>
-            {!isPro && (
-              <span className="px-1 py-0.5 rounded bg-gradient-to-r from-amber-400/25 to-cyan-400/25 border border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 uppercase leading-none">
-                PRO
-              </span>
-            )}
+            <Gauge className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
+            <span>{frame.speedPreset.label}</span>
           </button>
 
-          {/* Expand / Collapse Drawer Chevron when auto-breathing compact */}
-          {isAutoCompact && (
+          {/* Subtle Director Pill (reveals Keyframe bar ONLY when actively editing) */}
+          {onToggleDirector && (
             <button
               type="button"
-              onClick={() => setManualExpand(true)}
-              className="w-8 h-9 rounded-lg instrument-inset hover:bg-white/[0.08] flex items-center justify-center text-slate-300 hover:text-white active:scale-[0.96] transition-all shrink-0"
-              title="Expand speed & export controls"
-              aria-label="Expand playback controls"
+              onClick={() => setDirectorBarOpen((v) => !v)}
+              className={`h-9 px-2.5 rounded-[10px] border flex items-center gap-1.5 text-[12px] font-medium shrink-0 transition-colors ${
+                directorBarOpen || directorEnabled
+                  ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                  : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
+              }`}
+              title="Director camera keyframes"
+              aria-label="Director keyframes"
+              aria-expanded={directorBarOpen}
             >
-              <ChevronUp className="w-4 h-4" />
+              <Clapperboard className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+              <span className="hidden sm:inline">Director</span>
+              {directorKeyframes.length > 0 && (
+                <span className="text-[11px] font-mono tabular-nums text-[#38BDF8]">
+                  {directorKeyframes.length}
+                </span>
+              )}
             </button>
           )}
         </div>
 
-        {/* Secondary Controls Row (smoothly breathes open on Pause or tap, collapses on Play) */}
-        <div
-          className={`transition-all duration-300 ${
-            isAutoCompact
-              ? 'max-h-0 opacity-0 overflow-hidden mt-0 pointer-events-none'
-              : 'max-h-36 opacity-100 mt-2 overflow-visible'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onStepSegment(-1)}
-                className="p-1.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-slate-300 hover:text-white active:scale-[0.98] transition-all"
-                title="Previous segment (Left Arrow)"
-                aria-label="Previous segment"
-              >
-                <SkipBack className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onStepSegment(1)}
-                className="p-1.5 rounded-lg instrument-inset hover:bg-white/[0.08] text-slate-300 hover:text-white active:scale-[0.98] transition-all"
-                title="Next segment (Right Arrow)"
-                aria-label="Next segment"
-              >
-                <SkipForward className="w-3.5 h-3.5" />
-              </button>
-
-              {/* Compact ••• Overflow Popover (Loop, Share Card, Reel 9:16) */}
-              <div ref={menuRef} className="relative">
+        {/* Progressive-Disclosure Keyframe Bar (ONLY revealed when actively editing keyframes) */}
+        {directorBarOpen && onToggleDirector && (
+          <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {onAddKeyframe && (
                 <button
                   type="button"
-                  onClick={() => setMenuOpen((v) => !v)}
-                  className="relative p-1.5 rounded-lg border active:scale-[0.98] transition-all"
-                  style={{
-                    backgroundColor: menuOpen
-                      ? accent.softBg
-                      : 'rgba(255,255,255,0.03)',
-                    borderColor: menuOpen
-                      ? accent.border
-                      : 'rgba(255,255,255,0.075)',
-                    color: menuOpen ? accent.text : '#cbd5e1',
-                  }}
-                  title="More actions (Loop, Share Card)"
-                  aria-label="More playback and export actions"
-                  aria-expanded={menuOpen}
+                  onClick={onAddKeyframe}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[12px] font-medium text-[#F4F5F7] transition-colors"
                 >
-                  {isExportingPostcard ? (
-                    <Loader2
-                      className="w-3.5 h-3.5 animate-spin"
-                      style={{ color: accent.primary }}
-                    />
-                  ) : (
-                    <MoreHorizontal className="w-3.5 h-3.5" />
-                  )}
-                  {hasOverflowIndicator && !menuOpen && (
-                    <span
-                      className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full"
-                      style={{ backgroundColor: accent.primary }}
-                    />
-                  )}
+                  <Plus className="w-3.5 h-3.5 text-[#38BDF8]" strokeWidth={1.5} />
+                  <span>Keyframe</span>
                 </button>
-
-                {menuOpen && (
-                  <div className="absolute left-0 bottom-full mb-2 w-48 rounded-xl instrument-surface-strong p-1.5 space-y-1 z-30">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onToggleLoop();
-                        setMenuOpen(false);
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium hover:bg-white/[0.07] active:scale-[0.98] transition-all"
-                      style={{ color: frame.loop ? accent.text : '#e2e8f0' }}
-                    >
-                      <span className="flex items-center gap-2">
-                        <Repeat className="w-3.5 h-3.5" />
-                        <span>Loop replay</span>
-                      </span>
-                      <span className="text-[10px] font-mono opacity-80">
-                        {frame.loop ? 'ON' : 'OFF'}
-                      </span>
-                    </button>
-
-                    <div className="h-px bg-white/[0.07] my-0.5" />
-
-                    <button
-                      type="button"
-                      disabled={isExportingPostcard || isRenderStudioActive}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onExportPostcard();
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Camera
-                          className="w-3.5 h-3.5"
-                          style={{ color: accent.primary }}
-                        />
-                        <span>Share Card</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        4:5 PNG
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isRenderStudioActive || isExportingPostcard}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onOpenRenderStudio();
-                      }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all disabled:opacity-50"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Film
-                          className="w-3.5 h-3.5"
-                          style={{ color: accent.primary }}
-                        />
-                        <span>Render Studio</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        {isPro ? 'MP4 / WebM' : 'PRO'}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
+              )}
+              {onAutoDirector && (
+                <button
+                  type="button"
+                  onClick={onAutoDirector}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[12px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+                  <span>Auto-Director</span>
+                </button>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* DJI-Style Director Camera Spline Controls */}
-              {onToggleDirector && (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={onToggleDirector}
-                    aria-pressed={directorEnabled}
-                    className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border"
-                    style={{
-                      backgroundColor: directorEnabled
-                        ? 'rgba(245, 158, 11, 0.2)'
-                        : 'rgba(255,255,255,0.03)',
-                      borderColor: directorEnabled
-                        ? 'rgba(251, 191, 36, 0.55)'
-                        : 'rgba(255,255,255,0.08)',
-                      color: directorEnabled ? '#fde68a' : '#94a3b8',
-                    }}
-                    title="Director Path: fly camera smoothly along your golden Bezier keyframes"
-                  >
-                    <Clapperboard className="w-3 h-3 shrink-0" />
-                    <span>Director</span>
-                    {directorKeyframes.length > 0 && (
-                      <span className="text-[9px] font-mono tabular-nums opacity-85">
-                        {directorKeyframes.length}
-                      </span>
-                    )}
-                  </button>
-
-                  {onAddKeyframe && (
-                    <button
-                      type="button"
-                      onClick={onAddKeyframe}
-                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border bg-amber-500/10 hover:bg-amber-500/20 border-amber-400/35 text-amber-200"
-                      title={
-                        !isPro && directorKeyframes.length >= FREE_MAX_KEYFRAMES
-                          ? 'Pro unlocks unlimited Bezier camera keyframes'
-                          : 'Add golden Camera Keyframe at current progress & map angle'
-                      }
-                    >
-                      <Plus className="w-3 h-3 shrink-0" />
-                      <span>Keyframe</span>
-                      {!isPro && (
-                        <span className="text-[9px] font-mono tabular-nums opacity-80">
-                          {directorKeyframes.length}/{FREE_MAX_KEYFRAMES}
-                        </span>
-                      )}
-                    </button>
-                  )}
-
-                  {onAutoDirector && (
-                    <button
-                      type="button"
-                      onClick={onAutoDirector}
-                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.1] text-slate-200"
-                      title={
-                        isPro
-                          ? '1-Tap Auto-Director: generate 4-keyframe cinema flight path'
-                          : '1-Tap Auto-Director (Pro)'
-                      }
-                    >
-                      <Wand2 className="w-3 h-3 shrink-0 text-amber-300" />
-                      <span className="hidden sm:inline">Auto-Director</span>
-                      {!isPro && (
-                        <span className="text-[8px] font-mono font-bold text-amber-300 uppercase leading-none">
-                          PRO
-                        </span>
-                      )}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Logarithmic Smart Pacing toggle pill (compresses >2m dwells & eases turns) */}
+            <div className="flex items-center gap-2">
+              <span className="hidden sm:inline text-[11px] text-[#6B7280] tabular-nums">
+                {formatDistance(trip.distanceM, units)} ·{' '}
+                {formatDuration(trip.durationMs)}
+              </span>
               <button
                 type="button"
-                onClick={onToggleSmartPacing}
-                aria-pressed={smartPacing}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border"
-                style={{
-                  backgroundColor: smartPacing
-                    ? accent.softBg
-                    : 'rgba(255,255,255,0.03)',
-                  borderColor: smartPacing
-                    ? accent.border
-                    : 'rgba(255,255,255,0.08)',
-                  color: smartPacing ? accent.text : '#94a3b8',
-                }}
-                title="Smart Pace: compresses long stops (>2 min) into 1.2s scenic pauses and eases around sharp turns"
+                onClick={onToggleDirector}
+                className={`px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium border transition-colors ${
+                  directorEnabled
+                    ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
+                }`}
               >
-                <Sparkles
-                  className="w-3 h-3 shrink-0"
-                  style={{ color: smartPacing ? accent.primary : '#64748b' }}
-                />
-                <span>Smart Pace</span>
+                {directorEnabled ? 'Path Active' : 'Path Off'}
               </button>
-
-              <div className="flex items-center p-0.5 rounded-lg instrument-inset">
-                {multiplierPresets.map((preset) => {
-                  const active = isSamePreset(frame.speedPreset, preset);
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => onSelectSpeed(preset)}
-                      className="px-2 py-1 rounded-md text-[11px] font-mono font-medium tabular-nums active:scale-[0.98] transition-all border"
-                      style={{
-                        backgroundColor: active ? accent.softBg : 'transparent',
-                        borderColor: active ? accent.border : 'transparent',
-                        color: active ? accent.text : '#94a3b8',
-                      }}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center p-0.5 rounded-lg instrument-inset">
-                {fitPresets.map((preset) => {
-                  const active = isSamePreset(frame.speedPreset, preset);
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => onSelectSpeed(preset)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium tabular-nums active:scale-[0.98] transition-all border ${
-                        active
-                          ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
-                          : 'text-slate-400 hover:text-slate-100 border-transparent'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {frame.speedPreset.kind === 'FIT_DURATION' && (
-                <span className="hidden md:inline-block text-[10px] font-mono text-slate-400 tabular-nums px-0.5">
-                  ~{Math.round(frame.effectiveMultiplier)}x
-                </span>
-              )}
             </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

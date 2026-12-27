@@ -148,7 +148,6 @@ const OVERLAY_CHIPS: { key: keyof RenderOverlayToggles; label: string }[] = [
   { key: 'distance', label: 'Distance' },
   { key: 'modeBadge', label: 'Mode Badge' },
   { key: 'photos', label: 'Photo Memories' },
-  { key: 'watermark', label: 'Watermark' },
 ];
 
 function StudioSwitch({
@@ -217,9 +216,7 @@ export function RenderStudioModal({
   if (!isOpen || !trip) return null;
 
   const studioSurfaceStyle = {
-    backgroundColor: 'rgba(10, 13, 20, 0.88)',
-    backdropFilter: 'blur(40px) saturate(145%)',
-    WebkitBackdropFilter: 'blur(40px) saturate(145%)',
+    backgroundColor: '#111317',
     border: '1px solid rgba(255, 255, 255, 0.08)',
     boxShadow: '0 24px 60px rgba(0, 0, 0, 0.62)',
   } as const;
@@ -249,7 +246,7 @@ export function RenderStudioModal({
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 animate-scrim-in"
         role="dialog"
         aria-modal="true"
         aria-label="Render Studio Active Render Monitor"
@@ -414,7 +411,7 @@ export function RenderStudioModal({
   if (stage === 'EXPORT' && result) {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 animate-scrim-in"
         onClick={onClose}
         role="dialog"
         aria-modal="true"

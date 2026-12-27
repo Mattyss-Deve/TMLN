@@ -371,51 +371,33 @@ export function OptimizerStudioCard({
         type="button"
         disabled={disabled}
         onClick={() => rawInputRef.current?.click()}
-        className={`w-full text-left group relative rounded-2xl instrument-surface-strong p-5 border transition-all active:scale-[0.985] hover:brightness-110 disabled:opacity-50 overflow-hidden ${
-          isDragging
-            ? 'border-cyan-400/80 ring-1 ring-cyan-400/45'
-            : 'border-cyan-400/35 hover:border-cyan-400/60'
+        className={`w-full text-left group rounded-[14px] bg-[#111317] hover:bg-[#181B20] p-4 border transition-colors disabled:opacity-50 ${
+          isDragging ? 'border-[#38BDF8]' : 'border-white/[0.10] hover:border-white/[0.18]'
         }`}
-        style={{
-          boxShadow:
-            '0 12px 30px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.08)',
-        }}
       >
-        <div
-          className="absolute inset-0 opacity-15 pointer-events-none"
-          style={{
-            background: `linear-gradient(130deg, ${accent.primary}44 0%, transparent 62%)`,
-          }}
-        />
-        <div className="relative flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            <div
-              className="w-12 h-12 rounded-xl border flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: accent.softBg,
-                borderColor: accent.border,
-              }}
-            >
-              <UploadCloud
-                className="w-5 h-5"
-                style={{ color: accent.primary }}
-              />
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-center shrink-0">
+              <UploadCloud className="w-4 h-4 text-[#38BDF8]" strokeWidth={1.5} />
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-2">
-                <span className="text-[16px] font-semibold text-white leading-snug truncate">
+                <span className="text-[14px] font-semibold text-[#F4F5F7] leading-snug truncate">
                   Optimize Raw Timeline
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/35 text-[10px] font-mono font-semibold text-cyan-200 shrink-0">
+                <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
                   .json / .zip
                 </span>
               </div>
-              <div className="text-[13px] text-slate-300/90 truncate">
+              <div className="text-[12px] text-[#9CA3AF] truncate">
                 6-stage ChronoBake denoising &amp; 120Hz binary compiler
               </div>
             </div>
           </div>
-          <ArrowRight className="w-5 h-5 text-cyan-300/80 group-hover:text-cyan-200 shrink-0 transition-transform group-hover:translate-x-0.5" />
+          <ArrowRight
+            className="w-4 h-4 text-[#6B7280] group-hover:text-[#F4F5F7] shrink-0 transition-colors"
+            strokeWidth={1.5}
+          />
         </div>
       </button>
 
@@ -424,49 +406,50 @@ export function OptimizerStudioCard({
         type="button"
         disabled={disabled}
         onClick={() => binInputRef.current?.click()}
-        className="w-full text-left group rounded-2xl instrument-surface-strong p-4 border border-white/[0.11] hover:border-white/[0.24] hover:bg-white/[0.04] transition-all active:scale-[0.985] disabled:opacity-50"
+        className="w-full text-left group rounded-[14px] bg-[#111317] hover:bg-[#181B20] p-4 border border-white/[0.08] hover:border-white/[0.16] transition-colors disabled:opacity-50"
       >
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl instrument-inset flex items-center justify-center shrink-0">
-              <FileArchive className="w-5 h-5 text-emerald-300" />
+            <div className="w-10 h-10 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-center shrink-0">
+              <FileArchive className="w-4 h-4 text-[#9CA3AF]" strokeWidth={1.5} />
             </div>
             <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-2">
-                <span className="text-[15px] font-semibold text-white leading-snug truncate">
-                  Load Pre-Optimized .chronomap
-                </span>
+              <div className="text-[14px] font-medium text-[#F4F5F7] leading-snug truncate">
+                Load Pre-Optimized .chronomap
               </div>
-              <div className="text-[13px] text-slate-400 truncate flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <div className="text-[12px] text-[#9CA3AF] truncate flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
                 <span>Instant binary open in &lt; 200 ms</span>
               </div>
             </div>
           </div>
-          <ArrowRight className="w-5 h-5 text-slate-500 group-hover:text-slate-200 shrink-0 transition-transform group-hover:translate-x-0.5" />
+          <ArrowRight
+            className="w-4 h-4 text-[#6B7280] group-hover:text-[#F4F5F7] shrink-0 transition-colors"
+            strokeWidth={1.5}
+          />
         </div>
       </button>
 
-      {/* 1-Tap Upgrade Pill when an older un-optimized JSON timeline is cached */}
+      {/* 1-Tap Upgrade Row when an older un-optimized JSON timeline is cached */}
       {hasLegacyCachedJson && (
         <button
           type="button"
           disabled={disabled}
           onClick={onUpgradeCachedTimeline}
-          className="w-full flex items-center justify-between gap-3 px-4 py-2.5 rounded-full bg-gradient-to-r from-cyan-500/15 via-sky-500/12 to-amber-500/15 border border-cyan-400/35 hover:border-cyan-300/60 text-left active:scale-[0.985] transition-all disabled:opacity-50"
+          className="w-full flex items-center justify-between gap-3 px-4 py-2.5 rounded-[12px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-left transition-colors disabled:opacity-50"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
-            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="text-[12px] font-semibold text-cyan-100 truncate">
-              Upgrade Cached Timeline With ChronoBake Engine
+            <Sparkles className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+            <span className="text-[12px] font-medium text-[#F4F5F7] truncate">
+              Upgrade Cached Timeline With ChronoBake
             </span>
           </span>
           {legacyCachedSizeBytes ? (
-            <span className="text-[11px] font-mono tabular-nums text-slate-300 shrink-0">
+            <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF] shrink-0">
               {formatBytes(legacyCachedSizeBytes)}
             </span>
           ) : legacyCachedFileName ? (
-            <span className="text-[11px] font-mono text-slate-300 truncate max-w-[90px] shrink-0">
+            <span className="text-[11px] font-mono text-[#9CA3AF] truncate max-w-[90px] shrink-0">
               {legacyCachedFileName}
             </span>
           ) : null}

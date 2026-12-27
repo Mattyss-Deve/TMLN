@@ -1,36 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type maplibregl from 'maplibre-gl';
-import {
-  Box,
-  Boxes,
-  Camera,
-  ChevronRight,
-  Clapperboard,
-  Compass,
-  Crosshair,
-  Eye,
-  Flame,
-  Hand,
-  Home,
-  Image as ImageIcon,
-  Layers,
-  Loader2,
-  Moon,
-  Navigation2,
-  Radar,
-  Satellite,
-  Settings,
-  Sun,
-  SunMoon,
-  Video,
-  X,
-} from 'lucide-react';
+import { Flame, X } from 'lucide-react';
 import { AtmosphereOverlay } from './components/AtmosphereOverlay';
 import { CinemaOverlay } from './components/CinemaOverlay';
 import { CockpitHUD } from './components/CockpitHUD';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
-import { PaywallModal } from './components/PaywallModal';
+import { MapVisualsSheet } from './components/MapVisualsSheet';
 import { PhotoImportModal } from './components/PhotoImportModal';
 import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
 import { PlaybackDock } from './components/PlaybackDock';
@@ -44,13 +20,16 @@ import { SettingsModal } from './components/SettingsModal';
 import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
 import { ToastNotification } from './components/ToastNotification';
+import {
+  ToolsMenuSheet,
+  type ToolsMenuActionId,
+} from './components/ToolsMenuSheet';
 import { TripSidebar } from './components/TripSidebar';
 import { YearInMotionModal } from './components/YearInMotionModal';
 import { createPragueDemoTimelineJson } from './data/pragueDemo';
 import { AnimationController } from './engine/animationController';
 import {
   DEFAULT_ORBIT_DEG_PER_SEC,
-  FREE_MAX_KEYFRAMES,
   generateAutoDirectorKeyframes,
   normalizeBearingDeg,
 } from './engine/keyframeSpline';
@@ -69,7 +48,6 @@ import type {
   CorridorStagingState,
   GhostMode,
   MapCanvasRenderHandle,
-  MapStyleId,
   PhotoBurstStack,
   PhotoImportSummary,
   PhotoPin,
@@ -87,14 +65,7 @@ import type {
   TripSummary,
   UserDaysMetadata,
 } from './types/timeline';
-import {
-  isProCameraMode,
-  isProMapStyle,
-  sanitizeSettingsForEntitlement,
-  useEntitlements,
-  type ProFeatureId,
-  type ProPlanId,
-} from './utils/entitlements';
+import { sanitizeSettingsForEntitlement } from './utils/entitlements';
 import { formatDistance, formatSchemaName } from './utils/format';
 import { loadGeocodeCache, ReverseGeocoderQueue } from './utils/geocoder';
 import { setHapticsEnabled, triggerOvertakePulse, triggerSuccessPulse } from './utils/haptics';
@@ -107,7 +78,7 @@ import {
 } from './utils/photoStore';
 import { exportRoutePostcard } from './utils/postcard';
 import { computeSeasonState } from './utils/seasons';
-import { ACCENT_THEMES, loadSettings, saveSettings } from './utils/settings';
+import { loadSettings, saveSettings } from './utils/settings';
 import { computeSolarState } from './utils/solar';
 import {
   destroySoundEngine,
@@ -245,19 +216,9 @@ export default function App() {
   const [isStatsOpen, setIsStatsOpen] = useState(false);
   const [yearInMotionOpen, setYearInMotionOpen] = useState(false);
   const [printStudioOpen, setPrintStudioOpen] = useState(false);
-
-  // Free vs Pro Entitlements & Paywall state (v2.1.0)
-  const {
-    entitlement,
-    isPro,
-    isBusy: isBillingBusy,
-    billingError,
-    purchasePlan,
-    restorePurchases,
-    clearError: clearBillingError,
-  } = useEntitlements();
-  const [paywallOpen, setPaywallOpen] = useState(false);
-  const [paywallFeature, setPaywallFeature] = useState<ProFeatureId | null>(null);
+  const [visualsSheetOpen, setVisualsSheetOpen] = useState(false);
+  const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
+  const [controlsDimmed, setControlsDimmed] = useState(false);
 
   // On-Device Photo Co-Import, Triage & 3D Memory Focus state (v2.1.0)
   const [allPhotoPins, setAllPhotoPins] = useState<PhotoPin[]>([]);
@@ -304,13 +265,10 @@ export default function App() {
   const hasCheckedStartupRef = useRef(false);
 
   const effectiveSettings = useMemo(
-    () => sanitizeSettingsForEntitlement(settings, isPro),
-    [settings, isPro]
+    () => sanitizeSettingsForEntitlement(settings, true),
+    [settings]
   );
-  const effectiveCameraMode: CameraMode =
-    !isPro && cameraMode === 'DRONE' ? 'CHASE' : cameraMode;
 
-  const accent = ACCENT_THEMES[effectiveSettings.accentTheme];
   const nicknames = userDaysMeta.placeNicknames;
   const placeCategories = userDaysMeta.placeCategories ?? {};
 
@@ -328,8 +286,8 @@ export default function App() {
   }, [controller, settings.smartPacing]);
 
   useEffect(() => {
-    setSoundSettings(effectiveSettings.sounds, isPro);
-  }, [effectiveSettings.sounds, isPro]);
+    setSoundSettings(effectiveSettings.sounds, true);
+  }, [effectiveSettings.sounds]);
 
   useEffect(() => {
     const onGesture = () => unlockAudioContext();
@@ -507,64 +465,9 @@ export default function App() {
     pushToast('success', 'Restored deleted days', 'All hidden days are visible again.');
   }, [pushToast]);
 
-  const handleOpenPaywall = useCallback(
-    (feature: ProFeatureId | null = null) => {
-      clearBillingError();
-      controller.pause();
-      setPaywallFeature(feature);
-      setPaywallOpen(true);
-    },
-    [clearBillingError, controller]
-  );
-
-  const handlePurchasePlan = useCallback(
-    async (planId: ProPlanId) => {
-      const res = await purchasePlan(planId);
-      if (res.ok) {
-        triggerSuccessPulse();
-        setPaywallOpen(false);
-        setPaywallFeature(null);
-        pushToast(
-          'success',
-          'Welcome to ChronoMap Pro',
-          'All cinema, 4-Season 3D, satellite, and Render Studio engines are unlocked.'
-        );
-      } else if (res.error) {
-        pushToast('info', 'Google Play Billing', res.error);
-      }
-    },
-    [purchasePlan, pushToast]
-  );
-
-  const handleRestorePurchases = useCallback(async () => {
-    const res = await restorePurchases();
-    if (res.restored) {
-      triggerSuccessPulse();
-      setPaywallOpen(false);
-      setPaywallFeature(null);
-      pushToast(
-        'success',
-        'ChronoMap Pro restored',
-        'Your active Google Play subscription has been verified.'
-      );
-    } else if (res.error) {
-      pushToast('info', 'Restore Purchases', res.error);
-    } else {
-      pushToast(
-        'info',
-        'No active subscription found',
-        'No previous ChronoMap Pro purchase was found on this Google Play account.'
-      );
-    }
-  }, [restorePurchases, pushToast]);
-
   const handleOpenStatsModal = useCallback(() => {
-    if (!isPro) {
-      handleOpenPaywall('lifetime_stats');
-      return;
-    }
     setIsStatsOpen(true);
-  }, [isPro, handleOpenPaywall]);
+  }, []);
 
   const handleOpenYearInMotion = useCallback(() => {
     controller.pause();
@@ -788,12 +691,9 @@ export default function App() {
       showLaunchHub ||
       isPhotoModalOpen ||
       lightboxStack !== null ||
-      paywallOpen
+      visualsSheetOpen ||
+      toolsSheetOpen
     ) {
-      return;
-    }
-    if (!isPro) {
-      handleOpenPaywall('cinema_mode');
       return;
     }
     setIsSettingsOpen(false);
@@ -814,9 +714,8 @@ export default function App() {
     showLaunchHub,
     isPhotoModalOpen,
     lightboxStack,
-    paywallOpen,
-    isPro,
-    handleOpenPaywall,
+    visualsSheetOpen,
+    toolsSheetOpen,
   ]);
 
   const exitCinemaMode = useCallback((fromPopState = false) => {
@@ -871,14 +770,15 @@ export default function App() {
       printStudioOpen ||
       isPhotoModalOpen ||
       lightboxStack !== null ||
-      paywallOpen ||
+      visualsSheetOpen ||
+      toolsSheetOpen ||
       showLaunchHub
     ) {
       return;
     }
     if (cinemaMode) {
       exitCinemaMode(false);
-    } else if (activeTrip && isPro) {
+    } else if (activeTrip) {
       enterCinemaMode();
     }
   }, [
@@ -889,11 +789,11 @@ export default function App() {
     printStudioOpen,
     isPhotoModalOpen,
     lightboxStack,
-    paywallOpen,
+    visualsSheetOpen,
+    toolsSheetOpen,
     showLaunchHub,
     cinemaMode,
     activeTrip,
-    isPro,
     enterCinemaMode,
     exitCinemaMode,
   ]);
@@ -952,39 +852,16 @@ export default function App() {
     };
   }, [activeTrip, viewMode, matchCorridors, controller]);
 
-  // Keep AnimationController ghost LUT synced with active GhostMode & Pro entitlement
+  // Keep AnimationController ghost LUT synced with active GhostMode
   useEffect(() => {
-    const table = selectGhostTableForMode(corridorMatch, ghostMode, isPro);
+    const table = selectGhostTableForMode(corridorMatch, ghostMode, true);
     controller.setGhostTable(table);
-  }, [corridorMatch, ghostMode, isPro, controller]);
+  }, [corridorMatch, ghostMode, controller]);
 
-  const handleSelectGhostMode = useCallback(
-    (nextMode: GhostMode) => {
-      if (!isPro && (nextMode === 'BEST' || nextMode === 'PREV')) {
-        handleOpenPaywall('ghost_racing_pro');
-        return;
-      }
-      setGhostMode(nextMode);
-      triggerOvertakePulse();
-    },
-    [isPro, handleOpenPaywall]
-  );
-
-  const handleToggleSpaceTimeCube = useCallback(() => {
-    if (!isPro) {
-      handleOpenPaywall('space_time_cube');
-      return;
-    }
-    const nextCube = !settings.graphics.spaceTimeCube;
-    handleUpdateSettings({
-      enable3D: nextCube ? true : settings.enable3D,
-      graphics: {
-        ...settings.graphics,
-        spaceTimeCube: nextCube,
-      },
-    });
+  const handleSelectGhostMode = useCallback((nextMode: GhostMode) => {
+    setGhostMode(nextMode);
     triggerOvertakePulse();
-  }, [isPro, handleOpenPaywall, settings.graphics, settings.enable3D, handleUpdateSettings]);
+  }, []);
 
   const handleToggleDirector = useCallback(() => {
     if (!directorEnabled && directorKeyframes.length < 2) {
@@ -1005,10 +882,6 @@ export default function App() {
 
   const handleAddKeyframe = useCallback(() => {
     if (!activeTrip) return;
-    if (!isPro && directorKeyframes.length >= FREE_MAX_KEYFRAMES) {
-      handleOpenPaywall('director_keyframes_pro');
-      return;
-    }
     const map = mapInstanceRef.current;
     const snap = controller.getSnapshot();
     const progress = snap?.progress ?? 0;
@@ -1042,22 +915,10 @@ export default function App() {
       return next;
     });
     triggerOvertakePulse();
-  }, [
-    activeTrip,
-    isPro,
-    directorKeyframes.length,
-    handleOpenPaywall,
-    controller,
-    effectiveSettings.enable3D,
-    cameraMode,
-  ]);
+  }, [activeTrip, controller, effectiveSettings.enable3D, cameraMode]);
 
   const handleAutoDirector = useCallback(() => {
     if (!activeTrip) return;
-    if (!isPro) {
-      handleOpenPaywall('director_keyframes_pro');
-      return;
-    }
     const generated = generateAutoDirectorKeyframes(
       activeTrip,
       effectiveSettings.enable3D
@@ -1074,14 +935,7 @@ export default function App() {
       'Auto-Director Path Ready',
       '4 cinematic Bezier keyframes generated (Launch → Side-Track → Hero Orbit → Finale).'
     );
-  }, [
-    activeTrip,
-    isPro,
-    handleOpenPaywall,
-    effectiveSettings.enable3D,
-    cameraMode,
-    pushToast,
-  ]);
+  }, [activeTrip, effectiveSettings.enable3D, cameraMode, pushToast]);
 
   const handleUpdateKeyframeAngle = useCallback(
     (id: string) => {
@@ -1552,10 +1406,6 @@ export default function App() {
   );
 
   const handleToggleHeatmap = useCallback(async () => {
-    if (!isPro) {
-      handleOpenPaywall('lifetime_stats');
-      return;
-    }
     if (showHeatmap) {
       setShowHeatmap(false);
       return;
@@ -1575,7 +1425,7 @@ export default function App() {
     } else {
       setShowHeatmap(true);
     }
-  }, [isPro, handleOpenPaywall, showHeatmap, heatmapGeoJson, getHeatmap, pushToast]);
+  }, [showHeatmap, heatmapGeoJson, getHeatmap, pushToast]);
 
   const handleExportPostcard = useCallback(async () => {
     if (!activeTrip || isExportingPostcard || isRenderActive) return;
@@ -1597,7 +1447,7 @@ export default function App() {
         trip: activeTrip,
         units: effectiveSettings.units,
         accentTheme: effectiveSettings.accentTheme,
-        isPro,
+        isPro: true,
       });
 
       if (outcome === 'shared') {
@@ -1626,7 +1476,6 @@ export default function App() {
     isRenderActive,
     effectiveSettings.units,
     effectiveSettings.accentTheme,
-    isPro,
     pushToast,
   ]);
 
@@ -1649,10 +1498,6 @@ export default function App() {
 
   const handleOpenRenderStudio = useCallback(() => {
     if (!activeTrip || isRenderActive) return;
-    if (!isPro) {
-      handleOpenPaywall('render_studio');
-      return;
-    }
     controller.pause();
     setSidebarOpen(false);
     setIsSettingsOpen(false);
@@ -1674,8 +1519,6 @@ export default function App() {
   }, [
     activeTrip,
     isRenderActive,
-    isPro,
-    handleOpenPaywall,
     controller,
     settings.enable3D,
     settings.seasonOverride,
@@ -1739,7 +1582,7 @@ export default function App() {
         units: effectiveSettings.units,
         accentTheme: effectiveSettings.accentTheme,
         solarSync: effectiveSettings.solarSync,
-        isPro,
+        isPro: true,
         photoStacks: activeDayConfirmedStacks,
         directorKeyframes,
         useDirectorPath:
@@ -1783,7 +1626,6 @@ export default function App() {
     effectiveSettings.units,
     effectiveSettings.accentTheme,
     effectiveSettings.solarSync,
-    isPro,
     activeDayConfirmedStacks,
     directorKeyframes,
     directorEnabled,
@@ -1828,21 +1670,14 @@ export default function App() {
     setRenderStudioStage('CONFIG');
   }, [revokeRenderResultUrl]);
 
-  const handleSelectCameraMode = useCallback(
-    (nextMode: CameraMode) => {
-      if (!isPro && isProCameraMode(nextMode)) {
-        handleOpenPaywall('drone_camera');
-        return;
+  const handleSelectCameraMode = useCallback((nextMode: CameraMode) => {
+    setCameraMode((prev) => {
+      if (prev === nextMode) {
+        setRecenterNonce((n) => n + 1);
       }
-      setCameraMode((prev) => {
-        if (prev === nextMode) {
-          setRecenterNonce((n) => n + 1);
-        }
-        return nextMode;
-      });
-    },
-    [isPro, handleOpenPaywall]
-  );
+      return nextMode;
+    });
+  }, []);
 
   const handleTogglePlay = useCallback(() => {
     unlockAudioContext();
@@ -1930,9 +1765,14 @@ export default function App() {
       }
 
       if (e.code === 'Escape') {
-        if (paywallOpen && !isBillingBusy) {
+        if (visualsSheetOpen) {
           e.preventDefault();
-          setPaywallOpen(false);
+          setVisualsSheetOpen(false);
+          return;
+        }
+        if (toolsSheetOpen) {
+          e.preventDefault();
+          setToolsSheetOpen(false);
           return;
         }
         if (lightboxStack) {
@@ -1962,7 +1802,8 @@ export default function App() {
         renderStudioOpen ||
         isPhotoModalOpen ||
         lightboxStack ||
-        paywallOpen
+        visualsSheetOpen ||
+        toolsSheetOpen
       ) {
         return;
       }
@@ -1983,9 +1824,7 @@ export default function App() {
       } else if (e.key.toLowerCase() === 'c') {
         setCameraMode((prev) =>
           prev === 'CHASE'
-            ? isPro
-              ? 'DRONE'
-              : 'OVERVIEW'
+            ? 'DRONE'
             : prev === 'DRONE'
               ? 'OVERVIEW'
               : prev === 'OVERVIEW'
@@ -1999,9 +1838,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showLaunchHub,
-    paywallOpen,
-    isBillingBusy,
-    isPro,
+    visualsSheetOpen,
+    toolsSheetOpen,
     lightboxStack,
     isPhotoModalOpen,
     isImportingPhotos,
@@ -2015,104 +1853,103 @@ export default function App() {
     handleCinemaPlayPause,
   ]);
 
-  const totalBadgeCount = summaryIndex
-    ? (viewMode === 'DAY' ? summaryIndex.days : summaryIndex.journeys).filter(
-        (it) => !isDayDeleted(userDaysMeta, it)
-      ).length
-    : 0;
+  // Subtle 3-second playback auto-dim for top-right action buttons
+  useEffect(() => {
+    const isActivelyPlaying =
+      Boolean(frame?.isPlaying) &&
+      !showLaunchHub &&
+      !sidebarOpen &&
+      !visualsSheetOpen &&
+      !toolsSheetOpen &&
+      !isSettingsOpen &&
+      !isStatsOpen &&
+      !renderStudioOpen &&
+      !yearInMotionOpen &&
+      !printStudioOpen &&
+      !isPhotoModalOpen;
 
-  const mapStyles: {
-    id: MapStyleId;
-    label: string;
-    title: string;
-    icon: JSX.Element;
-  }[] = [
-    {
-      id: 'DARK',
-      label: 'Night',
-      title: 'Night (Carto Dark Matter)',
-      icon: <Moon className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'DAYLIGHT',
-      label: 'Day',
-      title: 'Day (OpenFreeMap Daylight)',
-      icon: <Sun className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'SATELLITE',
-      label: 'Sat',
-      title: 'Satellite Hybrid (Esri Imagery)',
-      icon: <Satellite className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'DYNAMIC',
-      label: 'Dynamic',
-      title: 'Dynamic (Full-Scene Solar Day/Night Cycle)',
-      icon: <SunMoon className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'clay',
-      label: 'Clay',
-      title: 'Clay Maquette (Museum Architectural Plaster Model)',
-      icon: <Layers className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'lidar',
-      label: 'LiDAR',
-      title: 'LiDAR Scan (Obsidian Cyan Telemetry & Ground Sonar)',
-      icon: <Radar className="w-3.5 h-3.5" />,
-    },
-  ];
+    if (!isActivelyPlaying) {
+      setControlsDimmed(false);
+      return;
+    }
 
-  const cameraItems: {
-    id: CameraMode;
-    label: string;
-    title: string;
-    icon: JSX.Element;
-  }[] = [
-    {
-      id: 'CHASE',
-      label: 'Chase',
-      title: 'Cinematic Chase camera',
-      icon: <Navigation2 className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'DRONE',
-      label: 'Drone',
-      title: 'Drone Chase (56° spline camera)',
-      icon: <Video className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'OVERVIEW',
-      label: 'Overview',
-      title: 'Frame entire route',
-      icon: <Eye className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'FREE',
-      label: 'Free',
-      title: 'Manual pan, zoom, and tilt',
-      icon: <Hand className="w-3.5 h-3.5" />,
-    },
-  ];
+    let timerId: number | null = window.setTimeout(() => {
+      setControlsDimmed(true);
+    }, 3000);
 
-  const activeCameraItem =
-    cameraItems.find((item) => item.id === effectiveCameraMode) ?? cameraItems[0];
+    const resetDim = () => {
+      setControlsDimmed(false);
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        setControlsDimmed(true);
+      }, 3000);
+    };
 
-  const handleCycleCameraMode = useCallback(() => {
-    setCameraMode((prev) =>
-      prev === 'CHASE'
-        ? isPro
-          ? 'DRONE'
-          : 'OVERVIEW'
-        : prev === 'DRONE'
-          ? 'OVERVIEW'
-          : prev === 'OVERVIEW'
-            ? 'FREE'
-            : 'CHASE'
-    );
-  }, [isPro]);
+    window.addEventListener('pointerdown', resetDim, { passive: true });
+    window.addEventListener('keydown', resetDim, { passive: true });
+
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener('pointerdown', resetDim);
+      window.removeEventListener('keydown', resetDim);
+    };
+  }, [
+    frame?.isPlaying,
+    showLaunchHub,
+    sidebarOpen,
+    visualsSheetOpen,
+    toolsSheetOpen,
+    isSettingsOpen,
+    isStatsOpen,
+    renderStudioOpen,
+    yearInMotionOpen,
+    printStudioOpen,
+    isPhotoModalOpen,
+  ]);
+
+  const handleToolsMenuAction = useCallback(
+    (action: ToolsMenuActionId) => {
+      switch (action) {
+        case 'RENDER_STUDIO':
+          handleOpenRenderStudio();
+          break;
+        case 'YEAR_IN_MOTION':
+          handleOpenYearInMotion();
+          break;
+        case 'PRINT_STUDIO':
+          handleOpenPrintStudio();
+          break;
+        case 'STATS':
+          handleOpenStatsModal();
+          break;
+        case 'SETTINGS':
+          setIsSettingsOpen(true);
+          break;
+        case 'CINEMA_MODE':
+          enterCinemaMode();
+          break;
+        case 'PHOTOS':
+          handleOpenPhotoImport();
+          break;
+        case 'POSTCARD':
+          void handleExportPostcard();
+          break;
+        case 'LAUNCH_HUB':
+          handleOpenLaunchHub();
+          break;
+      }
+    },
+    [
+      handleOpenRenderStudio,
+      handleOpenYearInMotion,
+      handleOpenPrintStudio,
+      handleOpenStatsModal,
+      enterCinemaMode,
+      handleOpenPhotoImport,
+      handleExportPostcard,
+      handleOpenLaunchHub,
+    ]
+  );
 
   const hudHidden = cinemaMode || isRenderActive || showLaunchHub;
 
@@ -2120,11 +1957,9 @@ export default function App() {
   const activeSeasonOverride = isRenderConfigOpen
     ? renderConfig.seasonOverride
     : effectiveSettings.seasonOverride;
-  const activeSeasonalEnabled =
-    isPro &&
-    (isRenderConfigOpen
-      ? renderConfig.seasonalDecorations
-      : effectiveSettings.seasonalDecorations);
+  const activeSeasonalEnabled = isRenderConfigOpen
+    ? renderConfig.seasonalDecorations
+    : effectiveSettings.seasonalDecorations;
   const liveTimestampMs =
     frame?.currentTimeMs ?? activeTrip?.startTimeMs ?? Date.now();
   const liveLat = frame?.lat ?? activeTrip?.waypoints[0]?.lat ?? 50;
@@ -2142,7 +1977,6 @@ export default function App() {
       Boolean(frame?.isPlaying) &&
       !showLaunchHub &&
       !isRenderActive &&
-      !paywallOpen &&
       !yearInMotionOpen &&
       !printStudioOpen;
 
@@ -2157,7 +1991,6 @@ export default function App() {
     liveSolar.elevationDeg,
     showLaunchHub,
     isRenderActive,
-    paywallOpen,
     yearInMotionOpen,
     printStudioOpen,
   ]);
@@ -2167,7 +2000,6 @@ export default function App() {
     const muteLivePlayback =
       showLaunchHub ||
       isRenderActive ||
-      paywallOpen ||
       yearInMotionOpen ||
       printStudioOpen;
 
@@ -2200,25 +2032,24 @@ export default function App() {
     controller,
     showLaunchHub,
     isRenderActive,
-    paywallOpen,
     yearInMotionOpen,
     printStudioOpen,
   ]);
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#0A0D14] text-slate-100">
+    <main className="relative w-screen h-screen overflow-hidden bg-[#090A0C] text-[#F4F5F7]">
       {/* Full-Viewport WebGL Map */}
       <MapCanvas
         controller={controller}
         trip={activeTrip}
         autoPlayOnReady={autoPlayOnReady}
-        cameraMode={effectiveCameraMode}
+        cameraMode={cameraMode}
         recenterNonce={recenterNonce}
         onCameraModeChange={setCameraMode}
         sidebarOpen={sidebarOpen && !hudHidden}
         settings={effectiveSettings}
-        isPro={isPro}
-        showHeatmap={showHeatmap && isPro}
+        isPro={true}
+        showHeatmap={showHeatmap}
         heatmapGeoJson={heatmapGeoJson}
         nicknames={nicknames}
         placeCategories={placeCategories}
@@ -2226,7 +2057,7 @@ export default function App() {
         onSavePlaceCustomization={handleSaveNickname}
         photoStacks={activeDayConfirmedStacks}
         onSelectPhotoStack={handleOpenPhotoLightbox}
-        cinemaMode={cinemaMode && isPro}
+        cinemaMode={cinemaMode}
         mapInstanceRef={mapInstanceRef}
         renderHandleRef={renderHandleRef}
         cropGuide={
@@ -2247,14 +2078,13 @@ export default function App() {
         onDirectorManualOverride={handleDirectorManualOverride}
       />
 
-      {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay (Pro Atmosphere Engine) */}
+      {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay */}
       <AtmosphereOverlay
         mapStyle={effectiveSettings.mapStyle}
         enable3D={effectiveSettings.enable3D}
         season={liveSeason.season}
         solar={liveSolar}
         enabled={
-          isPro &&
           Boolean(activeTrip) &&
           !showLaunchHub &&
           !isRenderActive &&
@@ -2263,13 +2093,12 @@ export default function App() {
         intensity={effectiveSettings.graphics.mistIntensity}
       />
 
-      {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay (Pro Engine) */}
+      {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay */}
       <SeasonalParticles
         season={liveSeason.season}
         solarElevationDeg={liveSolar.elevationDeg}
         density={effectiveSettings.graphics.particleDensity}
         enabled={
-          isPro &&
           Boolean(activeTrip) &&
           !showLaunchHub &&
           !isRenderActive &&
@@ -2277,9 +2106,8 @@ export default function App() {
         }
       />
 
-      {/* Optical Tilt-Shift Diorama Peripheral Lens Vignette (Pro Graphics Engine) */}
-      {isPro &&
-        !cinemaMode &&
+      {/* Peripheral Diorama Lens Vignette (zero backdrop-filter blur) */}
+      {!cinemaMode &&
         !showLaunchHub &&
         !isRenderActive &&
         effectiveSettings.graphics.tiltShiftVignette && (
@@ -2295,12 +2123,11 @@ export default function App() {
           </>
         )}
 
-      {/* Flagship Editorial Launch Hub + ChronoBake Timeline Optimizer Studio */}
+      {/* Editorial Launch Hub + ChronoBake Timeline Optimizer Studio */}
       {showLaunchHub && (
         <LaunchScreen
           accentTheme={effectiveSettings.accentTheme}
           units={effectiveSettings.units}
-          entitlement={entitlement}
           hasSavedTimeline={hasSavedTimeline}
           savedFormat={savedFormat}
           savedFileName={cachedFileName}
@@ -2328,13 +2155,12 @@ export default function App() {
           onReturnToMap={
             activeTrip ? () => setShowLaunchHub(false) : undefined
           }
-          onOpenPaywall={handleOpenPaywall}
         />
       )}
 
-      {/* Director's Cinema Mode Overlay (2.39:1 Letterbox + Scrub + Floating Title Card) */}
+      {/* Director's Cinema Mode Overlay */}
       <CinemaOverlay
-        active={cinemaMode && isPro && !showLaunchHub}
+        active={cinemaMode && !showLaunchHub}
         trip={activeTrip}
         frame={frame}
         accentTheme={effectiveSettings.accentTheme}
@@ -2345,45 +2171,7 @@ export default function App() {
         onScrubProgress={handleSeekProgress}
       />
 
-      {/* Corridor Pre-Staging Progress Overlay */}
-      {staging.active && !renderStudioOpen && !showLaunchHub && (
-        <div
-          className={`fixed inset-x-0 top-20 z-30 flex justify-center px-4 pointer-events-none transition-all duration-200 ${
-            sidebarOpen && !hudHidden ? 'lg:pl-[590px]' : ''
-          }`}
-        >
-          <div className="w-full max-w-xs rounded-xl instrument-surface-strong px-3.5 py-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-3 text-xs">
-              <span className="flex items-center gap-2 font-medium text-slate-100 truncate">
-                <Loader2
-                  className="w-3.5 h-3.5 animate-spin shrink-0"
-                  style={{ color: accent.primary }}
-                />
-                <span className="truncate">
-                  {staging.label || 'Staging 3D Corridor...'}
-                </span>
-              </span>
-              <span
-                className="font-mono tabular-nums text-[11px] font-medium shrink-0"
-                style={{ color: accent.text }}
-              >
-                {Math.round(staging.percent)}%
-              </span>
-            </div>
-            <div className="h-1 w-full rounded-full bg-white/[0.08] overflow-hidden">
-              <div
-                className="h-full rounded-full transition-all duration-200 ease-out"
-                style={{
-                  width: `${Math.max(4, Math.min(100, staging.percent))}%`,
-                  backgroundColor: accent.primary,
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Deterministic Render Studio Modal (Config Bottom Sheet / Active Render Monitor / Export & Share) */}
+      {/* Deterministic Render Studio Modal */}
       <RenderStudioModal
         isOpen={renderStudioOpen}
         stage={renderStudioStage}
@@ -2408,372 +2196,74 @@ export default function App() {
         onJumpToKeyframe={handleJumpToKeyframe}
       />
 
-      {/* Unified Top Safe-Area Instrument Strip (fits comfortably inside 360px mobile screens) */}
+      {/* Ultra-Clean 3-Element Top Bar */}
       <header
-        className={`fixed top-0 left-0 right-0 z-20 px-2 sm:px-3 pointer-events-none safe-top-hud transition-opacity duration-300 ${
+        className={`fixed top-0 left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none safe-top-hud transition-opacity duration-300 ${
           hudHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
       >
-        <div
-          className={`pt-2 flex flex-wrap items-start justify-between gap-1.5 sm:gap-2 transition-all ${
-            sidebarOpen ? 'lg:pl-[594px]' : ''
-          }`}
-        >
-          {/* Left: Compact Unified Instrument Control Bar */}
-          <div
-            className={`${
-              hudHidden ? 'pointer-events-none' : 'pointer-events-auto'
-            } flex flex-wrap items-center gap-1 max-w-full min-w-0`}
-          >
-            <div className="instrument-surface rounded-xl p-1 flex items-center gap-0.5 sm:gap-1 max-w-full">
-              {/* Subtle Home / Launch Hub Button */}
-              <button
-                type="button"
-                onClick={handleOpenLaunchHub}
-                className="w-6 h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                title="Return to Launch Hub"
-                aria-label="Return to Launch Hub"
-              >
-                <Home className="w-3.5 h-3.5" />
-              </button>
+        <TelemetryHUD
+          trip={activeTrip}
+          frame={frame}
+          units={effectiveSettings.units}
+          ghostMode={ghostMode}
+          staging={staging}
+          controlsDimmed={controlsDimmed}
+          visualsOpen={visualsSheetOpen}
+          toolsOpen={toolsSheetOpen}
+          onOpenDaySelector={() => setSidebarOpen(true)}
+          onOpenVisuals={() => {
+            setToolsSheetOpen(false);
+            setVisualsSheetOpen(true);
+          }}
+          onOpenTools={() => {
+            setVisualsSheetOpen(false);
+            setToolsSheetOpen(true);
+          }}
+        />
 
-              {/* Trips Wheel Drawer Trigger (when collapsed) */}
-              {!sidebarOpen && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setSidebarOpen(true)}
-                    className="w-6 h-7 sm:w-auto sm:h-7 sm:px-2.5 flex items-center justify-center gap-1 rounded-lg text-xs font-medium text-slate-100 hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                    title="Open Wheel Date Selector"
-                    aria-label="Open Wheel Date Selector"
-                  >
-                    <Compass
-                      className="w-3.5 h-3.5 shrink-0"
-                      style={{ color: accent.primary }}
-                    />
-                    <span className="hidden sm:inline">Days</span>
-                    {totalBadgeCount > 0 && (
-                      <span
-                        className="hidden sm:inline px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums"
-                        style={{
-                          backgroundColor: accent.softBg,
-                          color: accent.text,
-                        }}
-                      >
-                        {totalBadgeCount}
-                      </span>
-                    )}
-                    <ChevronRight className="hidden sm:inline w-3 h-3 text-slate-500 shrink-0" />
-                  </button>
-                  <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-                </>
-              )}
-
-              {/* 6 Map Modes: Night / Day / Sat (Pro) / Dynamic (Pro) / Clay (Pro) / LiDAR (Pro) */}
-              {mapStyles.map((s) => {
-                const locked = !isPro && isProMapStyle(s.id);
-                const active = !locked && effectiveSettings.mapStyle === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      if (locked) {
-                        const featureId =
-                          s.id === 'SATELLITE'
-                            ? 'satellite_map'
-                            : s.id === 'clay'
-                              ? 'clay_maquette'
-                              : s.id === 'lidar'
-                                ? 'lidar_scan'
-                                : 'dynamic_solar';
-                        handleOpenPaywall(featureId);
-                        return;
-                      }
-                      handleUpdateSettings({ mapStyle: s.id });
-                    }}
-                    className="relative h-7 px-1.5 sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
-                    style={{
-                      backgroundColor: active ? accent.softBg : 'transparent',
-                      borderColor: active ? accent.border : 'transparent',
-                      color: active ? accent.text : '#94a3b8',
-                    }}
-                    title={locked ? `${s.title} (Pro)` : s.title}
-                    aria-label={locked ? `${s.title} (Pro)` : s.title}
-                  >
-                    {s.icon}
-                    <span className="hidden md:inline">{s.label}</span>
-                    {locked && (
-                      <span
-                        className="absolute top-0.5 right-0.5 md:static w-1.5 h-1.5 md:w-auto md:h-auto md:px-1 md:py-0.5 rounded-full md:rounded bg-amber-400 md:bg-amber-400/20 md:border md:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
-                        aria-hidden="true"
-                      >
-                        <span className="hidden md:inline">PRO</span>
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-
-              <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-
-              {/* True Flat 2D vs Extruded 3D Toggle */}
-              <button
-                type="button"
-                onClick={() =>
-                  handleUpdateSettings({ enable3D: !settings.enable3D })
-                }
-                className="w-6 h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
-                style={{
-                  backgroundColor: settings.enable3D ? accent.softBg : 'transparent',
-                  borderColor: settings.enable3D ? accent.border : 'transparent',
-                  color: settings.enable3D ? accent.text : '#94a3b8',
-                }}
-                title="Toggle Swiss 2D vs Extruded 3D Scenery"
-              >
-                <Box className="hidden sm:inline w-3.5 h-3.5" />
-                <span>3D</span>
-              </button>
-
-              {/* 3D Space-Time Cube Vertical Time-Extrusion Toggle (Pro) */}
-              <button
-                type="button"
-                onClick={handleToggleSpaceTimeCube}
-                className="relative w-6 h-7 sm:w-auto sm:px-2 flex items-center justify-center gap-1 rounded-lg text-[10px] sm:text-[11px] font-semibold active:scale-[0.98] transition-all border shrink-0"
-                style={{
-                  backgroundColor:
-                    isPro && effectiveSettings.graphics.spaceTimeCube
-                      ? 'rgba(34, 211, 238, 0.22)'
-                      : 'transparent',
-                  borderColor:
-                    isPro && effectiveSettings.graphics.spaceTimeCube
-                      ? 'rgba(34, 211, 238, 0.55)'
-                      : 'transparent',
-                  color:
-                    isPro && effectiveSettings.graphics.spaceTimeCube
-                      ? '#a5f3fc'
-                      : '#94a3b8',
-                }}
-                title={
-                  isPro
-                    ? 'Toggle 3D Space-Time Cube (Vertical Time-Extrusion)'
-                    : '3D Space-Time Cube (Pro)'
-                }
-                aria-label="Toggle 3D Space-Time Cube"
-              >
-                <Boxes className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden lg:inline">Cube</span>
-                {!isPro && (
-                  <span
-                    className="absolute top-0.5 right-0.5 lg:static w-1.5 h-1.5 lg:w-auto lg:h-auto lg:px-1 lg:py-0.5 rounded-full lg:rounded bg-amber-400 lg:bg-amber-400/20 lg:border lg:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
-                    aria-hidden="true"
-                  >
-                    <span className="hidden lg:inline">PRO</span>
-                  </span>
-                )}
-              </button>
-
-              {/* Camera, Cinema, Photos & Postcard Controls (when trip loaded) */}
-              {activeTrip && (
-                <>
-                  <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-
-                  {/* Compact Mobile Camera Cycler (sm:hidden) */}
-                  <button
-                    type="button"
-                    onClick={handleCycleCameraMode}
-                    className="sm:hidden w-6 h-7 flex items-center justify-center rounded-lg border active:scale-[0.98] transition-all shrink-0"
-                    style={{
-                      backgroundColor: accent.softBg,
-                      borderColor: accent.border,
-                      color: accent.text,
-                    }}
-                    title={`Camera: ${activeCameraItem.label} (tap to cycle)`}
-                    aria-label={`Cycle camera mode (current: ${activeCameraItem.label})`}
-                  >
-                    {activeCameraItem.icon}
-                  </button>
-
-                  {/* Expanded Camera Selector on Tablet/Desktop (sm+) */}
-                  <div className="hidden sm:flex items-center gap-0.5">
-                    {cameraItems.map((item) => {
-                      const locked = !isPro && isProCameraMode(item.id);
-                      const active = !locked && effectiveCameraMode === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handleSelectCameraMode(item.id)}
-                          className="relative h-7 px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
-                          style={{
-                            backgroundColor: active ? accent.softBg : 'transparent',
-                            borderColor: active ? accent.border : 'transparent',
-                            color: active ? accent.text : '#94a3b8',
-                          }}
-                          title={locked ? `${item.title} (Pro)` : item.title}
-                          aria-label={locked ? `${item.title} (Pro)` : item.title}
-                        >
-                          {item.icon}
-                          <span className="hidden lg:inline">{item.label}</span>
-                          {locked && (
-                            <span
-                              className="px-1 py-0.5 rounded bg-amber-400/20 border border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
-                              aria-hidden="true"
-                            >
-                              PRO
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Director's Cinema Mode (Pro) */}
-                  <button
-                    type="button"
-                    onClick={enterCinemaMode}
-                    className="relative w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                    title={
-                      isPro
-                        ? "Enter Director's Cinema Mode (or tap empty map)"
-                        : "Director's Cinema Mode (Pro)"
-                    }
-                    aria-label="Enter Cinema Mode"
-                  >
-                    <Clapperboard className="w-3.5 h-3.5" />
-                    <span className="hidden xl:inline">Cinema</span>
-                    {!isPro && (
-                      <span
-                        className="absolute top-0.5 right-0.5 xl:static w-1.5 h-1.5 xl:w-auto xl:h-auto xl:px-1 xl:py-0.5 rounded-full xl:rounded bg-amber-400 xl:bg-amber-400/20 xl:border xl:border-amber-400/45 text-[8px] font-mono font-bold text-amber-200 leading-none"
-                        aria-hidden="true"
-                      >
-                        <span className="hidden xl:inline">PRO</span>
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Photo Co-Import & 3D Memory Triage */}
-                  <button
-                    type="button"
-                    onClick={handleOpenPhotoImport}
-                    className="relative w-6 h-7 sm:w-7 xl:w-auto xl:px-2 flex items-center justify-center gap-1 rounded-lg text-[11px] font-medium active:scale-[0.98] transition-all border shrink-0"
-                    style={{
-                      backgroundColor:
-                        activeDayConfirmedStacks.length > 0
-                          ? accent.softBg
-                          : 'transparent',
-                      borderColor:
-                        activeDayConfirmedStacks.length > 0
-                          ? accent.border
-                          : 'transparent',
-                      color:
-                        activeDayConfirmedStacks.length > 0
-                          ? accent.text
-                          : '#cbd5e1',
-                    }}
-                    title={
-                      pendingPhotoCount > 0
-                        ? `Photo Memories (${pendingPhotoCount} pending triage)`
-                        : 'Co-Import Takeout Photos & 3D Memories'
-                    }
-                    aria-label="Photo Co-Import and Triage"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5" />
-                    <span className="hidden xl:inline">Photos</span>
-                    {pendingPhotoCount > 0 && (
-                      <span
-                        className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
-
-                  {/* Quick Route Postcard Snapshot */}
-                  <button
-                    type="button"
-                    onClick={() => void handleExportPostcard()}
-                    disabled={isExportingPostcard || isRenderActive}
-                    className="w-6 h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0 disabled:opacity-50"
-                    title="Export 1080×1350 Route Postcard"
-                    aria-label="Export Route Postcard"
-                  >
-                    {isExportingPostcard ? (
-                      <Loader2
-                        className="w-3.5 h-3.5 animate-spin"
-                        style={{ color: accent.primary }}
-                      />
-                    ) : (
-                      <Camera className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </>
-              )}
-
-              <div className="w-px h-3.5 bg-white/[0.08] shrink-0" />
-
-              {/* Settings Trigger */}
-              <button
-                type="button"
-                onClick={() => setIsSettingsOpen(true)}
-                className="w-6 h-7 sm:w-7 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all shrink-0"
-                title="Settings & Graphics"
-                aria-label="Open Settings"
-              >
-                <Settings className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Contextual Re-center & Heatmap Chips */}
-            {activeTrip && cameraMode === 'FREE' && (
-              <button
-                type="button"
-                onClick={() => handleSelectCameraMode('CHASE')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-medium text-xs active:scale-[0.98] transition-all"
-                style={{
-                  backgroundColor: accent.buttonBg,
-                  color: accent.buttonText,
-                }}
-              >
-                <Crosshair className="w-3.5 h-3.5" />
-                <span>Re-center</span>
-              </button>
-            )}
-
-            {showHeatmap && (
-              <button
-                type="button"
-                onClick={() => setShowHeatmap(false)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl instrument-surface border-rose-400/35 text-rose-200 hover:bg-rose-500/20 text-xs font-medium active:scale-[0.98] transition-all"
-                title="Disable all-time heatmap"
-              >
-                <Flame className="w-3.5 h-3.5 text-rose-400" />
-                <span>Heatmap</span>
-                <X className="w-3 h-3" />
-              </button>
-            )}
+        {/* Quiet contextual dismiss chip ONLY when All-Time Heatmap is active */}
+        {showHeatmap && !hudHidden && (
+          <div className="mt-2 flex justify-start">
+            <button
+              type="button"
+              onClick={() => setShowHeatmap(false)}
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] instrument-surface text-[12px] font-medium text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+              title="Turn off all-time heatmap"
+            >
+              <Flame className="w-3.5 h-3.5 text-rose-400" strokeWidth={1.5} />
+              <span>Heatmap</span>
+              <X className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+            </button>
           </div>
-
-          {/* Right: Compact Low-Profile Telemetry Bar */}
-          <div className="ml-auto shrink min-w-0">
-            <TelemetryHUD
-              frame={frame}
-              units={effectiveSettings.units}
-              accentTheme={effectiveSettings.accentTheme}
-              solarSync={effectiveSettings.solarSync}
-              seasonOverride={effectiveSettings.seasonOverride}
-              isPro={isPro}
-              nicknames={nicknames}
-              geocodeCache={geocodeCache}
-              onSaveNickname={handleSaveNickname}
-              corridorMatch={corridorMatch}
-              ghostMode={ghostMode}
-              onSelectGhostMode={handleSelectGhostMode}
-            />
-          </div>
-        </div>
+        )}
       </header>
 
-      {/* Split-Screen Wheel Date Selector & Live Day Inspector Drawer */}
+      {/* Progressive-Disclosure Map Visuals Half-Sheet */}
+      <MapVisualsSheet
+        isOpen={visualsSheetOpen && !hudHidden}
+        onClose={() => setVisualsSheetOpen(false)}
+        settings={effectiveSettings}
+        onUpdateSettings={handleUpdateSettings}
+        cameraMode={cameraMode}
+        onSelectCameraMode={handleSelectCameraMode}
+        hasActiveTrip={Boolean(activeTrip)}
+        corridorMatch={corridorMatch}
+        ghostMode={ghostMode}
+        onSelectGhostMode={handleSelectGhostMode}
+      />
+
+      {/* Progressive-Disclosure Studio & Tools Action Sheet */}
+      <ToolsMenuSheet
+        isOpen={toolsSheetOpen && !hudHidden}
+        onClose={() => setToolsSheetOpen(false)}
+        hasActiveTrip={Boolean(activeTrip)}
+        pendingPhotoCount={pendingPhotoCount}
+        isExportingPostcard={isExportingPostcard}
+        onSelectAction={handleToolsMenuAction}
+      />
+
+      {/* Reworked 120Hz Virtualized Full-Width Day / Journey Selector */}
       {!hudHidden && (
         <TripSidebar
           isOpen={sidebarOpen}
@@ -2801,11 +2291,6 @@ export default function App() {
           units={effectiveSettings.units}
           accentTheme={effectiveSettings.accentTheme}
           seasonOverride={effectiveSettings.seasonOverride}
-          isPro={isPro}
-          showHeatmap={showHeatmap && isPro}
-          onOpenStatsModal={handleOpenStatsModal}
-          onOpenYearInMotion={handleOpenYearInMotion}
-          onOpenPrintStudio={handleOpenPrintStudio}
           userDaysMeta={userDaysMeta}
           onToggleFavorite={handleToggleFavorite}
           onRenameDay={handleRenameDay}
@@ -2821,7 +2306,7 @@ export default function App() {
         />
       )}
 
-      {/* Glass-Cockpit Avionics Heading Tape & Live Terrain Cross-Section HUD (Pro) */}
+      {/* Glass-Cockpit Avionics Heading Tape & Live Terrain Cross-Section HUD */}
       <CockpitHUD
         controller={controller}
         trip={activeTrip}
@@ -2830,14 +2315,13 @@ export default function App() {
         accentTheme={effectiveSettings.accentTheme}
         sidebarOpen={sidebarOpen}
         visible={
-          isPro &&
           effectiveSettings.graphics.cockpitHud &&
           !hudHidden &&
           !renderStudioOpen
         }
       />
 
-      {/* Bottom Media Playback Dock */}
+      {/* Calm, Focused Bottom Media Playback Dock */}
       {!hudHidden && !renderStudioOpen && (
         <PlaybackDock
           trip={activeTrip}
@@ -2845,7 +2329,6 @@ export default function App() {
           sidebarOpen={sidebarOpen}
           units={effectiveSettings.units}
           accentTheme={effectiveSettings.accentTheme}
-          isPro={isPro}
           onTogglePlay={handleTogglePlay}
           onSeekProgress={handleSeekProgress}
           onStepSegment={handleStepSegment}
@@ -2856,10 +2339,6 @@ export default function App() {
             handleUpdateSettings({ smartPacing: !settings.smartPacing })
           }
           onToggleLoop={handleToggleLoop}
-          onExportPostcard={() => void handleExportPostcard()}
-          isExportingPostcard={isExportingPostcard}
-          onOpenRenderStudio={handleOpenRenderStudio}
-          isRenderStudioActive={renderStudioOpen}
           directorEnabled={directorEnabled}
           directorKeyframes={directorKeyframes}
           onToggleDirector={handleToggleDirector}
@@ -2872,7 +2351,7 @@ export default function App() {
         />
       )}
 
-      {/* Settings Modal (General + Graphics Tabs) */}
+      {/* Settings Modal (General + Graphics + Sounds Tabs) */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
@@ -2880,10 +2359,6 @@ export default function App() {
         onUpdateSettings={handleUpdateSettings}
         deletedDayCount={userDaysMeta.deletedDayIds.length}
         onRestoreDeletedDays={handleRestoreDeletedDays}
-        entitlement={entitlement}
-        isBillingBusy={isBillingBusy}
-        onOpenPaywall={handleOpenPaywall}
-        onRestorePurchases={() => void handleRestorePurchases()}
         savedFileName={cachedFileName}
         savedFormat={savedFormat}
         savedFileSizeBytes={savedFileSizeBytes}
@@ -2897,14 +2372,14 @@ export default function App() {
         onExportChronoMapArchive={() => void handleSaveChronoMapFile()}
       />
 
-      {/* Lifetime Stats & All-Time Heatmap Modal (Pro) */}
+      {/* Lifetime Stats & All-Time Heatmap Modal */}
       <StatsModal
-        isOpen={isStatsOpen && isPro}
+        isOpen={isStatsOpen}
         onClose={() => setIsStatsOpen(false)}
         stats={summaryIndex?.lifetimeStats ?? null}
         units={effectiveSettings.units}
         accentTheme={effectiveSettings.accentTheme}
-        showHeatmap={showHeatmap && isPro}
+        showHeatmap={showHeatmap}
         isLoadingHeatmap={isLoadingHeatmap}
         onToggleHeatmap={() => void handleToggleHeatmap()}
         nicknames={nicknames}
@@ -2914,7 +2389,7 @@ export default function App() {
         onOpenPrintStudio={handleOpenPrintStudio}
       />
 
-      {/* Year-in-Motion 60s Hyperlapse Montage Modal (v3.2.0) */}
+      {/* Year-in-Motion 60s Hyperlapse Montage Modal */}
       <YearInMotionModal
         isOpen={yearInMotionOpen}
         onClose={() => setYearInMotionOpen(false)}
@@ -2923,13 +2398,11 @@ export default function App() {
         units={effectiveSettings.units}
         accentTheme={effectiveSettings.accentTheme}
         mapStyle={effectiveSettings.mapStyle}
-        isPro={isPro}
         getTrip={getTrip}
-        onOpenPaywall={handleOpenPaywall}
         onNotify={pushToast}
       />
 
-      {/* 4K Cartographic Print Studio Modal (v3.2.0) */}
+      {/* 4K Cartographic Print Studio Modal */}
       <PrintStudioModal
         isOpen={printStudioOpen}
         onClose={() => setPrintStudioOpen(false)}
@@ -2937,9 +2410,7 @@ export default function App() {
         index={summaryIndex}
         units={effectiveSettings.units}
         accentTheme={effectiveSettings.accentTheme}
-        isPro={isPro}
         getTrip={getTrip}
-        onOpenPaywall={handleOpenPaywall}
         onNotify={pushToast}
       />
 
@@ -2976,19 +2447,6 @@ export default function App() {
         onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
         onUpdateStatus={handleUpdatePhotoStatus}
         onSeekToPhoto={(pin) => void handleJumpToPhoto(pin)}
-      />
-
-      {/* Bespoke ChronoMap Pro Paywall Modal */}
-      <PaywallModal
-        isOpen={paywallOpen}
-        onClose={() => setPaywallOpen(false)}
-        accentTheme={effectiveSettings.accentTheme}
-        entitlement={entitlement}
-        highlightedFeature={paywallFeature}
-        isBusy={isBillingBusy}
-        billingError={billingError}
-        onPurchasePlan={handlePurchasePlan}
-        onRestorePurchases={handleRestorePurchases}
       />
 
       {/* Toast Notifications */}
