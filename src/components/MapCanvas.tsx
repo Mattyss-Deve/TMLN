@@ -21,8 +21,8 @@ import {
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CINEMA_MAX_CURVE_LEAD_DEG,
   computeLookAheadMeters,
+  computeRotationReliefPaddingRatio,
   computeSpeedBreathingTargets,
-  computeTurnAwareForwardPaddingRatio,
   createSpringCameraState,
   FORWARD_PADDING_BOTTOM_PX,
   FORWARD_PADDING_TOP_RATIO,
@@ -73,7 +73,7 @@ import {
 import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
 import { formatClock, formatDuration } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
-import { clamp, computeBearing, haversineMeters, MODE_COLORS } from '../utils/geo';
+import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
 import {
   triggerOvertakePulse,
   triggerSegmentPulse,
@@ -91,7 +91,14 @@ import {
   SEASON_PALETTES,
   type SeasonState,
 } from '../utils/seasons';
-import { ACCENT_THEMES } from '../utils/settings';
+import {
+  ACCENT_THEMES,
+  BUILDING_3D_FADE_ABOVE,
+  BUILDING_3D_FADE_BELOW,
+  BUILDING_3D_MIN_HEIGHT_SCALE,
+  BUILDING_3D_SOURCE_MINZOOM,
+  DEFAULT_BUILDING_3D_MIN_ZOOM,
+} from '../utils/settings';
 import { playArrivalChime } from '../utils/soundEngine';
 import {
   computeScreenSpacePan,
@@ -117,6 +124,18 @@ import {
 
 const LINE_GRADIENT_MIN_PROGRESS_DELTA = 0.0015;
 const LINE_GRADIENT_MIN_INTERVAL_MS = 1000 / 30;
+
+// Configure multi-core MapLibre worker pool & parallel tile/image requests before any Map instantiates (v3.5.0)
+if (typeof maplibregl?.setWorkerCount === 'function') {
+  const hwCores =
+    typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+      ? navigator.hardwareConcurrency
+      : 4;
+  maplibregl.setWorkerCount(Math.min(4, Math.max(2, hwCores - 2)));
+}
+if (typeof maplibregl?.setMaxParallelImageRequests === 'function') {
+  maplibregl.setMaxParallelImageRequests(16);
+}
 
 // Ensure MapLibre native `chronomap://` tile cache protocol is registered before any map mounts
 registerChronomapTileProtocol();
@@ -178,22 +197,185 @@ const EMPTY_FC: GeoJSON.FeatureCollection = {
 };
 
 const STAGING_TIMEOUT_MS = 1500;
-const CORRIDOR_PREWARM_CAP_MS = 2100;
-const CORRIDOR_PREWARM_ZOOM = 13.8;
-const CORRIDOR_PREWARM_CHECKPOINTS = 8;
+const GPU_PREBAKE_BBOX_WAIT_MS = 450;
+const GPU_PREBAKE_DEST_WAIT_MS = 350;
+const GPU_PREBAKE_START_WAIT_MS = 350;
+
+function resolveBuildingCutoffWindow(threshold = DEFAULT_BUILDING_3D_MIN_ZOOM): {
+  fadeStart: number;
+  fadeEnd: number;
+} {
+  const safeThreshold = clamp(
+    Number.isFinite(threshold) ? threshold : DEFAULT_BUILDING_3D_MIN_ZOOM,
+    BUILDING_3D_SOURCE_MINZOOM,
+    15.2
+  );
+  return {
+    fadeStart: Number((safeThreshold - BUILDING_3D_FADE_BELOW).toFixed(3)),
+    fadeEnd: Number((safeThreshold + BUILDING_3D_FADE_ABOVE).toFixed(3)),
+  };
+}
 
 function build3DBuildingOpacityRamp(
-  peakOpacity: number
+  peakOpacity: number,
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
 ): maplibregl.ExpressionSpecification {
+  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
   return [
     'interpolate',
     ['linear'],
     ['zoom'],
-    12.2,
+    fadeStart,
     0,
-    13.0,
+    fadeEnd,
     Number(clamp(peakOpacity, 0, 1).toFixed(3)),
   ] as maplibregl.ExpressionSpecification;
+}
+
+function build3DBuildingHeightRamp(
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+): maplibregl.ExpressionSpecification {
+  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
+  const fullHeight = ['coalesce', ['get', 'render_height'], ['get', 'height'], 12];
+  return [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    fadeStart,
+    ['*', fullHeight, BUILDING_3D_MIN_HEIGHT_SCALE],
+    fadeEnd,
+    fullHeight,
+  ] as maplibregl.ExpressionSpecification;
+}
+
+function build3DBuildingBaseRamp(
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+): maplibregl.ExpressionSpecification {
+  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
+  const fullBase = ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0];
+  return [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    fadeStart,
+    ['*', fullBase, BUILDING_3D_MIN_HEIGHT_SCALE],
+    fadeEnd,
+    fullBase,
+  ] as maplibregl.ExpressionSpecification;
+}
+
+function build3DSnowRoofHeightRamp(
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+): maplibregl.ExpressionSpecification {
+  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
+  const fullRoofTop = [
+    '+',
+    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
+    0.65,
+  ];
+  return [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    fadeStart,
+    ['*', fullRoofTop, BUILDING_3D_MIN_HEIGHT_SCALE],
+    fadeEnd,
+    fullRoofTop,
+  ] as maplibregl.ExpressionSpecification;
+}
+
+function apply3DBuildingCutoffToMap(
+  map: maplibregl.Map,
+  threshold: number,
+  effectiveStyle: MapStyleId
+): void {
+  const isLidarMap = effectiveStyle === 'lidar';
+  const isSatMap = effectiveStyle === 'SATELLITE';
+  const isClayMap = effectiveStyle === 'clay';
+  const buildingPeakOpacity = isClayMap
+    ? 0.96
+    : isLidarMap
+      ? 0.72
+      : isSatMap
+        ? 0.62
+        : 0.92;
+  const shadowPeakOpacity = isClayMap ? 0.42 : isLidarMap ? 0.48 : 0.32;
+  const snowPeakOpacity = isSatMap ? 0.74 : 0.94;
+
+  try {
+    if (map.getLayer('chronomap-3d-buildings')) {
+      map.setPaintProperty(
+        'chronomap-3d-buildings',
+        'fill-extrusion-opacity',
+        build3DBuildingOpacityRamp(buildingPeakOpacity, threshold)
+      );
+      map.setPaintProperty(
+        'chronomap-3d-buildings',
+        'fill-extrusion-height',
+        build3DBuildingHeightRamp(threshold)
+      );
+      map.setPaintProperty(
+        'chronomap-3d-buildings',
+        'fill-extrusion-base',
+        build3DBuildingBaseRamp(threshold)
+      );
+    }
+    if (map.getLayer('chronomap-3d-building-shadows')) {
+      map.setPaintProperty(
+        'chronomap-3d-building-shadows',
+        'fill-opacity',
+        build3DBuildingOpacityRamp(shadowPeakOpacity, threshold)
+      );
+    }
+    if (map.getLayer('chronomap-3d-snow-roofs')) {
+      map.setPaintProperty(
+        'chronomap-3d-snow-roofs',
+        'fill-extrusion-opacity',
+        build3DBuildingOpacityRamp(snowPeakOpacity, threshold)
+      );
+      map.setPaintProperty(
+        'chronomap-3d-snow-roofs',
+        'fill-extrusion-base',
+        build3DBuildingHeightRamp(threshold)
+      );
+      map.setPaintProperty(
+        'chronomap-3d-snow-roofs',
+        'fill-extrusion-height',
+        build3DSnowRoofHeightRamp(threshold)
+      );
+    }
+  } catch {
+    // Ignore transient style layer updates
+  }
+}
+
+function waitForSourceReadyOrTimeout(
+  map: maplibregl.Map,
+  timeoutMs: number
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timerId);
+      map.off('sourcedata', onSourceData);
+      map.off('idle', done);
+      resolve();
+    };
+    const onSourceData = () => {
+      try {
+        if (typeof map.areTilesLoaded === 'function' && map.areTilesLoaded()) {
+          done();
+        }
+      } catch {
+        // Ignore transient tile check errors
+      }
+    };
+    const timerId = window.setTimeout(done, Math.max(40, timeoutMs));
+    map.on('sourcedata', onSourceData);
+    map.once('idle', done);
+  });
 }
 
 function waitForMapEventOrTimeout(
@@ -397,7 +579,8 @@ function applyArchitecturalStyleTransform(
   styleId: MapStyleId,
   roads: CachedRoadLayer[],
   water: CachedWaterLayer[],
-  labels: CachedLabelLayer[]
+  labels: CachedLabelLayer[],
+  building3dMinZoom = DEFAULT_BUILDING_3D_MIN_ZOOM
 ): void {
   if (styleId !== 'clay' && styleId !== 'lidar') return;
   const layers = map.getStyle()?.layers ?? [];
@@ -427,7 +610,7 @@ function applyArchitecturalStyleTransform(
           map.setPaintProperty(
             id,
             'fill-opacity',
-            build3DBuildingOpacityRamp(isClay ? 0.42 : 0.48)
+            build3DBuildingOpacityRamp(isClay ? 0.42 : 0.48, building3dMinZoom)
           );
           map.setPaintProperty(id, 'fill-translate', isClay ? [5, 6] : [3, 4]);
         } else if (id === 'chronomap-2d-building-shadows') {
@@ -459,7 +642,7 @@ function applyArchitecturalStyleTransform(
         map.setPaintProperty(
           id,
           'fill-extrusion-opacity',
-          build3DBuildingOpacityRamp(isClay ? 0.96 : 0.72)
+          build3DBuildingOpacityRamp(isClay ? 0.96 : 0.72, building3dMinZoom)
         );
         map.setPaintProperty(id, 'fill-extrusion-vertical-gradient', true);
       } else if (id === 'chronomap-2d-building-outlines') {
@@ -927,7 +1110,8 @@ function applyDynamicCityLighting(
   roads: CachedRoadLayer[],
   water: CachedWaterLayer[],
   labels: CachedLabelLayer[],
-  graphics: GraphicsSettings
+  graphics: GraphicsSettings,
+  building3dMinZoom = DEFAULT_BUILDING_3D_MIN_ZOOM
 ): void {
   const { veil, city } = atmo;
   const nightScale = clamp((graphics.nightIntensity ?? 100) / 100, 0.5, 1.3);
@@ -1046,7 +1230,7 @@ function applyDynamicCityLighting(
         map.setPaintProperty(
           layer.id,
           'fill-extrusion-opacity',
-          build3DBuildingOpacityRamp(Math.max(atmo.buildingOpacity, 0.92))
+          build3DBuildingOpacityRamp(Math.max(atmo.buildingOpacity, 0.92), building3dMinZoom)
         );
       } catch {
         // Ignore transient style errors
@@ -1879,7 +2063,8 @@ export function MapCanvas({
               cachedRoadLayersRef.current,
               cachedWaterLayersRef.current,
               cachedLabelLayersRef.current,
-              curSettings.graphics
+              curSettings.graphics,
+              curSettings.building3dMinZoom
             );
 
             applySeasonalMapGrading(
@@ -2103,6 +2288,7 @@ export function MapCanvas({
                   activeSegmentDistanceM: frame.activeSegment?.distanceM ?? 0,
                   flightContext,
                   uTurnProximity: frame.uTurnProximity,
+                  building3dMinZoom: curSettings.building3dMinZoom,
                 },
                 nowPerf,
                 stabilizedTargetRef.current
@@ -2169,18 +2355,19 @@ export function MapCanvas({
                 cam.curveLeadDeg.velocity = 0;
               }
 
-              let targetBearing =
-                frame.mode === 'STILL'
-                  ? cam.bearing.value
-                  : (frame.bearing + cam.curveLeadDeg.value + 360) % 360;
+              const bearingLocked = frame.isBearingLocked;
+              let targetBearing = bearingLocked
+                ? cam.bearing.value
+                : (frame.cameraBearing + cam.curveLeadDeg.value + 360) % 360;
 
               if (heroBlend > 0.01) {
                 targetBearing =
-                  (frame.bearing + cam.heroOrbitBearingOffsetDeg + 360) % 360;
+                  (frame.cameraBearing + cam.heroOrbitBearingOffsetDeg + 360) % 360;
               } else if (inCinemaDirector) {
                 const driftDeg = Math.sin((nowPerf / 25000) * Math.PI * 2) * 18;
-                const baseHeading =
-                  frame.mode === 'STILL' ? cam.bearing.value : frame.bearing;
+                const baseHeading = bearingLocked
+                  ? cam.bearing.value
+                  : frame.cameraBearing;
                 targetBearing = (baseHeading + driftDeg + 360) % 360;
                 if (!curSettings.enable3D) {
                   targetPitch = 0;
@@ -2202,7 +2389,7 @@ export function MapCanvas({
                   pitch: targetPitch,
                   bearing: targetBearing,
                   updateBearing:
-                    frame.mode !== 'STILL' || inCinemaDirector || heroBlend > 0.01,
+                    !bearingLocked || inCinemaDirector || heroBlend > 0.01,
                   bearingSmoothTimeSec:
                     heroBlend > 0.01
                       ? 0.42
@@ -2216,10 +2403,13 @@ export function MapCanvas({
                 nowPerf
               );
 
-              // Moderate forward viewport padding (top: 24% of viewport, bottom: 32px)
+              // Rotation pitch-relief aware forward viewport padding (22% -> 10% during sharp turns)
               const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
               const pad = forwardPaddingRef.current;
-              const baseTopRatio = computeTurnAwareForwardPaddingRatio(frame.uTurnProximity);
+              const baseTopRatio = computeRotationReliefPaddingRatio(
+                frame.uTurnProximity,
+                cam.pitchReliefBlend
+              );
               const topRatio =
                 heroBlend > 0.01
                   ? baseTopRatio + (0.18 - baseTopRatio) * heroBlend
@@ -2667,15 +2857,15 @@ export function MapCanvas({
         });
       }
 
-      // 1d. 3D Building Ground-Contact AO Shadows + Single-Pass 3D Buildings + Winter Snow Roofs
-      // (No secondary `line` outline layer on `building` source — halves MapLibre worker CPU cost)
+      // 1d. Strict z14-Only Uniform 3D Building Ground-Contact Shadows + 3D Buildings + Winter Snow Roofs (v3.5.0)
+      const buildingCutoffZoom = curSettings.building3dMinZoom ?? DEFAULT_BUILDING_3D_MIN_ZOOM;
       if (!map.getLayer('chronomap-3d-building-shadows')) {
         map.addLayer({
           id: 'chronomap-3d-building-shadows',
           type: 'fill',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.2,
+          minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
             visibility:
               effectiveEnable3D && (gfx.buildingShadows || effectiveStyle === 'clay')
@@ -2685,7 +2875,8 @@ export function MapCanvas({
           paint: {
             'fill-color': effectiveStyle === 'clay' ? '#1C1917' : '#020409',
             'fill-opacity': build3DBuildingOpacityRamp(
-              effectiveStyle === 'clay' ? 0.42 : 0.32
+              effectiveStyle === 'clay' ? 0.42 : 0.32,
+              buildingCutoffZoom
             ),
             'fill-translate': effectiveStyle === 'clay' ? [5, 6] : [4, 5],
           },
@@ -2716,44 +2907,31 @@ export function MapCanvas({
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 12.2,
+          minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
           },
           paint: {
             'fill-extrusion-color': buildingColor,
             'fill-extrusion-vertical-gradient': true,
-            'fill-extrusion-height': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              12.2,
-              0,
-              13.0,
-              ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-            ],
-            'fill-extrusion-base': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              12.2,
-              0,
-              13.0,
-              ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
-            ],
-            'fill-extrusion-opacity': build3DBuildingOpacityRamp(buildingPeakOpacity),
+            'fill-extrusion-height': build3DBuildingHeightRamp(buildingCutoffZoom),
+            'fill-extrusion-base': build3DBuildingBaseRamp(buildingCutoffZoom),
+            'fill-extrusion-opacity': build3DBuildingOpacityRamp(
+              buildingPeakOpacity,
+              buildingCutoffZoom
+            ),
           },
         });
       }
 
-      // 1e. Winter-Only 3D Snow-Capped Roofs (minzoom 13.2, single clean pass)
+      // 1e. Winter-Only 3D Snow-Capped Roofs (strict z14-only, synchronized with 3D building cutoff)
       if (!map.getLayer('chronomap-3d-snow-roofs')) {
         map.addLayer({
           id: 'chronomap-3d-snow-roofs',
           type: 'fill-extrusion',
           source: 'openfreemap-3d',
           'source-layer': 'building',
-          minzoom: 13.2,
+          minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
             visibility:
               effectiveEnable3D &&
@@ -2764,26 +2942,12 @@ export function MapCanvas({
           },
           paint: {
             'fill-extrusion-color': '#F1F5F9',
-            'fill-extrusion-base': [
-              'coalesce',
-              ['get', 'render_height'],
-              ['get', 'height'],
-              12,
-            ],
-            'fill-extrusion-height': [
-              '+',
-              ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-              0.65,
-            ],
-            'fill-extrusion-opacity': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              13.2,
-              0,
-              14.0,
+            'fill-extrusion-base': build3DBuildingHeightRamp(buildingCutoffZoom),
+            'fill-extrusion-height': build3DSnowRoofHeightRamp(buildingCutoffZoom),
+            'fill-extrusion-opacity': build3DBuildingOpacityRamp(
               isSatMap ? 0.74 : 0.94,
-            ],
+              buildingCutoffZoom
+            ),
           },
         });
       }
@@ -3026,7 +3190,14 @@ export function MapCanvas({
       rewriteStyleSourcesToChronomapProtocol(map);
 
       // Apply curated architectural style transforms for Clay Maquette & LiDAR Scan
-      applyArchitecturalStyleTransform(map, effectiveStyle, roads, water, labels);
+      applyArchitecturalStyleTransform(
+        map,
+        effectiveStyle,
+        roads,
+        water,
+        labels,
+        curSettings.building3dMinZoom
+      );
 
       // Enforce true 2D vs 3D + terrain + custom graphics + seasonal visibility across ALL layers
       applySceneryAndBuildingVisibility(
@@ -3133,6 +3304,7 @@ export function MapCanvas({
             effectiveMultiplier: snap.effectiveMultiplier,
             activeSegmentKind: snap.activeSegment?.kind ?? null,
             activeSegmentDistanceM: snap.activeSegment?.distanceM ?? 0,
+            building3dMinZoom: settingsRef.current.building3dMinZoom,
           },
           nowPerf,
           stabilizedTargetRef.current
@@ -3142,8 +3314,10 @@ export function MapCanvas({
         cam.lng = { value: snap.lng, velocity: 0 };
         cam.lat = { value: snap.lat, velocity: 0 };
         cam.zoom = { value: targetZoom, velocity: 0 };
-        cam.bearing = { value: snap.bearing, velocity: 0 };
+        cam.bearing = { value: snap.cameraBearing, velocity: 0 };
         cam.pitch = { value: targetPitch, velocity: 0 };
+        cam.angularVelocityDegPerSec = 0;
+        cam.pitchReliefBlend = 0;
         cam.lastTimestampMs = nowPerf;
         cam.initialized = true;
 
@@ -3160,7 +3334,7 @@ export function MapCanvas({
             center: [snap.lng, snap.lat],
             zoom: targetZoom,
             pitch: targetPitch,
-            bearing: snap.bearing,
+            bearing: snap.cameraBearing,
             padding: pad,
             duration: 540,
           });
@@ -3170,7 +3344,7 @@ export function MapCanvas({
             center: [snap.lng, snap.lat],
             zoom: targetZoom,
             pitch: targetPitch,
-            bearing: snap.bearing,
+            bearing: snap.cameraBearing,
             padding: pad,
           });
         }
@@ -3312,6 +3486,7 @@ export function MapCanvas({
             },
             {
               bounds: targetTrip.bounds,
+              visits: targetTrip.visits,
               map,
               styleSources: map.getStyle()?.sources as
                 | Record<string, unknown>
@@ -3324,101 +3499,65 @@ export function MapCanvas({
 
           if (cancelled || seq !== stagingSeqRef.current) return;
 
-          // Stage 2b: Worker Geometry Pre-Warming Pass (z13.8 aligned to segment bearing)
-          // Decodes & triangulates 3D building vertex buffers into GPU memory before playback
-          const prewarmStartMs = performance.now();
-          const prewarmDeadlineMs = prewarmStartMs + CORRIDOR_PREWARM_CAP_MS;
-          const checkpoints: Array<{ center: [number, number]; bearing: number }> = [];
-          const wps = targetTrip.waypoints;
-          const cpCount = CORRIDOR_PREWARM_CHECKPOINTS;
-          if (wps.length >= 2) {
-            for (let k = 0; k < cpCount; k++) {
-              const wIdx = Math.min(
-                wps.length - 1,
-                Math.round((k / (cpCount - 1)) * (wps.length - 1))
-              );
-              const nextIdx = Math.min(wps.length - 1, wIdx + 1);
-              const prevIdx = Math.max(0, wIdx - 1);
-              const segBearing =
-                nextIdx !== wIdx
-                  ? computeBearing(
-                      wps[wIdx].lat,
-                      wps[wIdx].lng,
-                      wps[nextIdx].lat,
-                      wps[nextIdx].lng
-                    )
-                  : computeBearing(
-                      wps[prevIdx].lat,
-                      wps[prevIdx].lng,
-                      wps[wIdx].lat,
-                      wps[wIdx].lng
-                    );
-              checkpoints.push({
-                center: [wps[wIdx].lng, wps[wIdx].lat],
-                bearing: Number.isFinite(segBearing) ? segBearing : 0,
-              });
-            }
-          } else {
-            const [[west, south], [east, north]] = targetTrip.bounds;
-            const diagBearing = computeBearing(south, west, north, east);
-            for (let k = 0; k < cpCount; k++) {
-              const t = k / (cpCount - 1);
-              checkpoints.push({
-                center: [west + (east - west) * t, south + (north - south) * t],
-                bearing: Number.isFinite(diagBearing) ? diagBearing : 0,
-              });
-            }
-          }
+          // Stage 2b: Silent GPU SourceCache Pre-Baking Pass (v3.5.0)
+          // 1) Decode full day z=12/13 parent pyramid directly into WebGL SourceCache (<= 450ms)
+          // 2) Pre-compile End Destination 3D building VBOs (z=14.6, pitch=0, <= 350ms)
+          // 3) Settle onto Start Position 3D building VBOs (z=15.0, pitch=50°, <= 350ms)
+          onStagingChangeRef.current?.({
+            active: true,
+            percent: 76,
+            label: 'Pre-baking base pyramid on GPU...',
+          });
 
-          const prewarmPitch = settingsRef.current.enable3D ? 46 : 0;
-          for (let c = 0; c < checkpoints.length; c++) {
-            if (cancelled || seq !== stagingSeqRef.current) return;
-            const remainingMs = prewarmDeadlineMs - performance.now();
-            if (remainingMs <= 40) break;
-
-            const pct = Math.min(94, 70 + Math.round(((c + 1) / checkpoints.length) * 24));
-            onStagingChangeRef.current?.({
-              active: true,
-              percent: pct,
-              label: `Pre-warming 3D geometry (${c + 1}/${checkpoints.length})...`,
-            });
-
-            map.jumpTo({
-              center: checkpoints[c].center,
-              zoom: CORRIDOR_PREWARM_ZOOM,
-              pitch: prewarmPitch,
-              bearing: checkpoints[c].bearing,
-            });
-
-            const perCheckpointBudget = Math.min(
-              260,
-              Math.max(40, Math.floor(remainingMs / (checkpoints.length - c)))
-            );
-            await waitForMapEventOrTimeout(map, 'idle', perCheckpointBudget);
-          }
-
+          map.fitBounds(targetTrip.bounds, {
+            duration: 0,
+            maxZoom: 12.8,
+            padding: {
+              top: 64,
+              bottom: 112,
+              left: sidebarOpenRef.current ? 350 : 40,
+              right: 40,
+            },
+            pitch: 0,
+            bearing: 0,
+          });
+          await waitForSourceReadyOrTimeout(map, GPU_PREBAKE_BBOX_WAIT_MS);
           if (cancelled || seq !== stagingSeqRef.current) return;
 
-          // Final overview pass if budget remains inside the 2.2s hard cap
-          const tailRemainingMs = prewarmDeadlineMs - performance.now();
-          if (tailRemainingMs > 80) {
-            map.fitBounds(targetTrip.bounds, {
-              duration: 0,
-              maxZoom: 14.5,
-              padding: {
-                top: 84,
-                bottom: 132,
-                left: sidebarOpenRef.current ? 350 : 48,
-                right: 240,
-              },
-              pitch: prewarmPitch,
+          const wps = targetTrip.waypoints;
+          const startWp = wps[0];
+          const endWp = wps[wps.length - 1];
+
+          if (endWp) {
+            onStagingChangeRef.current?.({
+              active: true,
+              percent: 86,
+              label: 'Pre-baking destination geometry...',
+            });
+            map.jumpTo({
+              center: [endWp.lng, endWp.lat],
+              zoom: 14.6,
+              pitch: 0,
               bearing: 0,
             });
-            await waitForMapEventOrTimeout(
-              map,
-              'idle',
-              Math.min(350, tailRemainingMs)
-            );
+            await waitForSourceReadyOrTimeout(map, GPU_PREBAKE_DEST_WAIT_MS);
+            if (cancelled || seq !== stagingSeqRef.current) return;
+          }
+
+          if (startWp) {
+            onStagingChangeRef.current?.({
+              active: true,
+              percent: 94,
+              label: 'Compiling start position VBOs...',
+            });
+            const startSnap = controller.getSnapshot();
+            map.jumpTo({
+              center: [startWp.lng, startWp.lat],
+              zoom: 15.0,
+              pitch: settingsRef.current.enable3D ? 50 : 0,
+              bearing: startSnap?.cameraBearing ?? startWp.bearing ?? 0,
+            });
+            await waitForSourceReadyOrTimeout(map, GPU_PREBAKE_START_WAIT_MS);
           }
 
           if (cancelled || seq !== stagingSeqRef.current) return;
@@ -3473,13 +3612,14 @@ export function MapCanvas({
                     effectiveMultiplier: snap.effectiveMultiplier,
                     activeSegmentKind: snap.activeSegment?.kind ?? null,
                     activeSegmentDistanceM: snap.activeSegment?.distanceM ?? 0,
+                    building3dMinZoom: curSettings.building3dMinZoom,
                   },
                   nowPerf,
                   stabilizedTargetRef.current
                 );
                 const targetZoom = stabilized.zoom;
                 const targetPitch = stabilized.pitch;
-                const targetBearing = snap.bearing;
+                const targetBearing = snap.cameraBearing;
 
                 // Elevated overview offset slightly ahead of the starting puck
                 const elevatedLead = offsetLatLngMeters(
@@ -3624,8 +3764,10 @@ export function MapCanvas({
         settingsRef.current.graphics.pixelRatioCap
       ),
       cancelPendingTileRequestsWhileZooming: false,
-      maxTileCacheSize: 5000,
-      maxTileCacheZoomLevels: 14,
+      refreshExpiredTiles: false,
+      renderWorldCopies: false,
+      maxTileCacheSize: 6000,
+      maxTileCacheZoomLevels: 15,
       transformRequest: (url: string, resourceType?: string) => {
         if (
           resourceType === 'Tile' &&
@@ -3661,6 +3803,7 @@ export function MapCanvas({
 
     map.on('dragstart', unlockToFreeMode);
     map.on('wheel', unlockToFreeMode);
+    map.on('zoomstart', unlockToFreeMode);
     map.on('rotatestart', unlockToFreeMode);
     map.on('pitchstart', unlockToFreeMode);
 
@@ -3812,6 +3955,11 @@ export function MapCanvas({
       curSeason.season,
       settings.mapStyle
     );
+    apply3DBuildingCutoffToMap(
+      map,
+      settings.building3dMinZoom,
+      settings.mapStyle
+    );
 
     lastAppliedSeasonPropsKeyRef.current = '';
     lastAppliedSeasonPaintKeyRef.current = '';
@@ -3835,6 +3983,7 @@ export function MapCanvas({
     }
   }, [
     settings.enable3D,
+    settings.building3dMinZoom,
     settings.seasonOverride,
     settings.seasonalDecorations,
     settings.graphics.scenery3D,

@@ -5,21 +5,58 @@ import { clamp, computeBearing, haversineMeters } from './geo';
 export const CHRONOMAP_PROTOCOL = 'chronomap';
 export const CHRONOMAP_PROTOCOL_PREFIX = `${CHRONOMAP_PROTOCOL}://`;
 export const TILE_CACHE_NAME = 'chronomap-tiles-v2';
-export const MAX_CACHED_TILES = 5000;
-export const MAX_RAM_TILE_ENTRIES = 1500;
+export const MAX_CACHED_TILES = 6000;
+export const MAX_RAM_TILE_ENTRIES = 2200;
 export const PRECACHE_CONCURRENCY = 16;
 export const PRECACHE_TIMEOUT_MS = 7500;
 export const CORRIDOR_DENSIFY_STEP_M = 180;
+export const BASE_PYRAMID_MARGIN_TILES = 3;
+export const DESTINATION_ANCHOR_BUFFER_TILES = 3;
+export const TOP_STOPS_ANCHOR_COUNT = 3;
 export const UTURN_ANGLE_THRESHOLD_DEG = 100;
 export const UTURN_BUFFER_TILES = 3;
 
 /**
  * L1 In-Memory ArrayBuffer LRU Cache (`RAM_TILE_LRU`):
- * Holds up to 1,500 `.pbf`/raster tile buffers (~70 MB RAM) in JS memory so
+ * Holds up to 2,200 `.pbf`/raster tile buffers in JS memory so
  * `addProtocol('chronomap', ...)` serves hot tiles in `< 0.05 ms` with zero
  * Chromium WebView disk IPC.
  */
 export const RAM_TILE_LRU = new Map<string, ArrayBuffer>();
+
+export interface RamCacheTelemetry {
+  hits: number;
+  lookups: number;
+  hitRatePct: number;
+  size: number;
+  capacity: number;
+}
+
+const ramCacheStats = {
+  hits: 0,
+  lookups: 0,
+};
+
+export function getRamCacheTelemetry(): RamCacheTelemetry {
+  const hitRatePct =
+    ramCacheStats.lookups > 0
+      ? Math.round((ramCacheStats.hits / ramCacheStats.lookups) * 100)
+      : RAM_TILE_LRU.size > 0
+        ? 100
+        : 0;
+  return {
+    hits: ramCacheStats.hits,
+    lookups: ramCacheStats.lookups,
+    hitRatePct,
+    size: RAM_TILE_LRU.size,
+    capacity: MAX_RAM_TILE_ENTRIES,
+  };
+}
+
+export function resetRamCacheTelemetry(): void {
+  ramCacheStats.hits = 0;
+  ramCacheStats.lookups = 0;
+}
 
 /**
  * Reads a tile buffer from the L1 RAM LRU cache, refreshing its recency and
@@ -93,6 +130,7 @@ export interface TilePrecacheProgress {
   downloaded: number;
   percent: number;
   tier1Total?: number;
+  destinationTotal?: number;
   tier2Total?: number;
   uTurnCount?: number;
 }
@@ -104,8 +142,15 @@ export interface StyleInspectableMap {
   off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
 }
 
+export interface PrecacheVisitAnchor {
+  lat: number;
+  lng: number;
+  dwellDurationMs?: number;
+}
+
 export interface PrecacheCorridorOptions {
   bounds?: [[number, number], [number, number]];
+  visits?: PrecacheVisitAnchor[];
   styleSources?: Record<string, unknown>;
   liveTemplates?: string[];
   map?: StyleInspectableMap;
@@ -419,25 +464,75 @@ export function computeCorridorTileCoords(
   return ordered;
 }
 
+function appendTileRadiusBlock(
+  center: { lat: number; lng: number },
+  z: number,
+  radiusTiles: number,
+  seen: Set<string>,
+  out: TileCoord[],
+  maxTotal: number
+): void {
+  const n = Math.pow(2, z);
+  const base = lngLatToTile(center.lng, center.lat, z);
+  const safeRadius = Math.max(0, Math.min(4, Math.floor(radiusTiles)));
+  for (let ring = 0; ring <= safeRadius; ring++) {
+    for (let dx = -ring; dx <= ring; dx++) {
+      for (let dy = -ring; dy <= ring; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+        const nx = ((base.x + dx) % n + n) % n;
+        const ny = base.y + dy;
+        if (ny < 0 || ny >= n) continue;
+        const key = `${z}/${nx}/${ny}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ z, x: nx, y: ny });
+          if (out.length >= maxTotal) return;
+        }
+      }
+    }
+  }
+}
+
 /**
- * Chronological Busy-Day 4-Zoom Pyramid Tile Plan (v3.3.0):
- * - Phase 1 (Tier 1): 100% of `z = 11, 12, 13` covering the full day bounding
- *   box + 2-tile margin so base roads, rivers, parks, and city blocks never
- *   show blank voids even at the far 58° horizon.
- * - Phase 2 (Tier 2): `z = 14` along the `180m`-densified corridor (+ 2-tile
- *   surrounding buffer) ordered strictly chronologically from trip start to
- *   trip end, PLUS a **3-tile (`~4 km`) 360° buffer** around sharp `> 100°`
- *   reversal anchors.
+ * Two-Stage Priority Pyramid + Destination Pinning Tile Plan (v3.5.0):
+ * 1. Base Pyramid (`tier1`, `z = 11, 12, 13`): 100% of tiles covering the full
+ *    day bounding box + `3-tile` wide rotation margin so MapLibre always has an
+ *    instant parent tile to overzoom in `0 ms` during any 360° swing.
+ * 2. Start & End Destination Anchors (`destinationTiles`, `z = 14`): Immediate
+ *    `3-tile` radius 360° block (`7×7`) around Trip Start, Trip End Destination,
+ *    and the top 3 longest stops BEFORE streaming mid-corridor tiles.
+ * 3. Chronological Mid-Corridor (`corridorTiles`, `z = 14`): Densified every
+ *    `180m` with a `2-tile` buffer plus `3-tile` 360° U-turn turnaround halos.
  */
 export function computePyramidCorridorTiles(
   coords: Array<{ lat: number; lng: number }>,
-  bounds?: [[number, number], [number, number]]
-): { tier1: TileCoord[]; tier2: TileCoord[]; uTurnAnchors: Array<{ lat: number; lng: number }> } {
-  if (coords.length === 0) return { tier1: [], tier2: [], uTurnAnchors: [] };
+  bounds?: [[number, number], [number, number]],
+  visits?: PrecacheVisitAnchor[]
+): {
+  tier1: TileCoord[];
+  destinationTiles: TileCoord[];
+  corridorTiles: TileCoord[];
+  tier2: TileCoord[];
+  uTurnAnchors: Array<{ lat: number; lng: number }>;
+} {
+  if (coords.length === 0) {
+    return {
+      tier1: [],
+      destinationTiles: [],
+      corridorTiles: [],
+      tier2: [],
+      uTurnAnchors: [],
+    };
+  }
   const resolvedBounds = bounds ?? inferBoundsFromCoords(coords);
 
-  // Phase 1 (Tier 1): 100% of z = 11, 12, 13 across full day bounding box + 2-tile margin
-  const bboxTier1 = computeBoundsTileCoords(resolvedBounds, [11, 12, 13], 2, 256);
+  // Stage 1: Base Pyramid (z = 11, 12, 13) covering full day bounding box + 3-tile wide rotation margin
+  const bboxTier1 = computeBoundsTileCoords(
+    resolvedBounds,
+    [11, 12, 13],
+    BASE_PYRAMID_MARGIN_TILES,
+    324
+  );
   const fallbackZooms: number[] = [];
   for (const z of [11, 12, 13]) {
     if (!bboxTier1.some((t) => t.z === z)) fallbackZooms.push(z);
@@ -446,44 +541,92 @@ export function computePyramidCorridorTiles(
     fallbackZooms.length > 0
       ? [
           ...bboxTier1,
-          ...computeCorridorTileCoords(coords, fallbackZooms, 2, 220),
+          ...computeCorridorTileCoords(coords, fallbackZooms, BASE_PYRAMID_MARGIN_TILES, 260),
         ]
       : bboxTier1;
 
-  // Phase 2 (Tier 2): chronological z = 14 along 180m-densified corridor + 2-tile halo + 3-tile 360° U-turn rings
-  const uTurnAnchors = detectUTurnAnchors(coords, UTURN_ANGLE_THRESHOLD_DEG);
-  const baseZ14 = computeCorridorTileCoords(coords, [14], 2, 600);
-  const seenZ14 = new Set(baseZ14.map((t) => `${t.z}/${t.x}/${t.y}`));
-  const tier2: TileCoord[] = [...baseZ14];
+  // Stage 2: Start & End Destination Anchors (z = 14, 3-tile radius 360° block) + Top 3 longest stops
+  const seenZ14 = new Set<string>();
+  const destinationTiles: TileCoord[] = [];
+  const MAX_DESTINATION_TILES = 360;
 
-  if (uTurnAnchors.length > 0) {
-    const z = 14;
-    const n = Math.pow(2, z);
-    const MAX_TIER2_WITH_UTURNS = 750;
-    for (let a = 0; a < uTurnAnchors.length; a++) {
-      const center = lngLatToTile(uTurnAnchors[a].lng, uTurnAnchors[a].lat, z);
-      for (let ring = 0; ring <= UTURN_BUFFER_TILES; ring++) {
-        for (let dx = -ring; dx <= ring; dx++) {
-          for (let dy = -ring; dy <= ring; dy++) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
-            const nx = ((center.x + dx) % n + n) % n;
-            const ny = center.y + dy;
-            if (ny < 0 || ny >= n) continue;
-            const key = `${z}/${nx}/${ny}`;
-            if (!seenZ14.has(key)) {
-              seenZ14.add(key);
-              tier2.push({ z, x: nx, y: ny });
-              if (tier2.length >= MAX_TIER2_WITH_UTURNS) {
-                return { tier1, tier2, uTurnAnchors };
-              }
-            }
-          }
-        }
+  const startAnchor = coords[0];
+  const endAnchor = coords[coords.length - 1];
+  const anchorPoints: Array<{ lat: number; lng: number }> = [startAnchor];
+  if (
+    coords.length > 1 &&
+    haversineMeters(startAnchor.lat, startAnchor.lng, endAnchor.lat, endAnchor.lng) > 120
+  ) {
+    anchorPoints.push(endAnchor);
+  }
+
+  if (visits && visits.length > 0) {
+    const longestStops = [...visits]
+      .filter((v) => Number.isFinite(v.lat) && Number.isFinite(v.lng))
+      .sort((a, b) => (b.dwellDurationMs ?? 0) - (a.dwellDurationMs ?? 0));
+
+    let addedStops = 0;
+    for (let i = 0; i < longestStops.length && addedStops < TOP_STOPS_ANCHOR_COUNT; i++) {
+      const stop = longestStops[i];
+      const tooClose = anchorPoints.some(
+        (existing) => haversineMeters(existing.lat, existing.lng, stop.lat, stop.lng) <= 150
+      );
+      if (!tooClose) {
+        anchorPoints.push({ lat: stop.lat, lng: stop.lng });
+        addedStops += 1;
       }
     }
   }
 
-  return { tier1, tier2, uTurnAnchors };
+  for (let i = 0; i < anchorPoints.length; i++) {
+    appendTileRadiusBlock(
+      anchorPoints[i],
+      14,
+      DESTINATION_ANCHOR_BUFFER_TILES,
+      seenZ14,
+      destinationTiles,
+      MAX_DESTINATION_TILES
+    );
+  }
+
+  // Stage 3: Chronological Mid-Corridor (z = 14, 180m densified + 2-tile halo) + 3-tile U-turn halos
+  const uTurnAnchors = detectUTurnAnchors(coords, UTURN_ANGLE_THRESHOLD_DEG);
+  const baseZ14 = computeCorridorTileCoords(coords, [14], 2, 750);
+  const corridorTiles: TileCoord[] = [];
+  const MAX_TOTAL_TIER2 = 1100;
+
+  for (let i = 0; i < baseZ14.length; i++) {
+    const t = baseZ14[i];
+    const key = `${t.z}/${t.x}/${t.y}`;
+    if (!seenZ14.has(key)) {
+      seenZ14.add(key);
+      corridorTiles.push(t);
+      if (destinationTiles.length + corridorTiles.length >= MAX_TOTAL_TIER2) {
+        break;
+      }
+    }
+  }
+
+  if (
+    uTurnAnchors.length > 0 &&
+    destinationTiles.length + corridorTiles.length < MAX_TOTAL_TIER2
+  ) {
+    const remainingBudget = MAX_TOTAL_TIER2 - destinationTiles.length;
+    for (let a = 0; a < uTurnAnchors.length; a++) {
+      appendTileRadiusBlock(
+        uTurnAnchors[a],
+        14,
+        UTURN_BUFFER_TILES,
+        seenZ14,
+        corridorTiles,
+        remainingBudget
+      );
+      if (corridorTiles.length >= remainingBudget) break;
+    }
+  }
+
+  const tier2: TileCoord[] = [...destinationTiles, ...corridorTiles];
+  return { tier1, destinationTiles, corridorTiles, tier2, uTurnAnchors };
 }
 
 /**
@@ -857,10 +1000,17 @@ export function createChronomapProtocolHandler(
     abortController: AbortController
   ): Promise<ChronomapProtocolResult> => {
     const realUrl = stripChronomapProtocol(params.url);
+    const trackGlobalStats = ramCache === RAM_TILE_LRU;
+    if (trackGlobalStats) {
+      ramCacheStats.lookups += 1;
+    }
 
     // 1. L1 RAM LRU hit (< 0.05 ms, zero Chromium disk IPC)
     const ramHit = getRamTile(realUrl, ramCache);
     if (ramHit) {
+      if (trackGlobalStats) {
+        ramCacheStats.hits += 1;
+      }
       return { data: ramHit };
     }
 
@@ -1023,6 +1173,7 @@ export async function precacheCorridorTiles(
   let downloaded = 0;
   let total = 0;
   let tier1Total = 0;
+  let destinationTotal = 0;
   let tier2Total = 0;
   let uTurnCount = 0;
 
@@ -1052,14 +1203,13 @@ export async function precacheCorridorTiles(
       return empty;
     }
 
-    const { tier1, tier2, uTurnAnchors } = computePyramidCorridorTiles(
-      coords,
-      options.bounds
-    );
+    const { tier1, destinationTiles, corridorTiles, uTurnAnchors } =
+      computePyramidCorridorTiles(coords, options.bounds, options.visits);
     uTurnCount = uTurnAnchors.length;
 
     const tier1Urls: string[] = [];
-    const tier2Urls: string[] = [];
+    const destinationUrls: string[] = [];
+    const corridorUrls: string[] = [];
     const seenUrls = new Set<string>();
 
     for (let t = 0; t < tier1.length; t++) {
@@ -1071,12 +1221,21 @@ export async function precacheCorridorTiles(
         }
       }
     }
-    for (let t = 0; t < tier2.length; t++) {
+    for (let t = 0; t < destinationTiles.length; t++) {
       for (let s = 0; s < templates.length; s++) {
-        const u = formatTileUrl(templates[s], tier2[t]);
+        const u = formatTileUrl(templates[s], destinationTiles[t]);
         if (!seenUrls.has(u)) {
           seenUrls.add(u);
-          tier2Urls.push(u);
+          destinationUrls.push(u);
+        }
+      }
+    }
+    for (let t = 0; t < corridorTiles.length; t++) {
+      for (let s = 0; s < templates.length; s++) {
+        const u = formatTileUrl(templates[s], corridorTiles[t]);
+        if (!seenUrls.has(u)) {
+          seenUrls.add(u);
+          corridorUrls.push(u);
         }
       }
     }
@@ -1099,7 +1258,7 @@ export async function precacheCorridorTiles(
               const u = formatTileUrl(templates[s], tile);
               if (!seenUrls.has(u)) {
                 seenUrls.add(u);
-                tier2Urls.push(u);
+                corridorUrls.push(u);
               }
             }
           }
@@ -1108,7 +1267,8 @@ export async function precacheCorridorTiles(
     }
 
     tier1Total = tier1Urls.length;
-    tier2Total = tier2Urls.length;
+    destinationTotal = destinationUrls.length;
+    tier2Total = destinationTotal + corridorUrls.length;
     total = tier1Total + tier2Total;
     if (total === 0) {
       onProgress?.(empty);
@@ -1137,6 +1297,7 @@ export async function precacheCorridorTiles(
         downloaded,
         percent: total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 100,
         tier1Total,
+        destinationTotal,
         tier2Total,
         uTurnCount,
       });
@@ -1210,11 +1371,14 @@ export async function precacheCorridorTiles(
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
     };
 
-    // Phase 1: 100% of z11/z12/z13 full-day backdrop -> L1 RAM + L2 CacheStorage
+    // Priority 1: Base Pyramid (z11/z12/z13 full-day bbox + 3-tile rotation margin) -> L1 RAM + L2 CacheStorage
     await downloadBatch(tier1Urls);
     emit();
-    // Phase 2: Strictly chronological z14 corridor (start -> end) + 360° U-turn halos
-    await downloadBatch(tier2Urls);
+    // Priority 2: Start & End Destination + Top 3 Longest Stops (z14 3-tile 360° blocks)
+    await downloadBatch(destinationUrls);
+    emit();
+    // Priority 3: Strictly chronological mid-corridor (z14 180m-densified + 2-tile halo) + U-turn halos
+    await downloadBatch(corridorUrls);
 
     if (cache && downloaded > 0) {
       void pruneCacheEntries(cache, MAX_CACHED_TILES);
@@ -1227,6 +1391,7 @@ export async function precacheCorridorTiles(
       downloaded,
       percent: total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 100,
       tier1Total,
+      destinationTotal,
       tier2Total,
       uTurnCount,
     };

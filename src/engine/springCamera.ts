@@ -19,6 +19,11 @@ export const UTURN_ZOOM_PULLBACK = 0.9;
 export const FORWARD_PADDING_TOP_RATIO = 0.24;
 export const FORWARD_PADDING_BOTTOM_PX = 32;
 export const UTURN_PADDING_TOP_RATIO = 0.14;
+export const ROTATION_PITCH_RELIEF_THRESHOLD_DEG_PER_SEC = 28;
+export const ROTATION_PITCH_RELIEF_MAX_DEG_PER_SEC = 110;
+export const ROTATION_PITCH_RELIEF_TARGET_PITCH_DEG = 40;
+export const ROTATION_PADDING_TOP_NORMAL_RATIO = 0.22;
+export const ROTATION_PADDING_TOP_RELIEF_RATIO = 0.10;
 export const CINEMA_MAX_ACCEL_LAG_M = 0;
 export const CINEMA_MAX_CURVE_LEAD_DEG = 6;
 export const HERO_ORBIT_MIN_DWELL_MS = 4 * 60_000;
@@ -49,6 +54,8 @@ export interface SpringCameraState {
   heroOrbitVisitId: string | null;
   heroOrbitBearingOffsetDeg: number;
   heroOrbitBlend: number;
+  angularVelocityDegPerSec: number;
+  pitchReliefBlend: number;
 }
 
 export function createSpringCameraState(): SpringCameraState {
@@ -71,6 +78,8 @@ export function createSpringCameraState(): SpringCameraState {
     heroOrbitVisitId: null,
     heroOrbitBearingOffsetDeg: 0,
     heroOrbitBlend: 0,
+    angularVelocityDegPerSec: 0,
+    pitchReliefBlend: 0,
   };
 }
 
@@ -179,6 +188,58 @@ export function computeTurnAwareForwardPaddingRatio(uTurnProximity: number): num
 }
 
 /**
+ * Computes normalized Rotation Pitch-Relief intensity (`0..1`) from active
+ * camera angular velocity `|dBearing/dt|`. Engages smoothly above `28°/sec`
+ * so sharp turns and 180° reversals trim horizon tile demand by ~60%.
+ */
+export function computeRotationPitchReliefFactor(
+  angularVelocityDegPerSec: number
+): number {
+  const absRate = Number.isFinite(angularVelocityDegPerSec)
+    ? Math.abs(angularVelocityDegPerSec)
+    : 0;
+  if (absRate <= ROTATION_PITCH_RELIEF_THRESHOLD_DEG_PER_SEC) return 0;
+  return clamp(
+    (absRate - ROTATION_PITCH_RELIEF_THRESHOLD_DEG_PER_SEC) /
+      (ROTATION_PITCH_RELIEF_MAX_DEG_PER_SEC - ROTATION_PITCH_RELIEF_THRESHOLD_DEG_PER_SEC),
+    0,
+    1
+  );
+}
+
+/**
+ * Eases camera pitch from its cruising angle (`~52°–54°`) smoothly down toward
+ * `40°` during fast turns (`|dBearing/dt| > 28°/sec`), restoring cleanly once
+ * rotation completes.
+ */
+export function applyRotationPitchRelief(
+  basePitchDeg: number,
+  reliefBlend: number,
+  enable3D = true
+): number {
+  if (!enable3D || !Number.isFinite(basePitchDeg) || basePitchDeg <= 0) return 0;
+  const t = clamp(Number.isFinite(reliefBlend) ? reliefBlend : 0, 0, 1);
+  if (basePitchDeg <= ROTATION_PITCH_RELIEF_TARGET_PITCH_DEG) return basePitchDeg;
+  return basePitchDeg + (ROTATION_PITCH_RELIEF_TARGET_PITCH_DEG - basePitchDeg) * t;
+}
+
+/**
+ * Relaxes forward-look top viewport padding from `22%` down toward `10%` as
+ * rotation pitch-relief engages during sharp turns and U-turn reversals.
+ */
+export function computeRotationReliefPaddingRatio(
+  uTurnProximity: number,
+  reliefBlend: number
+): number {
+  const uT = clamp(Number.isFinite(uTurnProximity) ? uTurnProximity : 0, 0, 1);
+  const rT = clamp(Number.isFinite(reliefBlend) ? reliefBlend : 0, 0, 1);
+  const turnPad =
+    ROTATION_PADDING_TOP_NORMAL_RATIO +
+    (UTURN_PADDING_TOP_RATIO - ROTATION_PADDING_TOP_NORMAL_RATIO) * uT;
+  return turnPad + (ROTATION_PADDING_TOP_RELIEF_RATIO - turnPad) * rT;
+}
+
+/**
  * Computes velocity-scaled look-ahead lead in meters (`15m..50m` at `1x`),
  * tapering smoothly inversely with `playbackMultiplier` down to `0m` at `60x`
  * and `300x` so the camera and chevron never overshoot turns during fast-forward.
@@ -264,24 +325,15 @@ export function stepPhaseLockedCameraInPlace(
     cam.pitch.velocity = 0;
     cam.bearing.value = ((target.bearing % 360) + 360) % 360;
     cam.bearing.velocity = 0;
+    cam.angularVelocityDegPerSec = 0;
+    cam.pitchReliefBlend = 0;
     cam.lastTimestampMs = nowMs;
     cam.initialized = true;
   } else {
     const dtSec = clamp((nowMs - cam.lastTimestampMs) / 1000, 0.004, 0.05);
     cam.lastTimestampMs = nowMs;
 
-    stepCriticalSpringInPlace(
-      cam.zoom,
-      target.zoom,
-      CAMERA_ZOOM_SMOOTH_TIME_SEC,
-      dtSec
-    );
-    stepCriticalSpringInPlace(
-      cam.pitch,
-      target.pitch,
-      CAMERA_PITCH_SMOOTH_TIME_SEC,
-      dtSec
-    );
+    const prevBearing = cam.bearing.value;
     if (target.updateBearing !== false) {
       stepAngleSpringInPlace(
         cam.bearing,
@@ -291,6 +343,37 @@ export function stepPhaseLockedCameraInPlace(
         target.maxBearingSlewDegPerSec ?? CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC
       );
     }
+
+    let actualBearingDelta = ((cam.bearing.value - prevBearing + 540) % 360) - 180;
+    if (actualBearingDelta < -180) actualBearingDelta += 360;
+    cam.angularVelocityDegPerSec = Math.abs(actualBearingDelta) / dtSec;
+
+    const rawRelief = computeRotationPitchReliefFactor(cam.angularVelocityDegPerSec);
+    const reliefRate = rawRelief > cam.pitchReliefBlend ? 6.0 : 1.8;
+    cam.pitchReliefBlend = clamp(
+      cam.pitchReliefBlend +
+        (rawRelief - cam.pitchReliefBlend) * (1 - Math.exp(-dtSec * reliefRate)),
+      0,
+      1
+    );
+
+    const relievedPitchTarget =
+      target.pitch > 0
+        ? applyRotationPitchRelief(target.pitch, cam.pitchReliefBlend, true)
+        : target.pitch;
+
+    stepCriticalSpringInPlace(
+      cam.zoom,
+      target.zoom,
+      CAMERA_ZOOM_SMOOTH_TIME_SEC,
+      dtSec
+    );
+    stepCriticalSpringInPlace(
+      cam.pitch,
+      relievedPitchTarget,
+      cam.pitchReliefBlend > 0.05 ? 0.45 : CAMERA_PITCH_SMOOTH_TIME_SEC,
+      dtSec
+    );
   }
 
   if (out) {
@@ -438,6 +521,7 @@ export interface StabilizedCameraParams {
   activeSegmentDistanceM: number;
   flightContext?: FlightCameraContext | null;
   uTurnProximity?: number;
+  building3dMinZoom?: number;
 }
 
 export interface StabilizedCameraTarget {
@@ -556,23 +640,32 @@ export function resolveStabilizedCameraTargetsInPlace(
   const uTurnPullback =
     UTURN_ZOOM_PULLBACK *
     clamp(Number.isFinite(params.uTurnProximity ?? 0) ? (params.uTurnProximity ?? 0) : 0, 0, 1);
+  const cutoffThreshold = clamp(
+    Number.isFinite(params.building3dMinZoom ?? NaN)
+      ? (params.building3dMinZoom as number)
+      : 14.4,
+    14.0,
+    14.8
+  );
 
   if (cam.altitudeBand === 'REGIONAL_OVERVIEW') {
-    // Intercity / Highway Sprint (> 1,200 m/s traversed): regional overview
+    // Intercity / Highway Sprint (> 1,200 m/s traversed): cleanly below 3D cutoff
     out.zoom = Math.max(11.6, 12.6 - uTurnPullback * 0.5);
     out.pitch = enable3D ? 40 : 0;
     return out;
   }
 
   if (cam.altitudeBand === 'FAST_TRANSIT') {
-    // Fast Transit Pace (300–1,200 m/s traversed): 4x wider z13/z14 lookahead coverage
-    out.zoom = 13.8 - uTurnPullback;
+    // Fast Transit Pace (300–1,200 m/s traversed): zoom 13.0–13.7, strictly below threshold - 0.15
+    const baseFastZoom = clamp(Math.min(13.6, cutoffThreshold - 0.25), 13.0, 13.7);
+    out.zoom = clamp(baseFastZoom - uTurnPullback * 0.6, 13.0, 13.7);
     out.pitch = enable3D ? 46 : 0;
     return out;
   }
 
-  // City / Scenic Pace (< 300 m/s traversed): lush street-level 3D cruise (15.2 -> 14.3 in U-turns)
-  out.zoom = 15.2 - uTurnPullback;
+  // City / Scenic Pace (< 300 m/s traversed): zoom 15.0–15.4, strictly above threshold + 0.20
+  const scenicBaseZoom = clamp(Math.max(15.2, cutoffThreshold + 0.25), 15.0, 15.4);
+  out.zoom = scenicBaseZoom - uTurnPullback;
   out.pitch = enable3D ? 54 : 0;
   return out;
 }

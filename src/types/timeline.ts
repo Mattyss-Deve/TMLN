@@ -82,6 +82,7 @@ export interface GraphicsSettings {
   transportCrafts3D: boolean; // Pitch-Reactive 3D Transport Crafts & Volumetric Headlights
   stopDioramas3D: boolean; // 3D Floating Glass Stop Dioramas (Pro)
   spaceTimeCube: boolean; // 3D Space-Time Cube Vertical Time-Extrusion (Pro)
+  performanceOverlay: boolean; // Live 4Hz FPS, Zoom, 3D Cutoff & RAM Cache Hit Telemetry Pill
 }
 
 export interface SoundSettings {
@@ -102,6 +103,7 @@ export interface AppSettings {
   units: UnitSystem;
   mapStyle: MapStyleId;
   enable3D: boolean;
+  building3dMinZoom: number; // Deterministic 3D Building Zoom Cutoff (14.0 | 14.4 | 14.8)
   solarSync: boolean;
   hapticsEnabled: boolean;
   smartPacing: boolean;
@@ -669,6 +671,8 @@ export interface TelemetryFrame {
   lat: number;
   lng: number;
   bearing: number;
+  cameraBearing: number; // 140m lookahead tangent bearing with < 1.5 m/s stationary lock
+  isBearingLocked: boolean; // True when stationary or speed < 1.5 m/s (zero phantom spin)
   speedKmh: number;
   mode: TransportMode;
   cumulativeDistanceM: number;

@@ -10,8 +10,70 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v3.4.0';
+export const APP_VERSION = 'v3.5.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
+export const DEFAULT_BUILDING_3D_MIN_ZOOM = 14.4;
+export const BUILDING_3D_SOURCE_MINZOOM = 14.0;
+export const BUILDING_3D_FADE_BELOW = 0.15;
+export const BUILDING_3D_FADE_ABOVE = 0.20;
+export const BUILDING_3D_MIN_HEIGHT_SCALE = 0.15;
+
+export interface Building3DZoomPreset {
+  id: 'CLOSE' | 'BALANCED' | 'WIDE';
+  label: string;
+  tag: string;
+  zoom: number;
+}
+
+export const BUILDING_3D_ZOOM_PRESETS: readonly Building3DZoomPreset[] = [
+  { id: 'CLOSE', label: 'Close', tag: 'z14.8', zoom: 14.8 },
+  { id: 'BALANCED', label: 'Balanced', tag: 'z14.4', zoom: 14.4 },
+  { id: 'WIDE', label: 'Wide', tag: 'z14.0', zoom: 14.0 },
+] as const;
+
+/**
+ * Deterministic 3D Building Zoom Cutoff transition progress (`0..1`) across
+ * `[threshold - 0.15, threshold + 0.20]`:
+ * - Strictly `0` below `threshold - 0.15` (100% clean flat architectural map).
+ * - Smooth linear ramp across `[threshold - 0.15, threshold + 0.20]`.
+ * - Strictly `1.0` above `threshold + 0.20` (uniform full-height 3D extrusion).
+ */
+export function computeBuilding3DTransitionProgress(
+  zoom: number,
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+): number {
+  const safeThreshold =
+    Number.isFinite(threshold) ? Math.min(15.2, Math.max(14.0, threshold)) : DEFAULT_BUILDING_3D_MIN_ZOOM;
+  const fadeStart = safeThreshold - BUILDING_3D_FADE_BELOW;
+  const fadeEnd = safeThreshold + BUILDING_3D_FADE_ABOVE;
+  if (!Number.isFinite(zoom) || zoom <= fadeStart) return 0;
+  if (zoom >= fadeEnd) return 1;
+  return (zoom - fadeStart) / (fadeEnd - fadeStart);
+}
+
+/**
+ * Computes global 3D building opacity (`0..peakOpacity`) at a given zoom level.
+ */
+export function computeBuilding3DOpacity(
+  zoom: number,
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM,
+  peakOpacity = 0.92
+): number {
+  return computeBuilding3DTransitionProgress(zoom, threshold) * Math.min(1, Math.max(0, peakOpacity));
+}
+
+/**
+ * Computes global 3D building extrusion height scale (`0` below cutoff, rising
+ * smoothly `0.15 -> 1.0` across `[threshold - 0.15, threshold + 0.20]`).
+ */
+export function computeBuilding3DHeightScale(
+  zoom: number,
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+): number {
+  const t = computeBuilding3DTransitionProgress(zoom, threshold);
+  if (t <= 0) return 0;
+  return BUILDING_3D_MIN_HEIGHT_SCALE + (1 - BUILDING_3D_MIN_HEIGHT_SCALE) * t;
+}
 
 export interface AccentThemeConfig {
   id: AccentThemeId;
@@ -77,7 +139,7 @@ export type NamedGraphicsPresetId = GraphicsQualityId;
 export interface GraphicsPresetMeta {
   id: GraphicsQualityId;
   label: string;
-  values: Omit<GraphicsSettings, 'preset' | 'frameRate'>;
+  values: Omit<GraphicsSettings, 'preset' | 'frameRate' | 'performanceOverlay'>;
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
@@ -170,6 +232,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
 export const DEFAULT_GRAPHICS: GraphicsSettings = {
   preset: 'HIGH',
   frameRate: 60,
+  performanceOverlay: false,
   ...GRAPHICS_PRESETS.HIGH.values,
 };
 
@@ -191,6 +254,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   units: 'METRIC',
   mapStyle: 'DARK',
   enable3D: false,
+  building3dMinZoom: DEFAULT_BUILDING_3D_MIN_ZOOM,
   solarSync: true,
   hapticsEnabled: true,
   smartPacing: true,
@@ -203,7 +267,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 const STORAGE_KEY = 'chronomap.settings.v1';
 
 export function detectGraphicsPreset(
-  g: Omit<GraphicsSettings, 'preset' | 'frameRate'>
+  g: Omit<GraphicsSettings, 'preset' | 'frameRate' | 'performanceOverlay'>
 ): GraphicsPresetId {
   const keys: GraphicsQualityId[] = ['LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'];
   for (const key of keys) {
@@ -233,11 +297,13 @@ export function detectGraphicsPreset(
 
 export function buildGraphicsPreset(
   presetId: GraphicsQualityId,
-  frameRate: FrameRateCap = DEFAULT_GRAPHICS.frameRate
+  frameRate: FrameRateCap = DEFAULT_GRAPHICS.frameRate,
+  performanceOverlay = DEFAULT_GRAPHICS.performanceOverlay
 ): GraphicsSettings {
   return {
     preset: presetId,
     frameRate,
+    performanceOverlay,
     ...GRAPHICS_PRESETS[presetId].values,
   };
 }
@@ -264,7 +330,10 @@ function normalizeGraphics(
   legacyRouteGlow: boolean
 ): GraphicsSettings {
   if (!raw || typeof raw !== 'object') {
-    const fallbackValues: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
+    const fallbackValues: Omit<
+      GraphicsSettings,
+      'preset' | 'frameRate' | 'performanceOverlay'
+    > = {
       ...GRAPHICS_PRESETS.HIGH.values,
       routeGlowIntensity: legacyRouteGlow
         ? GRAPHICS_PRESETS.HIGH.values.routeGlowIntensity
@@ -273,23 +342,43 @@ function normalizeGraphics(
     return {
       ...fallbackValues,
       frameRate: DEFAULT_GRAPHICS.frameRate,
+      performanceOverlay: DEFAULT_GRAPHICS.performanceOverlay,
       preset: detectGraphicsPreset(fallbackValues),
     };
   }
 
   // Migrate legacy v1.8–v2.1 preset names cleanly if user had stored them
   const rawPreset = (raw as { preset?: string }).preset;
+  const normalizedPerfOverlay =
+    typeof raw.performanceOverlay === 'boolean'
+      ? raw.performanceOverlay
+      : DEFAULT_GRAPHICS.performanceOverlay;
   if (rawPreset === 'BATTERY' && raw.waterReflections === undefined) {
-    return buildGraphicsPreset('LOW', normalizeFrameRate(raw.frameRate));
+    return buildGraphicsPreset(
+      'LOW',
+      normalizeFrameRate(raw.frameRate),
+      normalizedPerfOverlay
+    );
   }
   if (rawPreset === 'BALANCED' && raw.waterReflections === undefined) {
-    return buildGraphicsPreset('HIGH', normalizeFrameRate(raw.frameRate));
+    return buildGraphicsPreset(
+      'HIGH',
+      normalizeFrameRate(raw.frameRate),
+      normalizedPerfOverlay
+    );
   }
   if (rawPreset === 'ULTRA' && raw.waterReflections === undefined) {
-    return buildGraphicsPreset('VERY_HIGH', normalizeFrameRate(raw.frameRate));
+    return buildGraphicsPreset(
+      'VERY_HIGH',
+      normalizeFrameRate(raw.frameRate),
+      normalizedPerfOverlay
+    );
   }
 
-  const values: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
+  const values: Omit<
+    GraphicsSettings,
+    'preset' | 'frameRate' | 'performanceOverlay'
+  > = {
     scenery3D:
       typeof raw.scenery3D === 'boolean'
         ? raw.scenery3D
@@ -360,6 +449,7 @@ function normalizeGraphics(
   return {
     preset: detectGraphicsPreset(values),
     frameRate: normalizeFrameRate(raw.frameRate),
+    performanceOverlay: normalizedPerfOverlay,
     ...values,
   };
 }
@@ -443,6 +533,13 @@ export function loadSettings(): AppSettings {
       typeof parsed.enable3D === 'boolean'
         ? parsed.enable3D
         : DEFAULT_SETTINGS.enable3D;
+    const building3dMinZoom =
+      typeof parsed.building3dMinZoom === 'number' &&
+      Number.isFinite(parsed.building3dMinZoom)
+        ? Number(
+            Math.min(15.2, Math.max(14.0, parsed.building3dMinZoom)).toFixed(1)
+          )
+        : DEFAULT_SETTINGS.building3dMinZoom;
     const solarSync =
       typeof parsed.solarSync === 'boolean'
         ? parsed.solarSync
@@ -475,6 +572,7 @@ export function loadSettings(): AppSettings {
       units,
       mapStyle,
       enable3D,
+      building3dMinZoom,
       solarSync,
       hapticsEnabled,
       smartPacing,

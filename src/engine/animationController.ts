@@ -35,6 +35,7 @@ import {
   FLIGHT_LEAP_THRESHOLD_M,
 } from './flightArcLayer';
 export {
+  applyRotationPitchRelief,
   CAMERA_BAND_HOLD_MS,
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CAMERA_PITCH_SMOOTH_TIME_SEC,
@@ -43,6 +44,8 @@ export {
   CINEMA_MAX_CURVE_LEAD_DEG,
   computeCinemaAccelLagMeters,
   computeCinemaCurveLeadDeg,
+  computeRotationPitchReliefFactor,
+  computeRotationReliefPaddingRatio,
   computeTurnAwareForwardPaddingRatio,
   FAST_TRANSIT_THRESHOLD_MPS,
   FORWARD_PADDING_BOTTOM_PX,
@@ -54,6 +57,11 @@ export {
   REGIONAL_SPRINT_THRESHOLD_MPS,
   resolveStabilizedCameraTargets,
   resolveStabilizedCameraTargetsInPlace,
+  ROTATION_PADDING_TOP_NORMAL_RATIO,
+  ROTATION_PADDING_TOP_RELIEF_RATIO,
+  ROTATION_PITCH_RELIEF_MAX_DEG_PER_SEC,
+  ROTATION_PITCH_RELIEF_TARGET_PITCH_DEG,
+  ROTATION_PITCH_RELIEF_THRESHOLD_DEG_PER_SEC,
   stepPhaseLockedCameraInPlace,
   UTURN_PADDING_TOP_RATIO,
   UTURN_ZOOM_PULLBACK,
@@ -69,6 +77,95 @@ import {
 
 export const UTURN_LOOKAHEAD_METERS = 300;
 export const UTURN_HEADING_CHANGE_DEG = 100;
+export const TANGENT_LOOKAHEAD_METERS = 140;
+export const STATIONARY_BEARING_LOCK_SPEED_MPS = 1.5;
+
+/**
+ * Returns true when camera rotation must lock (zero spin) due to low speed
+ * (`< 1.5 m/s` / `5.4 km/h`) or being inside a stationary stop.
+ */
+export function shouldLockCameraBearing(
+  speedKmh: number,
+  mode: TransportMode,
+  hasActiveVisit = false
+): boolean {
+  if (hasActiveVisit || mode === 'STILL') return true;
+  const speedMps = Number.isFinite(speedKmh) ? Math.max(0, speedKmh) / 3.6 : 0;
+  return speedMps < STATIONARY_BEARING_LOCK_SPEED_MPS;
+}
+
+/**
+ * Pre-computes a smoothed tangent bearing array (`Float64Array`) using a
+ * `140m` forward chord vector along the route instead of noisy vertex-to-vertex
+ * angles, eliminating GPS micro-zigzag camera jitter in O(N) time.
+ */
+export function computeLookaheadTangentBearings(
+  lats: Float64Array,
+  lngs: Float64Array,
+  cumDistM: Float64Array,
+  modeIndices: Uint8Array,
+  fallbackBearings: Float64Array,
+  stillModeIndex: number,
+  lookaheadMeters = TANGENT_LOOKAHEAD_METERS
+): Float64Array {
+  const count = lats.length;
+  const out = new Float64Array(count);
+  if (count === 0) return out;
+
+  const targetChordM = Math.max(20, Number.isFinite(lookaheadMeters) ? lookaheadMeters : TANGENT_LOOKAHEAD_METERS);
+  let lastValidBearing = fallbackBearings[0] ?? 0;
+
+  // Seed initial valid bearing from the first moving forward chord if starting stationary
+  for (let k = 0; k < count; k++) {
+    if (modeIndices[k] !== stillModeIndex) {
+      let j = k;
+      while (
+        j + 1 < count &&
+        cumDistM[j] - cumDistM[k] < targetChordM &&
+        modeIndices[j + 1] !== stillModeIndex
+      ) {
+        j++;
+      }
+      if (j > k && haversineMeters(lats[k], lngs[k], lats[j], lngs[j]) >= 8) {
+        lastValidBearing = computeBearing(lats[k], lngs[k], lats[j], lngs[j]);
+      } else if (Number.isFinite(fallbackBearings[k])) {
+        lastValidBearing = fallbackBearings[k];
+      }
+      break;
+    }
+  }
+
+  let forwardIdx = 0;
+  for (let i = 0; i < count; i++) {
+    if (modeIndices[i] === stillModeIndex) {
+      out[i] = lastValidBearing;
+      continue;
+    }
+
+    if (forwardIdx < i) forwardIdx = i;
+    while (
+      forwardIdx + 1 < count &&
+      cumDistM[forwardIdx] - cumDistM[i] < targetChordM &&
+      modeIndices[forwardIdx + 1] !== stillModeIndex
+    ) {
+      forwardIdx++;
+    }
+
+    const fwdDistM =
+      forwardIdx > i
+        ? haversineMeters(lats[i], lngs[i], lats[forwardIdx], lngs[forwardIdx])
+        : 0;
+    if (fwdDistM >= 8) {
+      const b = computeBearing(lats[i], lngs[i], lats[forwardIdx], lngs[forwardIdx]);
+      out[i] = b;
+      lastValidBearing = b;
+    } else {
+      out[i] = lastValidBearing;
+    }
+  }
+
+  return out;
+}
 
 /**
  * Zero-allocation scan `300m` ahead (and `80m` behind for apex hold) in the
@@ -344,6 +441,7 @@ export interface BakedTimeline {
   lngs: Float64Array;
   coordPairs: [number, number][]; // Pre-allocated [lng, lat] pairs
   bearings: Float64Array;
+  smoothedBearings: Float64Array; // Pre-computed 140m lookahead forward-chord tangent bearings
   curvatures: Float64Array; // Local unsigned turn angle (0..180 deg) for Smart Pacing
   signedCurvatures: Float64Array; // Signed turn angle (-180..+180 deg) for 3D roll & curve lead
   speeds: Float64Array;
@@ -517,6 +615,16 @@ export function hydrateBakedTimelineFromBinary(
       }
     : { type: 'FeatureCollection', features: [] };
 
+  const smoothedBearings = computeLookaheadTangentBearings(
+    lats,
+    lngs,
+    cumDistM,
+    modeIndices,
+    bearings,
+    MODE_TO_INDEX.STILL,
+    TANGENT_LOOKAHEAD_METERS
+  );
+
   return {
     count,
     times,
@@ -524,6 +632,7 @@ export function hydrateBakedTimelineFromBinary(
     lngs,
     coordPairs,
     bearings,
+    smoothedBearings,
     curvatures,
     signedCurvatures,
     speeds,
@@ -787,6 +896,16 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     bearings[i] = lastValidBearing;
   }
 
+  const smoothedBearings = computeLookaheadTangentBearings(
+    lats,
+    lngs,
+    cumDistM,
+    modeIndices,
+    bearings,
+    MODE_TO_INDEX.STILL,
+    TANGENT_LOOKAHEAD_METERS
+  );
+
   // Compute local unsigned & signed curvature (turn angle) for Smart Pacing, craft banking & curve lead
   for (let i = 1; i + 1 < count; i++) {
     if (modeIndices[i] === MODE_TO_INDEX.STILL) {
@@ -981,6 +1100,7 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
     lngs,
     coordPairs,
     bearings,
+    smoothedBearings,
     curvatures,
     signedCurvatures,
     speeds,
@@ -1023,6 +1143,7 @@ export class AnimationController {
   private targetFps: FrameRateCap = 60;
 
   private smoothedBearing = 0;
+  private smoothedCameraBearing = 0;
   private smoothedSpeedKmh = 0;
   private smoothedClimbRateMs = 0;
   private smoothedLateralG = 0;
@@ -1054,6 +1175,8 @@ export class AnimationController {
     lat: 0,
     lng: 0,
     bearing: 0,
+    cameraBearing: 0,
+    isBearingLocked: true,
     speedKmh: 0,
     mode: 'STILL',
     cumulativeDistanceM: 0,
@@ -1734,6 +1857,15 @@ export class AnimationController {
         : lerpAngle(b.bearings[i0], b.bearings[i1], localT);
     const rawSpeedKmh =
       mode === 'STILL' ? 0 : lerp(b.speeds[i0], b.speeds[i1], localT);
+    const isBearingLocked = shouldLockCameraBearing(
+      rawSpeedKmh,
+      mode,
+      Boolean(this.frameState.activeVisit)
+    );
+    const rawCameraBearing =
+      mode === 'STILL'
+        ? b.smoothedBearings[i0]
+        : lerpAngle(b.smoothedBearings[i0], b.smoothedBearings[i1], localT);
     const rawSignedCurvatureDeg =
       mode === 'STILL'
         ? 0
@@ -1843,6 +1975,7 @@ export class AnimationController {
 
     if (snapSmoothing || !this.hasSmoothed || dtRealSec <= 0) {
       this.smoothedBearing = rawBearing;
+      this.smoothedCameraBearing = rawCameraBearing;
       this.smoothedSpeedKmh = rawSpeedKmh;
       this.smoothedClimbRateMs = rawClimbRateMs;
       this.smoothedLateralG = 0;
@@ -1867,6 +2000,18 @@ export class AnimationController {
         const maxTurnDeg = MAX_ANGULAR_VELOCITY_DEG_PER_SEC * dtRealSec;
         const stepDeg = clamp(diff * alphaBearing, -maxTurnDeg, maxTurnDeg);
         this.smoothedBearing = (this.smoothedBearing + stepDeg + 360) % 360;
+      }
+      // 140m lookahead tangent camera bearing: strictly locked (zero spin) when speed < 1.5 m/s or stationary
+      if (!isBearingLocked) {
+        const camDiff = shortestAngleDiffDeg(
+          this.smoothedCameraBearing,
+          rawCameraBearing
+        );
+        const alphaCam = 1 - Math.exp(-dtRealSec * 7.5);
+        const maxCamTurnDeg = MAX_ANGULAR_VELOCITY_DEG_PER_SEC * dtRealSec;
+        const camStepDeg = clamp(camDiff * alphaCam, -maxCamTurnDeg, maxCamTurnDeg);
+        this.smoothedCameraBearing =
+          (this.smoothedCameraBearing + camStepDeg + 360) % 360;
       }
       const alphaSpeed = 1 - Math.exp(-dtRealSec * 7);
       this.smoothedSpeedKmh = lerp(
@@ -1944,6 +2089,8 @@ export class AnimationController {
     f.lat = lat;
     f.lng = lng;
     f.bearing = this.smoothedBearing;
+    f.cameraBearing = this.smoothedCameraBearing;
+    f.isBearingLocked = isBearingLocked;
     f.speedKmh = mode === 'STILL' ? 0 : this.smoothedSpeedKmh;
     f.mode = resolvedMode;
     f.cumulativeDistanceM = cumulativeDistanceM;

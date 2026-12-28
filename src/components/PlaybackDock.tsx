@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Clapperboard,
   Gauge,
+  LocateFixed,
   Orbit,
   Pause,
   Play,
@@ -40,11 +41,20 @@ import {
   triggerStopDetent,
 } from '../utils/haptics';
 import { playScrubberTick, unlockAudioContext } from '../utils/soundEngine';
+import { SUBTYPE_LABELS, SubtypeIcon } from './ModeIcon';
 
-const SPARKLINE_BUCKETS = 80;
-const SPARKLINE_W = 400;
-const SPARKLINE_H = 30;
-const VERNIER_TICKS = 60;
+export const SCRUBBER_FINE_THRESHOLD_PX = 40;
+export const SCRUBBER_FINE_SCALE = 0.25;
+const SCRUBBER_DETENT_STEPS = 80;
+const STOP_STEP_TOLERANCE_MS = 1500;
+
+export const INLINE_SPEED_PRESETS: readonly SpeedPreset[] = [
+  SPEED_PRESETS[0], // 1x
+  SPEED_PRESETS[1], // 10x
+  SPEED_PRESETS[2], // 60x
+  SPEED_PRESETS[5], // Fit 30s
+  SPEED_PRESETS[6], // Fit 60s
+] as const;
 
 interface PlaybackDockProps {
   trip: Trip | null;
@@ -60,6 +70,8 @@ interface PlaybackDockProps {
   smartPacing: boolean;
   onToggleSmartPacing: () => void;
   onToggleLoop: () => void;
+  isDetachedCamera?: boolean;
+  onRecenterCamera?: () => void;
   directorEnabled?: boolean;
   directorKeyframes?: CameraKeyframe[];
   onToggleDirector?: () => void;
@@ -79,12 +91,134 @@ export interface VernierStopDiamond {
   roleBadge: 'HOME' | 'BASE' | 'TRANSFER' | null;
 }
 
+export interface StopJumpTarget {
+  progress: number;
+  timeMs: number;
+  stopIndex: number;
+  totalStops: number;
+  label: string;
+}
+
+/**
+ * Maps a pointer X coordinate directly onto `[0, 1]` timeline progress across
+ * the horizontal track bounding box.
+ */
+export function computeScrubberAbsoluteProgress(
+  clientX: number,
+  trackLeft: number,
+  trackWidth: number
+): number {
+  const safeWidth = Math.max(1, Number.isFinite(trackWidth) ? trackWidth : 1);
+  if (!Number.isFinite(clientX) || !Number.isFinite(trackLeft)) return 0;
+  return clamp((clientX - trackLeft) / safeWidth, 0, 1);
+}
+
+/**
+ * Returns true when the user has dragged upward `> 40px` above the scrubber
+ * track center, engaging `0.25× Fine Scrub` precision mode.
+ */
+export function isFineScrubEngaged(
+  trackCenterY: number,
+  pointerClientY: number,
+  thresholdPx = SCRUBBER_FINE_THRESHOLD_PX
+): boolean {
+  if (!Number.isFinite(trackCenterY) || !Number.isFinite(pointerClientY)) {
+    return false;
+  }
+  return trackCenterY - pointerClientY > thresholdPx;
+}
+
+/**
+ * Advances scrubber progress:
+ * - Normal mode: immediate direct absolute seeking (`0% -> 100%`).
+ * - Fine Scrub mode (`> 40px` upward drag): `0.25×` incremental dampening
+ *   relative to `prevProgress` for pinpoint minute-level control.
+ */
+export function computeScrubberNextProgress(
+  prevProgress: number,
+  deltaX: number,
+  trackWidth: number,
+  fineScrub: boolean,
+  absoluteProgress: number
+): number {
+  if (!fineScrub) {
+    return clamp(Number.isFinite(absoluteProgress) ? absoluteProgress : prevProgress, 0, 1);
+  }
+  const safeWidth = Math.max(1, Number.isFinite(trackWidth) ? trackWidth : 1);
+  const safeDelta = Number.isFinite(deltaX) ? deltaX : 0;
+  return clamp(prevProgress + (safeDelta / safeWidth) * SCRUBBER_FINE_SCALE, 0, 1);
+}
+
+/**
+ * Computes the next or previous Stop / Chapter anchor for 1-tap `Prev Stop` /
+ * `Next Stop` transport buttons. Uses sorted `trip.visits` when available,
+ * falling back cleanly to `trip.segments`.
+ */
+export function resolveAdjacentStopTarget(
+  trip: Trip,
+  currentTimeMs: number,
+  delta: -1 | 1
+): StopJumpTarget | null {
+  const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
+
+  const anchors: Array<{ timeMs: number; label: string }> =
+    trip.visits.length > 0
+      ? [...trip.visits]
+          .sort((a, b) => a.startTimeMs - b.startTimeMs)
+          .map((v) => ({ timeMs: v.startTimeMs, label: v.name }))
+      : [...trip.segments]
+          .sort((a, b) => a.startTimeMs - b.startTimeMs)
+          .map((s) => ({ timeMs: s.startTimeMs, label: s.label }));
+
+  if (anchors.length === 0) return null;
+
+  if (delta === 1) {
+    for (let i = 0; i < anchors.length; i++) {
+      if (anchors[i].timeMs > currentTimeMs + STOP_STEP_TOLERANCE_MS) {
+        return {
+          progress: clamp((anchors[i].timeMs - trip.startTimeMs) / totalSpan, 0, 1),
+          timeMs: anchors[i].timeMs,
+          stopIndex: i,
+          totalStops: anchors.length,
+          label: anchors[i].label,
+        };
+      }
+    }
+    return {
+      progress: 1,
+      timeMs: trip.endTimeMs,
+      stopIndex: anchors.length - 1,
+      totalStops: anchors.length,
+      label: anchors[anchors.length - 1].label,
+    };
+  }
+
+  for (let i = anchors.length - 1; i >= 0; i--) {
+    if (anchors[i].timeMs < currentTimeMs - STOP_STEP_TOLERANCE_MS) {
+      return {
+        progress: clamp((anchors[i].timeMs - trip.startTimeMs) / totalSpan, 0, 1),
+        timeMs: anchors[i].timeMs,
+        stopIndex: i,
+        totalStops: anchors.length,
+        label: anchors[i].label,
+      };
+    }
+  }
+  return {
+    progress: 0,
+    timeMs: trip.startTimeMs,
+    stopIndex: 0,
+    totalStops: anchors.length,
+    label: anchors[0].label,
+  };
+}
+
 export function getVernierSegmentColor(
   mode: TransportMode,
   subtype?: ActivitySubtype,
   isVisit = false
 ): string {
-  if (isVisit || mode === 'STILL') return 'rgba(156, 163, 175, 0.24)';
+  if (isVisit || mode === 'STILL') return 'rgba(156, 163, 175, 0.34)';
   if (subtype === 'SUBWAY') return '#8b5cf6';
   if (mode === 'FLYING' || subtype === 'FLYING') return '#38BDF8';
   if (
@@ -128,8 +262,8 @@ export function buildVernierChapterGradient(trip: Trip): string {
     );
 
     if (startPct > cursorPct + 0.15) {
-      stops.push(`rgba(156, 163, 175, 0.16) ${cursorPct.toFixed(2)}%`);
-      stops.push(`rgba(156, 163, 175, 0.16) ${startPct.toFixed(2)}%`);
+      stops.push(`rgba(156, 163, 175, 0.20) ${cursorPct.toFixed(2)}%`);
+      stops.push(`rgba(156, 163, 175, 0.20) ${startPct.toFixed(2)}%`);
     }
     const safeStart = Math.max(cursorPct, startPct);
     const safeEnd = Math.max(safeStart, endPct);
@@ -139,8 +273,8 @@ export function buildVernierChapterGradient(trip: Trip): string {
   }
 
   if (cursorPct < 100) {
-    stops.push(`rgba(156, 163, 175, 0.18) ${cursorPct.toFixed(2)}%`);
-    stops.push('rgba(156, 163, 175, 0.18) 100%');
+    stops.push(`rgba(156, 163, 175, 0.22) ${cursorPct.toFixed(2)}%`);
+    stops.push('rgba(156, 163, 175, 0.22) 100%');
   }
 
   return `linear-gradient(to right, ${stops.join(', ')})`;
@@ -157,95 +291,6 @@ export function extractVernierStopDiamonds(trip: Trip): VernierStopDiamond[] {
   }));
 }
 
-function buildVelocitySparkline(trip: Trip): {
-  areaPath: string;
-  linePath: string;
-  dwellBlocks: Array<{ x: number; width: number }>;
-} {
-  const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
-  const bucketMaxSpeed = new Float32Array(SPARKLINE_BUCKETS);
-
-  for (let i = 0; i < trip.waypoints.length; i++) {
-    const wp = trip.waypoints[i];
-    const ratio = clamp((wp.timestampMs - trip.startTimeMs) / totalSpan, 0, 0.9999);
-    const idx = Math.floor(ratio * SPARKLINE_BUCKETS);
-    const spd = wp.mode === 'STILL' ? 0 : Math.max(0, wp.speedKmh);
-    if (spd > bucketMaxSpeed[idx]) {
-      bucketMaxSpeed[idx] = spd;
-    }
-  }
-
-  for (const seg of trip.segments) {
-    if (seg.kind === 'VISIT' || seg.mode === 'STILL') continue;
-    const startB = clamp(
-      Math.floor(
-        ((seg.startTimeMs - trip.startTimeMs) / totalSpan) * SPARKLINE_BUCKETS
-      ),
-      0,
-      SPARKLINE_BUCKETS - 1
-    );
-    const endB = clamp(
-      Math.floor(
-        ((seg.endTimeMs - trip.startTimeMs) / totalSpan) * SPARKLINE_BUCKETS
-      ),
-      0,
-      SPARKLINE_BUCKETS - 1
-    );
-    for (let b = startB; b <= endB; b++) {
-      if (bucketMaxSpeed[b] < seg.avgSpeedKmh * 0.6) {
-        bucketMaxSpeed[b] = seg.avgSpeedKmh;
-      }
-    }
-  }
-
-  let peakCompressed = 0.001;
-  const compressed = new Float32Array(SPARKLINE_BUCKETS);
-  for (let i = 0; i < SPARKLINE_BUCKETS; i++) {
-    const v = Math.log1p(bucketMaxSpeed[i]);
-    compressed[i] = v;
-    if (v > peakCompressed) peakCompressed = v;
-  }
-
-  const pts: Array<[number, number]> = [];
-  for (let i = 0; i < SPARKLINE_BUCKETS; i++) {
-    const prev = compressed[Math.max(0, i - 1)];
-    const cur = compressed[i];
-    const next = compressed[Math.min(SPARKLINE_BUCKETS - 1, i + 1)];
-    const smoothed = (prev + cur * 2 + next) * 0.25;
-    const norm = clamp(smoothed / peakCompressed, 0, 1);
-    const x = (i / (SPARKLINE_BUCKETS - 1)) * SPARKLINE_W;
-    const y = SPARKLINE_H - 4 - norm * (SPARKLINE_H - 8);
-    pts.push([Number(x.toFixed(1)), Number(y.toFixed(1))]);
-  }
-
-  let linePath = `M ${pts[0][0]} ${pts[0][1]}`;
-  for (let i = 1; i < pts.length; i++) {
-    linePath += ` L ${pts[i][0]} ${pts[i][1]}`;
-  }
-  const areaPath = `${linePath} L ${SPARKLINE_W} ${SPARKLINE_H} L 0 ${SPARKLINE_H} Z`;
-
-  const dwellBlocks = trip.segments
-    .filter((s) => s.kind === 'VISIT')
-    .map((s) => {
-      const leftRatio = clamp(
-        (s.startTimeMs - trip.startTimeMs) / totalSpan,
-        0,
-        1
-      );
-      const widthRatio = clamp(
-        (s.endTimeMs - s.startTimeMs) / totalSpan,
-        0.008,
-        1
-      );
-      return {
-        x: Number((leftRatio * SPARKLINE_W).toFixed(1)),
-        width: Number((widthRatio * SPARKLINE_W).toFixed(1)),
-      };
-    });
-
-  return { areaPath, linePath, dwellBlocks };
-}
-
 export function PlaybackDock({
   trip,
   frame,
@@ -259,6 +304,8 @@ export function PlaybackDock({
   smartPacing,
   onToggleSmartPacing,
   onToggleLoop,
+  isDetachedCamera = false,
+  onRecenterCamera,
   directorEnabled = false,
   directorKeyframes = [],
   onToggleDirector,
@@ -269,7 +316,7 @@ export function PlaybackDock({
   onDeleteKeyframe,
   onJumpToKeyframe,
 }: PlaybackDockProps) {
-  const dialRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const speedPopoverRef = useRef<HTMLDivElement>(null);
   const dockSwipeRef = useRef<{
     pointerId: number;
@@ -278,13 +325,20 @@ export function PlaybackDock({
   } | null>(null);
 
   const [dragProgress, setDragProgress] = useState<number | null>(null);
-  const [snappedStopName, setSnappedStopName] = useState<string | null>(null);
+  const [fineScrubActive, setFineScrubActive] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [directorBarOpen, setDirectorBarOpen] = useState(false);
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
-  const isScrubbingRef = useRef(false);
-  const lastTickIndexRef = useRef<number>(-1);
-  const lastScrubProgressRef = useRef<number>(0);
+
+  const scrubSessionRef = useRef<{
+    pointerId: number;
+    trackLeft: number;
+    trackWidth: number;
+    trackCenterY: number;
+    lastClientX: number;
+    lastProgress: number;
+    lastTickIdx: number;
+  } | null>(null);
 
   // Close popovers when playback resumes
   useEffect(() => {
@@ -319,29 +373,31 @@ export function PlaybackDock({
     return () => window.removeEventListener('pointerdown', onDown);
   }, [speedOpen]);
 
-  const sparkline = useMemo(
-    () => (trip ? buildVelocitySparkline(trip) : null),
-    [trip]
-  );
-
   const chapterGradient = useMemo(
     () => (trip ? buildVernierChapterGradient(trip) : ''),
     [trip]
   );
 
-  const stopDiamonds = useMemo(
+  const stopDots = useMemo(
     () => (trip ? extractVernierStopDiamonds(trip) : []),
     [trip]
   );
 
-  const handleSnapToStopDiamond = (diamond: VernierStopDiamond) => {
+  const handleStepStop = (delta: -1 | 1) => {
+    if (!trip || !frame) return;
     unlockAudioContext();
-    triggerStopDetent();
-    playScrubberTick(diamond.progress);
-    onSeekProgress(diamond.progress);
+    const target = resolveAdjacentStopTarget(trip, frame.currentTimeMs, delta);
+    if (target) {
+      triggerStopDetent();
+      playScrubberTick(target.progress);
+      onSeekProgress(target.progress);
+    } else {
+      triggerStopDetent();
+      onStepSegment(delta);
+    }
   };
 
-  const handleTapKeyframeDiamond = (kf: CameraKeyframe) => {
+  const handleTapKeyframeChip = (kf: CameraKeyframe) => {
     unlockAudioContext();
     triggerOvertakePulse();
     playScrubberTick(kf.progress);
@@ -354,104 +410,128 @@ export function PlaybackDock({
     }
   };
 
-  const handleVernierPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!trip || !frame) return;
-    const targetEl = e.target as HTMLElement | null;
-    if (targetEl?.closest('[data-vernier-diamond="true"]')) {
-      return;
+  const applyScrubProgress = (nextP: number, prevP: number) => {
+    const clamped = clamp(nextP, 0, 1);
+    const lo = Math.min(prevP, clamped);
+    const hi = Math.max(prevP, clamped);
+
+    let crossedStop = false;
+    for (let i = 0; i < stopDots.length; i++) {
+      const d = stopDots[i];
+      if (d.progress >= lo && d.progress <= hi && Math.abs(hi - lo) > 0.0005) {
+        crossedStop = true;
+        break;
+      }
     }
+
+    setDragProgress(clamped);
+    if (crossedStop) {
+      unlockAudioContext();
+      triggerStopDetent();
+      playScrubberTick(clamped);
+    } else {
+      const tickIdx = Math.round(clamped * SCRUBBER_DETENT_STEPS);
+      if (
+        scrubSessionRef.current &&
+        tickIdx !== scrubSessionRef.current.lastTickIdx
+      ) {
+        scrubSessionRef.current.lastTickIdx = tickIdx;
+        unlockAudioContext();
+        triggerCrownTick(clamped);
+        playScrubberTick(clamped);
+      }
+    }
+    onSeekProgress(clamped);
+  };
+
+  const handleScrubberPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!trip || !frame) return;
+    const trackEl = trackRef.current;
+    if (!trackEl) return;
+
     e.preventDefault();
     e.stopPropagation();
 
-    const dialEl = dialRef.current;
-    const dialWidth = Math.max(200, dialEl?.getBoundingClientRect().width ?? 300);
-    const startX = e.clientX;
-    const startProgress = frame.progress;
-    let moved = false;
+    const rect = trackEl.getBoundingClientRect();
+    const trackLeft = rect.left;
+    const trackWidth = Math.max(1, rect.width);
+    const trackCenterY = rect.top + rect.height / 2;
+    const initialP = computeScrubberAbsoluteProgress(e.clientX, trackLeft, trackWidth);
 
-    isScrubbingRef.current = true;
-    lastTickIndexRef.current = Math.round(startProgress * VERNIER_TICKS);
-    lastScrubProgressRef.current = startProgress;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active capture
+    }
 
-    const applyProgress = (nextP: number) => {
-      const clamped = clamp(nextP, 0, 1);
-      const prevP = lastScrubProgressRef.current;
-      lastScrubProgressRef.current = clamped;
-
-      let crossedDiamond: VernierStopDiamond | null = null;
-      const lo = Math.min(prevP, clamped);
-      const hi = Math.max(prevP, clamped);
-      for (let i = 0; i < stopDiamonds.length; i++) {
-        const d = stopDiamonds[i];
-        if (d.progress >= lo && d.progress <= hi && Math.abs(hi - lo) > 0.0005) {
-          crossedDiamond = d;
-          break;
-        }
-        if (Math.abs(d.progress - clamped) <= 0.007) {
-          crossedDiamond = d;
-        }
-      }
-
-      setDragProgress(clamped);
-      if (crossedDiamond) {
-        setSnappedStopName(crossedDiamond.name);
-        unlockAudioContext();
-        triggerStopDetent();
-        playScrubberTick(crossedDiamond.progress);
-      } else {
-        setSnappedStopName(null);
-        const tickIdx = Math.round(clamped * VERNIER_TICKS);
-        if (tickIdx !== lastTickIndexRef.current) {
-          lastTickIndexRef.current = tickIdx;
-          unlockAudioContext();
-          triggerCrownTick(clamped);
-          playScrubberTick(clamped);
-        }
-      }
-      onSeekProgress(clamped);
+    scrubSessionRef.current = {
+      pointerId: e.pointerId,
+      trackLeft,
+      trackWidth,
+      trackCenterY,
+      lastClientX: e.clientX,
+      lastProgress: initialP,
+      lastTickIdx: Math.round(initialP * SCRUBBER_DETENT_STEPS),
     };
+    setFineScrubActive(false);
+    setDragProgress(initialP);
+    unlockAudioContext();
+    triggerCrownTick(initialP);
+    playScrubberTick(initialP);
+    onSeekProgress(initialP);
+  };
 
-    const onMove = (ev: PointerEvent) => {
-      if (!isScrubbingRef.current) return;
-      const dx = ev.clientX - startX;
-      if (Math.abs(dx) > 3) moved = true;
-      const nextP = startProgress - dx / dialWidth;
-      applyProgress(nextP);
-    };
+  const handleScrubberPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = scrubSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.preventDefault();
 
-    const onUp = (ev: PointerEvent) => {
-      isScrubbingRef.current = false;
-      if (!moved && dialEl) {
-        const rect = dialEl.getBoundingClientRect();
-        const relFromCenter =
-          (ev.clientX - (rect.left + rect.width / 2)) / rect.width;
-        const rawTarget = clamp(startProgress + relFromCenter, 0, 1);
-        const nearestDiamond = stopDiamonds.find(
-          (d) => Math.abs(d.progress - rawTarget) <= 0.018
-        );
-        if (nearestDiamond) {
-          handleSnapToStopDiamond(nearestDiamond);
-        } else {
-          applyProgress(rawTarget);
-        }
-      } else {
-        const finalP = lastScrubProgressRef.current;
-        const nearDiamond = stopDiamonds.find(
-          (d) => Math.abs(d.progress - finalP) <= 0.008
-        );
-        if (nearDiamond) {
-          onSeekProgress(nearDiamond.progress);
-        }
-      }
-      setDragProgress(null);
-      setSnappedStopName(null);
-      resetCrownDetent();
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
+    const fine = isFineScrubEngaged(session.trackCenterY, e.clientY);
+    setFineScrubActive(fine);
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    const deltaX = e.clientX - session.lastClientX;
+    const absP = computeScrubberAbsoluteProgress(
+      e.clientX,
+      session.trackLeft,
+      session.trackWidth
+    );
+    const nextP = computeScrubberNextProgress(
+      session.lastProgress,
+      deltaX,
+      session.trackWidth,
+      fine,
+      absP
+    );
+
+    const prevP = session.lastProgress;
+    session.lastClientX = e.clientX;
+    session.lastProgress = nextP;
+    applyScrubProgress(nextP, prevP);
+  };
+
+  const finishScrubSession = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = scrubSessionRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if not captured
+    }
+    scrubSessionRef.current = null;
+    setDragProgress(null);
+    setFineScrubActive(false);
+    resetCrownDetent();
+  };
+
+  const handleScrubberKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!frame) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      onSeekProgress(clamp(frame.progress + 0.02, 0, 1));
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      onSeekProgress(clamp(frame.progress - 0.02, 0, 1));
+    }
   };
 
   const handleDockPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -479,9 +559,17 @@ export function PlaybackDock({
 
   if (!trip || !frame) return null;
 
+  const isScrubbing = dragProgress !== null;
   const displayProgress = dragProgress ?? frame.progress;
-  const multiplierPresets = SPEED_PRESETS.filter((p) => p.kind === 'MULTIPLIER');
-  const fitPresets = SPEED_PRESETS.filter((p) => p.kind === 'FIT_DURATION');
+  const displayPct = clamp(displayProgress * 100, 0, 100);
+  const bubbleLeftPct = clamp(displayPct, 16, 84);
+
+  const previewSubtype: ActivitySubtype = frame.activitySubtype ?? 'STILL';
+  const previewModeLabel = SUBTYPE_LABELS[previewSubtype] ?? 'Stop';
+  const previewPlaceLabel =
+    frame.activeVisit?.name ||
+    frame.activeSegment?.label ||
+    trip.title;
 
   const isSamePreset = (a: SpeedPreset, b: SpeedPreset): boolean => {
     if (a.kind !== b.kind) return false;
@@ -491,6 +579,19 @@ export function PlaybackDock({
         ? a.seconds === b.seconds
         : false;
   };
+
+  const speedButtonLabel = smartPacing
+    ? frame.speedPreset.kind === 'FIT_DURATION'
+      ? frame.speedPreset.label
+      : `Smart · ${frame.speedPreset.label}`
+    : frame.speedPreset.label;
+
+  const showRecenterPill =
+    isDetachedCamera &&
+    Boolean(onRecenterCamera) &&
+    !isScrubbing &&
+    !speedOpen &&
+    !selectedKeyframe;
 
   return (
     <div
@@ -505,8 +606,32 @@ export function PlaybackDock({
         onPointerCancel={() => {
           dockSwipeRef.current = null;
         }}
-        className="relative pointer-events-auto w-full max-w-[600px] rounded-[16px] instrument-surface px-3 py-2.5 space-y-2"
+        className="relative pointer-events-auto w-full max-w-[600px] rounded-[16px] instrument-surface pt-1.5 pb-2.5"
       >
+        {/* 1-Tap Floating Recenter Pill (Touch-to-Explore, cleanly centered above PlaybackDock) */}
+        {showRecenterPill && onRecenterCamera && (
+          <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2.5 z-30">
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudioContext();
+                triggerStopDetent();
+                onRecenterCamera();
+              }}
+              className="h-9 px-3.5 rounded-full flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] hover:bg-[#181B20] active:scale-[0.97] transition-all whitespace-nowrap"
+              style={{
+                backgroundColor: 'rgba(17, 19, 23, 0.94)',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.42)',
+              }}
+              aria-label="Recenter camera on route"
+            >
+              <LocateFixed className="w-3.5 h-3.5 text-[#38BDF8]" strokeWidth={1.5} />
+              <span>Recenter</span>
+            </button>
+          </div>
+        )}
+
         {/* Selected Keyframe Inline Editor Popover */}
         {selectedKeyframe && (
           <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-30 obsidian-sheet rounded-[12px] px-2.5 py-1.5 flex items-center gap-1.5 whitespace-nowrap">
@@ -565,24 +690,43 @@ export function PlaybackDock({
           </div>
         )}
 
-        {/* Speed & Smart Pace Popover */}
+        {/* Inline Horizontal Speed Picker Popover (1x, 10x, 60x, Fit 30s, Fit 60s, Smart + Loop) */}
         {speedOpen && (
           <div
             ref={speedPopoverRef}
-            className="absolute right-0 bottom-full mb-2 z-30 w-[290px] rounded-[16px] obsidian-sheet p-3.5 space-y-3 animate-sheet-up"
+            className="absolute left-3 right-3 sm:right-auto bottom-full mb-2 z-30 rounded-[14px] obsidian-sheet p-2 animate-sheet-up"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium text-[#9CA3AF]">
-                Playback speed
-              </span>
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {INLINE_SPEED_PRESETS.map((preset) => {
+                const active = isSamePreset(frame.speedPreset, preset);
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      onSelectSpeed(preset);
+                      setSpeedOpen(false);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-[8px] text-[12px] font-mono tabular-nums whitespace-nowrap transition-colors border ${
+                      active
+                        ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                        : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+
               <button
                 type="button"
                 onClick={onToggleSmartPacing}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-[11px] font-medium border transition-colors ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium whitespace-nowrap border transition-colors ${
                   smartPacing
                     ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
                 }`}
+                aria-pressed={smartPacing}
               >
                 <Sparkles
                   className={`w-3 h-3 ${
@@ -590,380 +734,328 @@ export function PlaybackDock({
                   }`}
                   strokeWidth={1.5}
                 />
-                <span>Smart Pace</span>
+                <span>Smart</span>
               </button>
-            </div>
 
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
-              {multiplierPresets.map((preset) => {
-                const active = isSamePreset(frame.speedPreset, preset);
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => onSelectSpeed(preset)}
-                    className={`py-1.5 rounded-[7px] text-[12px] font-mono tabular-nums transition-colors ${
-                      active
-                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
-              {fitPresets.map((preset) => {
-                const active = isSamePreset(frame.speedPreset, preset);
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => onSelectSpeed(preset)}
-                    className={`py-1.5 rounded-[7px] text-[12px] font-medium tabular-nums transition-colors ${
-                      active
-                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onStepSegment(-1)}
-                  className="w-8 h-8 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB]"
-                  title="Previous segment"
-                  aria-label="Previous segment"
-                >
-                  <SkipBack className="w-3.5 h-3.5" strokeWidth={1.5} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onStepSegment(1)}
-                  className="w-8 h-8 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB]"
-                  title="Next segment"
-                  aria-label="Next segment"
-                >
-                  <SkipForward className="w-3.5 h-3.5" strokeWidth={1.5} />
-                </button>
-              </div>
+              <div className="w-px h-5 bg-white/[0.08] mx-0.5 shrink-0" />
 
               <button
                 type="button"
                 onClick={onToggleLoop}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium border transition-colors ${
+                className={`p-1.5 rounded-[8px] border transition-colors shrink-0 ${
                   frame.loop
                     ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
                 }`}
+                title={frame.loop ? 'Loop on' : 'Loop off'}
+                aria-label={frame.loop ? 'Disable loop' : 'Enable loop'}
+                aria-pressed={frame.loop}
               >
                 <Repeat className="w-3.5 h-3.5" strokeWidth={1.5} />
-                <span>{frame.loop ? 'Loop on' : 'Loop off'}</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Core Row: Play/Pause + Mode-Colored Vernier Scrubber + Speed Pill + Director Pill */}
-        <div className="flex items-center gap-2">
-          {/* Primary Alabaster Play/Pause Button */}
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            className="w-9 h-9 rounded-[10px] btn-primary-alabaster flex items-center justify-center shrink-0 active:scale-[0.96] transition-transform"
-            title={frame.isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-            aria-label={frame.isPlaying ? 'Pause playback' : 'Play playback'}
-          >
-            {frame.isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" strokeWidth={1.5} />
-            ) : (
-              <Play
-                className="w-4 h-4 fill-current translate-x-[0.5px]"
-                strokeWidth={1.5}
-              />
-            )}
-          </button>
+        {/* 1. Gesture-Safe Full-Width Touch Scrubber (px-5 clearance from Android edge-back gestures) */}
+        <div className="relative px-5">
+          {/* Floating Thumb Preview Bubble (clamped within bounds, zero backdrop-filter) */}
+          {isScrubbing && (
+            <div
+              className="absolute bottom-full mb-1.5 -translate-x-1/2 z-30 pointer-events-none max-w-[calc(100%-24px)]"
+              style={{ left: `${bubbleLeftPct.toFixed(2)}%` }}
+            >
+              <div
+                className="px-2.5 py-1.5 rounded-[10px] flex items-center gap-1.5 text-[11px] text-[#F4F5F7] whitespace-nowrap"
+                style={{
+                  backgroundColor: '#111317',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                  boxShadow: '0 8px 20px rgba(0, 0, 0, 0.48)',
+                }}
+              >
+                <span className="font-mono font-semibold tabular-nums text-[#F4F5F7]">
+                  {formatClock(frame.currentTimeMs)}
+                </span>
+                <span className="text-[#6B7280]">·</span>
+                <SubtypeIcon
+                  subtype={previewSubtype}
+                  className="w-3.5 h-3.5 text-[#38BDF8] shrink-0"
+                />
+                <span className="text-[#D1D5DB] font-medium shrink-0">
+                  {previewModeLabel}
+                </span>
+                {previewPlaceLabel && (
+                  <>
+                    <span className="text-[#6B7280]">·</span>
+                    <span className="text-[#9CA3AF] truncate max-w-[145px] sm:max-w-[200px]">
+                      {previewPlaceLabel}
+                    </span>
+                  </>
+                )}
+                {fineScrubActive && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded-[5px] bg-[#181B20] border border-[#38BDF8]/50 text-[10px] font-medium text-[#38BDF8] shrink-0">
+                    Fine Scrub
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
-          {/* Precision Vernier Scrub Ruler */}
+          {/* Generous 44px Tall Invisible Hit Area Centered Around the Mode-Colored Track */}
           <div
-            ref={dialRef}
-            onPointerDown={handleVernierPointerDown}
+            ref={trackRef}
+            onPointerDown={handleScrubberPointerDown}
+            onPointerMove={handleScrubberPointerMove}
+            onPointerUp={finishScrubSession}
+            onPointerCancel={finishScrubSession}
+            onKeyDown={handleScrubberKeyDown}
             role="slider"
             aria-label="Timeline scrubber"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={Math.round(displayProgress * 100)}
+            aria-valuenow={Math.round(displayPct)}
             tabIndex={0}
-            className="relative flex-1 h-9 rounded-[10px] bg-[#181B20] border border-white/[0.08] overflow-hidden cursor-grab active:cursor-grabbing select-none touch-none"
+            className="relative h-[44px] flex items-center cursor-pointer select-none touch-none focus:outline-none"
           >
+            {/* Rounded Mode-Colored Track (5px resting -> 9px while scrubbing) */}
             <div
-              className="absolute top-0 bottom-0 left-1/2 w-full will-change-transform"
-              style={{
-                transform: `translate3d(${-(displayProgress * 100)}%, 0, 0)`,
-              }}
+              className={`relative w-full rounded-full overflow-hidden transition-[height] duration-150 ${
+                isScrubbing ? 'h-[9px]' : 'h-[5px]'
+              }`}
+              style={{ backgroundColor: '#181B20' }}
             >
-              {/* Velocity Sparkline */}
-              {sparkline && (
-                <svg
-                  viewBox={`0 0 ${SPARKLINE_W} ${SPARKLINE_H}`}
-                  preserveAspectRatio="none"
-                  className="absolute inset-0 w-full h-full pointer-events-none"
-                  aria-hidden="true"
-                >
-                  {sparkline.dwellBlocks.map((b, idx) => (
-                    <rect
-                      key={idx}
-                      x={b.x}
-                      y={SPARKLINE_H - 9}
-                      width={b.width}
-                      height={9}
-                      fill="rgba(52, 211, 153, 0.16)"
-                    />
-                  ))}
-                  <path
-                    d={sparkline.areaPath}
-                    fill="#38BDF8"
-                    fillOpacity="0.12"
-                  />
-                  <path
-                    d={sparkline.linePath}
-                    fill="none"
-                    stroke="#38BDF8"
-                    strokeWidth="1.2"
-                    strokeOpacity="0.65"
-                  />
-                </svg>
-              )}
+              {/* Full-day mode color ribbon (dimmed ahead of playhead) */}
+              <div
+                className="absolute inset-0 rounded-full"
+                style={{
+                  backgroundImage: chapterGradient,
+                  opacity: 0.34,
+                }}
+              />
+              {/* Played portion at crisp full intensity */}
+              <div
+                className="absolute inset-0 rounded-full"
+                style={{
+                  backgroundImage: chapterGradient,
+                  clipPath: `inset(0 ${(100 - displayPct).toFixed(3)}% 0 0)`,
+                }}
+              />
+            </div>
 
-              {/* Subtle Vernier Ticks */}
-              <div className="absolute inset-x-0 top-0 h-3.5 flex items-start justify-between pointer-events-none">
-                {Array.from({ length: VERNIER_TICKS + 1 }).map((_, idx) => {
-                  const isMajor = idx % 10 === 0;
-                  const isMid = idx % 5 === 0 && !isMajor;
+            {/* Minimal Tick Dots Along Track Marking Major Stops */}
+            {stopDots.map((stop) => {
+              const isActiveStop = frame.activeVisit?.id === stop.id;
+              return (
+                <span
+                  key={stop.id}
+                  aria-hidden="true"
+                  style={{ left: `${(stop.progress * 100).toFixed(3)}%` }}
+                  className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full pointer-events-none transition-transform ${
+                    isActiveStop
+                      ? 'w-2 h-2 bg-emerald-400 border border-[#090A0C]'
+                      : 'w-1.5 h-1.5 bg-[#F4F5F7]/70 border border-[#090A0C]'
+                  }`}
+                />
+              );
+            })}
+
+            {/* Subtle Keyframe Markers Along Track (only when keyframes exist) */}
+            {directorKeyframes.map((kf) => (
+              <span
+                key={kf.id}
+                aria-hidden="true"
+                style={{ left: `${(kf.progress * 100).toFixed(3)}%` }}
+                className="absolute top-[9px] -translate-x-1/2 w-1.5 h-1.5 rotate-45 bg-amber-400 border border-[#090A0C] pointer-events-none"
+              />
+            ))}
+
+            {/* Crisp White Circular Thumb (expands smoothly on touch, zero neon glow) */}
+            <div
+              aria-hidden="true"
+              style={{ left: `${displayPct.toFixed(3)}%` }}
+              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F4F5F7] border-2 border-[#090A0C] pointer-events-none transition-transform duration-150 ${
+                isScrubbing ? 'w-5 h-5 scale-105' : 'w-3.5 h-3.5'
+              }`}
+            />
+          </div>
+
+          {/* Clean Boundary Timestamps Directly Beneath Track Edges */}
+          <div className="-mt-1.5 mb-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#9CA3AF] select-none">
+            <span>{formatClock(trip.startTimeMs)}</span>
+            <span>
+              <span className="text-[#F4F5F7]">
+                {formatClock(frame.currentTimeMs)}
+              </span>
+              <span className="text-[#6B7280] mx-1">/</span>
+              <span>{formatClock(trip.endTimeMs)}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* 2. Intuitive Primary Transport Bar (Speed Pill | Prev + Play/Pause + Next | Director) */}
+        <div className="px-3 flex items-center justify-between gap-2">
+          {/* Left: Speed Pill */}
+          <div className="flex-1 flex items-center justify-start min-w-0">
+            <button
+              type="button"
+              onClick={() => setSpeedOpen((v) => !v)}
+              className={`h-9 px-2.5 rounded-[10px] border inline-flex items-center gap-1.5 text-[12px] font-mono font-medium tabular-nums max-w-full transition-colors ${
+                speedOpen
+                  ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                  : 'bg-[#181B20] border-white/[0.08] text-[#D1D5DB] hover:text-[#F4F5F7]'
+              }`}
+              title="Playback speed & Smart Pace"
+              aria-label="Playback speed"
+              aria-expanded={speedOpen}
+            >
+              <Gauge
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  smartPacing ? 'text-[#38BDF8]' : 'text-[#9CA3AF]'
+                }`}
+                strokeWidth={1.5}
+              />
+              <span className="truncate">{speedButtonLabel}</span>
+            </button>
+          </div>
+
+          {/* Center: Prev Stop, Large Alabaster Play/Pause, Next Stop */}
+          <div className="flex items-center justify-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleStepStop(-1)}
+              className="w-9 h-9 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.95] transition-all"
+              title="Previous Stop"
+              aria-label="Previous Stop"
+            >
+              <SkipBack className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              className="w-11 h-11 rounded-full btn-primary-alabaster flex items-center justify-center shrink-0 active:scale-[0.95] transition-transform"
+              title={frame.isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+              aria-label={frame.isPlaying ? 'Pause playback' : 'Play playback'}
+            >
+              {frame.isPlaying ? (
+                <Pause className="w-[18px] h-[18px] fill-current" strokeWidth={1.5} />
+              ) : (
+                <Play
+                  className="w-[18px] h-[18px] fill-current translate-x-[1px]"
+                  strokeWidth={1.5}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleStepStop(1)}
+              className="w-9 h-9 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.95] transition-all"
+              title="Next Stop"
+              aria-label="Next Stop"
+            >
+              <SkipForward className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
+
+          {/* Right: Compact Director Toggle Pill */}
+          <div className="flex-1 flex items-center justify-end min-w-0">
+            {onToggleDirector && (
+              <button
+                type="button"
+                onClick={() => setDirectorBarOpen((v) => !v)}
+                className={`h-9 px-2.5 rounded-[10px] border inline-flex items-center gap-1.5 text-[12px] font-medium shrink-0 transition-colors ${
+                  directorBarOpen || directorEnabled
+                    ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                }`}
+                title="Director camera keyframes"
+                aria-label="Director keyframes"
+                aria-expanded={directorBarOpen}
+              >
+                <Clapperboard className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                <span className="hidden xs:inline sm:inline">Director</span>
+                {directorKeyframes.length > 0 && (
+                  <span className="text-[11px] font-mono tabular-nums text-[#38BDF8]">
+                    {directorKeyframes.length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 3. Progressive-Disclosure Keyframe Editor Bar (ONLY visible when Director is toggled ON) */}
+        {directorBarOpen && onToggleDirector && (
+          <div className="mt-2.5 mx-3 pt-2 border-t border-white/[0.08] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {onAddKeyframe && (
+                  <button
+                    type="button"
+                    onClick={onAddKeyframe}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[12px] font-medium text-[#F4F5F7] transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#38BDF8]" strokeWidth={1.5} />
+                    <span>Keyframe</span>
+                  </button>
+                )}
+                {onAutoDirector && (
+                  <button
+                    type="button"
+                    onClick={onAutoDirector}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[12px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors"
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+                    <span>Auto-Director</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-[11px] text-[#6B7280] tabular-nums">
+                  {formatDistance(trip.distanceM, units)} ·{' '}
+                  {formatDuration(trip.durationMs)}
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleDirector}
+                  className={`px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium border transition-colors ${
+                    directorEnabled
+                      ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                      : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
+                  }`}
+                >
+                  {directorEnabled ? 'Path Active' : 'Path Off'}
+                </button>
+              </div>
+            </div>
+
+            {directorKeyframes.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {directorKeyframes.map((kf, idx) => {
+                  const isSelected = selectedKeyframeId === kf.id;
                   return (
-                    <span
-                      key={idx}
-                      className="block w-px"
-                      style={{
-                        height: isMajor ? '9px' : isMid ? '6px' : '3px',
-                        backgroundColor: isMajor
-                          ? 'rgba(244, 245, 247, 0.34)'
-                          : 'rgba(156, 163, 175, 0.20)',
-                      }}
-                    />
+                    <button
+                      key={kf.id}
+                      type="button"
+                      onClick={() => handleTapKeyframeChip(kf)}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-mono tabular-nums border whitespace-nowrap transition-colors ${
+                        isSelected
+                          ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                          : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      <span className="w-1.5 h-1.5 rotate-45 bg-amber-400 inline-block" />
+                      <span>K{idx + 1}</span>
+                      <span className="text-[#6B7280]">
+                        {Math.round(kf.progress * 100)}%
+                      </span>
+                    </button>
                   );
                 })}
               </div>
-
-              {/* Mode-Colored Chapter Track Ribbon */}
-              <div
-                className="absolute left-0 right-0 bottom-0 h-[5px] pointer-events-none"
-                style={{
-                  backgroundImage: chapterGradient,
-                  opacity: 0.9,
-                }}
-              />
-
-              {/* Camera Keyframe Diamonds */}
-              {directorKeyframes.map((kf, idx) => {
-                const isSelected = selectedKeyframeId === kf.id;
-                return (
-                  <button
-                    key={kf.id}
-                    type="button"
-                    data-vernier-diamond="true"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleTapKeyframeDiamond(kf);
-                    }}
-                    style={{ left: `${(kf.progress * 100).toFixed(3)}%` }}
-                    title={`Keyframe #${idx + 1} (${Math.round(kf.progress * 100)}%)`}
-                    aria-label={`Camera Keyframe ${idx + 1}`}
-                    className="absolute top-[2px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-20 focus:outline-none"
-                  >
-                    <span
-                      className={`block rotate-45 transition-transform ${
-                        isSelected ? 'w-2.5 h-2.5 scale-110' : 'w-2 h-2'
-                      }`}
-                      style={{
-                        backgroundColor: '#fbbf24',
-                        border: isSelected
-                          ? '1.5px solid #F4F5F7'
-                          : '1px solid #090A0C',
-                      }}
-                    />
-                  </button>
-                );
-              })}
-
-              {/* Stop Diamonds */}
-              {stopDiamonds.map((diamond) => {
-                const isActiveStop = frame.activeVisit?.id === diamond.id;
-                const diamondColor =
-                  diamond.roleBadge === 'HOME'
-                    ? '#34d399'
-                    : diamond.roleBadge === 'BASE'
-                      ? '#38BDF8'
-                      : diamond.roleBadge === 'TRANSFER'
-                        ? '#fbbf24'
-                        : '#F4F5F7';
-                return (
-                  <button
-                    key={diamond.id}
-                    type="button"
-                    data-vernier-diamond="true"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSnapToStopDiamond(diamond);
-                    }}
-                    style={{ left: `${(diamond.progress * 100).toFixed(3)}%` }}
-                    title={`${diamond.name} (${formatDuration(diamond.dwellDurationMs)})`}
-                    aria-label={`Jump to stop ${diamond.name}`}
-                    className="absolute bottom-[2px] -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-pointer z-10 focus:outline-none"
-                  >
-                    <span
-                      className={`block rotate-45 transition-transform ${
-                        isActiveStop ? 'w-2.5 h-2.5' : 'w-2 h-2'
-                      }`}
-                      style={{
-                        backgroundColor: isActiveStop ? '#34d399' : diamondColor,
-                        border: '1px solid #090A0C',
-                      }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Subtle Edge Fade */}
-            <div
-              className="absolute inset-y-0 left-0 w-6 pointer-events-none"
-              style={{
-                background:
-                  'linear-gradient(to right, rgba(24,27,32,0.9), rgba(24,27,32,0))',
-              }}
-            />
-            <div
-              className="absolute inset-y-0 right-0 w-6 pointer-events-none"
-              style={{
-                background:
-                  'linear-gradient(to left, rgba(24,27,32,0.9), rgba(24,27,32,0))',
-              }}
-            />
-
-            {/* Crisp Center Hairline Needle (Zero Neon Glow) */}
-            <div className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[1.5px] bg-[#F4F5F7] pointer-events-none">
-              <div className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rotate-45 bg-[#38BDF8]" />
-            </div>
-
-            {/* Live Scrub Readout */}
-            {dragProgress !== null && (
-              <div className="absolute top-1 right-1.5 px-1.5 py-0.5 rounded-[6px] bg-[#090A0C]/90 border border-white/[0.12] text-[10px] font-mono text-[#F4F5F7] tabular-nums pointer-events-none flex items-center gap-1.5 max-w-[70%]">
-                {snappedStopName && (
-                  <span className="text-emerald-400 truncate max-w-[110px]">
-                    {snappedStopName}
-                  </span>
-                )}
-                <span>{formatClock(frame.currentTimeMs)}</span>
-              </div>
             )}
-          </div>
-
-          {/* Compact Speed / Smart Pace Pill */}
-          <button
-            type="button"
-            onClick={() => setSpeedOpen((v) => !v)}
-            className={`h-9 px-2.5 rounded-[10px] border flex items-center gap-1.5 text-[12px] font-mono font-medium tabular-nums shrink-0 transition-colors ${
-              speedOpen
-                ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                : 'bg-[#181B20] border-white/[0.08] text-[#D1D5DB] hover:text-[#F4F5F7]'
-            }`}
-            title="Playback speed & Smart Pace"
-            aria-label="Playback speed"
-            aria-expanded={speedOpen}
-          >
-            <Gauge className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
-            <span>{frame.speedPreset.label}</span>
-          </button>
-
-          {/* Subtle Director Pill (reveals Keyframe bar ONLY when actively editing) */}
-          {onToggleDirector && (
-            <button
-              type="button"
-              onClick={() => setDirectorBarOpen((v) => !v)}
-              className={`h-9 px-2.5 rounded-[10px] border flex items-center gap-1.5 text-[12px] font-medium shrink-0 transition-colors ${
-                directorBarOpen || directorEnabled
-                  ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                  : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
-              }`}
-              title="Director camera keyframes"
-              aria-label="Director keyframes"
-              aria-expanded={directorBarOpen}
-            >
-              <Clapperboard className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              <span className="hidden sm:inline">Director</span>
-              {directorKeyframes.length > 0 && (
-                <span className="text-[11px] font-mono tabular-nums text-[#38BDF8]">
-                  {directorKeyframes.length}
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-
-        {/* Progressive-Disclosure Keyframe Bar (ONLY revealed when actively editing keyframes) */}
-        {directorBarOpen && onToggleDirector && (
-          <div className="pt-2 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              {onAddKeyframe && (
-                <button
-                  type="button"
-                  onClick={onAddKeyframe}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[12px] font-medium text-[#F4F5F7] transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#38BDF8]" strokeWidth={1.5} />
-                  <span>Keyframe</span>
-                </button>
-              )}
-              {onAutoDirector && (
-                <button
-                  type="button"
-                  onClick={onAutoDirector}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[12px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
-                  <span>Auto-Director</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <span className="hidden sm:inline text-[11px] text-[#6B7280] tabular-nums">
-                {formatDistance(trip.distanceM, units)} ·{' '}
-                {formatDuration(trip.durationMs)}
-              </span>
-              <button
-                type="button"
-                onClick={onToggleDirector}
-                className={`px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium border transition-colors ${
-                  directorEnabled
-                    ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                    : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF]'
-                }`}
-              >
-                {directorEnabled ? 'Path Active' : 'Path Off'}
-              </button>
-            </div>
           </div>
         )}
       </div>

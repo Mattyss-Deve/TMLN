@@ -7,6 +7,7 @@ import { CockpitHUD } from './components/CockpitHUD';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
 import { MapVisualsSheet } from './components/MapVisualsSheet';
+import { PerformanceHUD } from './components/PerformanceHUD';
 import { PhotoImportModal } from './components/PhotoImportModal';
 import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
 import { PlaybackDock } from './components/PlaybackDock';
@@ -244,6 +245,7 @@ export default function App() {
     label: '',
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>('CHASE');
+  const lastFollowCameraModeRef = useRef<'CHASE' | 'DRONE'>('CHASE');
   const [recenterNonce, setRecenterNonce] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -1671,12 +1673,21 @@ export default function App() {
   }, [revokeRenderResultUrl]);
 
   const handleSelectCameraMode = useCallback((nextMode: CameraMode) => {
+    if (nextMode === 'CHASE' || nextMode === 'DRONE') {
+      lastFollowCameraModeRef.current = nextMode;
+    }
     setCameraMode((prev) => {
       if (prev === nextMode) {
         setRecenterNonce((n) => n + 1);
       }
       return nextMode;
     });
+  }, []);
+
+  const handleRecenterCamera = useCallback(() => {
+    const restoreMode = lastFollowCameraModeRef.current;
+    setCameraMode(restoreMode);
+    setRecenterNonce((n) => n + 1);
   }, []);
 
   const handleTogglePlay = useCallback(() => {
@@ -2222,6 +2233,19 @@ export default function App() {
           }}
         />
 
+        {/* Optional Live 4Hz Performance Telemetry Pill (beneath top-left Journey Pill) */}
+        <PerformanceHUD
+          enabled={
+            effectiveSettings.graphics.performanceOverlay &&
+            !hudHidden &&
+            !showLaunchHub &&
+            !isRenderActive
+          }
+          mapInstanceRef={mapInstanceRef}
+          enable3D={effectiveSettings.enable3D}
+          building3dMinZoom={effectiveSettings.building3dMinZoom}
+        />
+
         {/* Quiet contextual dismiss chip ONLY when All-Time Heatmap is active */}
         {showHeatmap && !hudHidden && (
           <div className="mt-2 flex justify-start">
@@ -2339,6 +2363,8 @@ export default function App() {
             handleUpdateSettings({ smartPacing: !settings.smartPacing })
           }
           onToggleLoop={handleToggleLoop}
+          isDetachedCamera={cameraMode === 'FREE'}
+          onRecenterCamera={handleRecenterCamera}
           directorEnabled={directorEnabled}
           directorKeyframes={directorKeyframes}
           onToggleDirector={handleToggleDirector}

@@ -22,6 +22,11 @@ import type {
   GhostMode,
   MapStyleId,
 } from '../types/timeline';
+import {
+  BUILDING_3D_ZOOM_PRESETS,
+  DEFAULT_BUILDING_3D_MIN_ZOOM,
+} from '../utils/settings';
+export { BUILDING_3D_ZOOM_PRESETS };
 
 export type PerspectiveMode = 'CITY_3D' | 'FLAT_2D' | 'SPACE_TIME';
 
@@ -374,6 +379,48 @@ export function MapVisualsSheet({
                       strokeWidth={1.5}
                     />
                     <span className="truncate">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 2b. 3D Buildings Cutoff Segmented Control (v3.5.0) */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[12px] font-medium text-[#9CA3AF]">
+                3D Buildings Cutoff
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-[#6B7280]">
+                {settings.enable3D ? 'z14 uniform' : 'Enable 3D to apply'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-[12px] bg-[#181B20] border border-white/[0.08]">
+              {BUILDING_3D_ZOOM_PRESETS.map((preset) => {
+                const currentCutoff =
+                  settings.building3dMinZoom ?? DEFAULT_BUILDING_3D_MIN_ZOOM;
+                const active = Math.abs(currentCutoff - preset.zoom) < 0.05;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({ building3dMinZoom: preset.zoom })
+                    }
+                    className={`py-2 px-1.5 rounded-[8px] flex items-center justify-center gap-1 text-[12px] font-medium tabular-nums transition-colors ${
+                      active
+                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
+                    }`}
+                  >
+                    <span>{preset.label}</span>
+                    <span
+                      className={`text-[10px] font-mono ${
+                        active ? 'text-[#38BDF8]' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      · {preset.tag}
+                    </span>
                   </button>
                 );
               })}

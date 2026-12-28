@@ -167,7 +167,10 @@ export function SettingsModal({
   const updateGraphics = (
     patch: Partial<Omit<GraphicsSettings, 'preset'>>
   ) => {
-    const mergedValues: Omit<GraphicsSettings, 'preset' | 'frameRate'> = {
+    const mergedValues: Omit<
+      GraphicsSettings,
+      'preset' | 'frameRate' | 'performanceOverlay'
+    > = {
       scenery3D: patch.scenery3D ?? settings.graphics.scenery3D,
       buildingShadows: patch.buildingShadows ?? settings.graphics.buildingShadows,
       waterReflections:
@@ -191,9 +194,12 @@ export function SettingsModal({
         patch.spaceTimeCube ?? settings.graphics.spaceTimeCube,
     };
     const nextFrameRate = patch.frameRate ?? settings.graphics.frameRate;
+    const nextPerfOverlay =
+      patch.performanceOverlay ?? settings.graphics.performanceOverlay;
     const nextGraphics: GraphicsSettings = {
       ...mergedValues,
       frameRate: nextFrameRate,
+      performanceOverlay: nextPerfOverlay,
       preset: detectGraphicsPreset(mergedValues),
     };
     onUpdateSettings({
@@ -205,7 +211,8 @@ export function SettingsModal({
   const applyQuality = (qualityId: GraphicsQualityId) => {
     const nextGraphics = buildGraphicsPreset(
       qualityId,
-      settings.graphics.frameRate
+      settings.graphics.frameRate,
+      settings.graphics.performanceOverlay
     );
     onUpdateSettings({
       graphics: nextGraphics,
@@ -966,6 +973,31 @@ export function SettingsModal({
                         accentPrimary={activeAccent.primary}
                         accentBorder={activeAccent.border}
                         ariaLabel="Toggle 3D Space-Time Cube"
+                      />
+                    </div>
+
+                    {/* 12. Performance Overlay (4Hz FPS, Zoom, 3D Cutoff & RAM Cache Hits) */}
+                    <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07]">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-[#F4F5F7]">
+                            Performance Overlay
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#9CA3AF]">
+                          Live 4Hz FPS, zoom, 3D cutoff status &amp; RAM cache hit rate
+                        </div>
+                      </div>
+                      <InstrumentToggle
+                        checked={gfx.performanceOverlay}
+                        onChange={() =>
+                          updateGraphics({
+                            performanceOverlay: !settings.graphics.performanceOverlay,
+                          })
+                        }
+                        accentPrimary={activeAccent.primary}
+                        accentBorder={activeAccent.border}
+                        ariaLabel="Toggle Performance Overlay"
                       />
                     </div>
                   </div>
