@@ -10,8 +10,9 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v3.6.0';
+export const APP_VERSION = 'v4.0.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
+export const ROUNDED_BUILDING_CORNER_DISTANCE_M = 1.5;
 export const DEFAULT_BUILDING_3D_MIN_ZOOM = 13.4;
 export const BUILDING_3D_SOURCE_MINZOOM = 13.0;
 export const BUILDING_FOOTPRINTS_MINZOOM = 12.2;
@@ -275,6 +276,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   units: 'METRIC',
   mapStyle: 'DARK',
   enable3D: false,
+  roundedBuildings: true,
   building3dMinZoom: DEFAULT_BUILDING_3D_MIN_ZOOM,
   solarSync: true,
   hapticsEnabled: true,
@@ -554,6 +556,10 @@ export function loadSettings(): AppSettings {
       typeof parsed.enable3D === 'boolean'
         ? parsed.enable3D
         : DEFAULT_SETTINGS.enable3D;
+    const roundedBuildings =
+      typeof parsed.roundedBuildings === 'boolean'
+        ? parsed.roundedBuildings
+        : DEFAULT_SETTINGS.roundedBuildings;
     const building3dMinZoom =
       typeof parsed.building3dMinZoom === 'number' &&
       Number.isFinite(parsed.building3dMinZoom)
@@ -591,6 +597,7 @@ export function loadSettings(): AppSettings {
       units,
       mapStyle,
       enable3D,
+      roundedBuildings,
       building3dMinZoom,
       solarSync,
       hapticsEnabled,

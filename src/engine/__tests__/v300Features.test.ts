@@ -161,9 +161,9 @@ function buildSyntheticCommuteTrip(options: {
   };
 }
 
-describe('v3.6.0 Version & Build Metadata', () => {
-  it('exposes semantic version v3.6.0', () => {
-    expect(APP_VERSION).toBe('v3.6.0');
+describe('v4.0.0 Version & Build Metadata', () => {
+  it('exposes semantic version v4.0.0', () => {
+    expect(APP_VERSION).toBe('v4.0.0');
   });
 });
 

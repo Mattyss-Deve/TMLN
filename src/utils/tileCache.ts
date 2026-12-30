@@ -1,4 +1,4 @@
-import maplibregl from 'maplibre-gl';
+import { addProtocol, type AddProtocolAction } from 'maplibre-gl';
 import type { MapStyleId } from '../types/timeline';
 import { clamp, computeBearing, haversineMeters } from './geo';
 
@@ -870,9 +870,10 @@ export function rewriteStyleSourcesToChronomapProtocol(map: {
 }
 
 /**
- * Enforces `maxzoom: 14` on OpenFreeMap vector sources after `style.load` so
- * MapLibre immediately GPU-overzooms cached `z=14` tiles at `z=15–18` instead
- * of issuing dead high-zoom tile fetches.
+ * Enforces `maxzoom: 14` and `sparse: true` on OpenFreeMap vector sources after
+ * `style.load` so MapLibre v6 immediately GPU-overzooms cached `z=14` tiles at
+ * `z=15–18` and slices cached `z=11–13` ancestor tiles whenever a `z=14` tile
+ * is unavailable offline or returns 404.
  */
 export function enforceOpenFreeMapVectorMaxZoom(
   map: {
@@ -887,12 +888,12 @@ export function enforceOpenFreeMapVectorMaxZoom(
   let lockedCount = 0;
   for (const [id, rawSpec] of Object.entries(sources)) {
     const spec = rawSpec as
-      | { type?: string; url?: unknown; tiles?: unknown; maxzoom?: number }
+      | { type?: string; url?: unknown; tiles?: unknown; maxzoom?: number; sparse?: boolean }
       | undefined;
     if (!spec || spec.type !== 'vector') continue;
 
     const liveSource = map.getSource?.(id) as
-      | { url?: unknown; tiles?: unknown; maxzoom?: number }
+      | { url?: unknown; tiles?: unknown; maxzoom?: number; sparse?: boolean }
       | undefined;
     const isOpenFreeMap =
       (typeof spec.url === 'string' && spec.url.includes('openfreemap')) ||
@@ -915,9 +916,25 @@ export function enforceOpenFreeMapVectorMaxZoom(
         // Ignore read-only source instances
       }
     }
+    if (liveSource && liveSource.sparse !== true) {
+      try {
+        liveSource.sparse = true;
+        changed = true;
+      } catch {
+        // Ignore read-only source instances
+      }
+    }
     if (typeof spec.maxzoom !== 'number' || spec.maxzoom > maxZoom) {
       try {
         spec.maxzoom = maxZoom;
+        changed = true;
+      } catch {
+        // Ignore frozen style spec
+      }
+    }
+    if (spec.sparse !== true) {
+      try {
+        spec.sparse = true;
         changed = true;
       } catch {
         // Ignore frozen style spec
@@ -1180,6 +1197,17 @@ export interface ChronomapProtocolResult {
   expires?: string | null;
 }
 
+function extractZoomFromTileUrl(urlStr: string): number | null {
+  const match = /\/(\d{1,2})\/\d+\/\d+(?:[.?@#]|$)/.exec(urlStr);
+  if (!match) return null;
+  const z = Number(match[1]);
+  return Number.isFinite(z) ? z : null;
+}
+
+function createSparseTileError(message: string, status: number): Error & { status: number } {
+  return Object.assign(new Error(message), { status });
+}
+
 function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const name = (err as { name?: string }).name;
@@ -1330,12 +1358,28 @@ export function createChronomapProtocolHandler(
     }
 
     if (!response) {
+      const tileZ = extractZoomFromTileUrl(realUrl);
+      if (tileZ !== null && tileZ >= OPENFREEMAP_VECTOR_MAXZOOM) {
+        const detail =
+          lastError instanceof Error ? lastError.message : 'Network unavailable';
+        throw createSparseTileError(
+          `Tile z=${tileZ} unavailable (404 sparse ancestor fallback): ${detail}`,
+          404
+        );
+      }
       throw lastError ?? new Error('Tile fetch failed after retry');
     }
 
     if (!response.ok) {
-      throw new Error(
-        `Tile fetch error ${response.status}: ${response.statusText || 'Failed'}`
+      const tileZ = extractZoomFromTileUrl(realUrl);
+      const sparseStatus =
+        response.status === 404 ||
+        (tileZ !== null && tileZ >= OPENFREEMAP_VECTOR_MAXZOOM)
+          ? 404
+          : response.status;
+      throw createSparseTileError(
+        `Tile fetch error ${response.status}: ${response.statusText || 'Failed'}`,
+        sparseStatus
       );
     }
 
@@ -1393,7 +1437,7 @@ let protocolRegistered = false;
  */
 export function registerChronomapTileProtocol(): boolean {
   if (protocolRegistered) return false;
-  if (typeof maplibregl?.addProtocol !== 'function') return false;
+  if (typeof addProtocol !== 'function') return false;
 
   const nativeFetch =
     typeof window !== 'undefined' && typeof window.fetch === 'function'
@@ -1407,7 +1451,7 @@ export function registerChronomapTileProtocol(): boolean {
     cacheStorage,
     MAX_CACHED_TILES
   );
-  maplibregl.addProtocol(CHRONOMAP_PROTOCOL, handler);
+  addProtocol(CHRONOMAP_PROTOCOL, handler as unknown as AddProtocolAction);
   protocolRegistered = true;
   return true;
 }

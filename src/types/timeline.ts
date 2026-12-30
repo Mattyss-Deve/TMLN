@@ -103,7 +103,8 @@ export interface AppSettings {
   units: UnitSystem;
   mapStyle: MapStyleId;
   enable3D: boolean;
-  building3dMinZoom: number; // Deterministic 3D Building Zoom Cutoff (14.0 | 14.4 | 14.8)
+  roundedBuildings: boolean; // Smooth Phong rounded 3D building corners (MapLibre v6)
+  building3dMinZoom: number; // Deterministic 3D Building Zoom Cutoff (13.0 | 13.4 | 13.8)
   solarSync: boolean;
   hapticsEnabled: boolean;
   smartPacing: boolean;

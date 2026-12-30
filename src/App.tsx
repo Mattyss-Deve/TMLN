@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { Flame, X } from 'lucide-react';
 import { AtmosphereOverlay } from './components/AtmosphereOverlay';
 import { CinemaOverlay } from './components/CinemaOverlay';

@@ -1,4 +1,4 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import type { FlightArcSegment } from '../types/timeline';
 import { clamp, haversineMeters, lerp } from '../utils/geo';
 
@@ -274,6 +274,10 @@ export class FlightArcWebGLLayer implements maplibregl.CustomLayerInterface {
   public readonly renderingMode = '3d' as const;
 
   private map: maplibregl.Map | null = null;
+  private gl: WebGL2RenderingContext | null = null;
+  private contextLost = false;
+  private onContextLostBound: ((e: Event) => void) | null = null;
+  private onContextRestoredBound: (() => void) | null = null;
   private program: WebGLProgram | null = null;
   private aPosLoc = -1;
   private aProgressLoc = -1;
@@ -321,9 +325,34 @@ export class FlightArcWebGLLayer implements maplibregl.CustomLayerInterface {
     }
   }
 
-  public onAdd(map: maplibregl.Map, gl: WebGLRenderingContext): void {
+  public onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext): void {
     this.map = map;
+    this.gl = gl;
+    this.contextLost = false;
 
+    const canvas = typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas && !this.onContextLostBound) {
+      this.onContextLostBound = (e: Event) => {
+        e.preventDefault?.();
+        this.contextLost = true;
+        this.program = null;
+        this.compiled = [];
+      };
+      this.onContextRestoredBound = () => {
+        this.contextLost = false;
+        if (this.gl) {
+          this.initResources(this.gl);
+          this.map?.triggerRepaint();
+        }
+      };
+      canvas.addEventListener('webglcontextlost', this.onContextLostBound, false);
+      canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound, false);
+    }
+
+    this.initResources(gl);
+  }
+
+  private initResources(gl: WebGL2RenderingContext): void {
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
     if (!vs || !fs) return;
@@ -354,7 +383,19 @@ export class FlightArcWebGLLayer implements maplibregl.CustomLayerInterface {
     this.buffersDirty = true;
   }
 
-  public onRemove(_map: maplibregl.Map, gl: WebGLRenderingContext): void {
+  public onRemove(map: maplibregl.Map, gl: WebGL2RenderingContext): void {
+    const canvas = typeof map?.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas) {
+      if (this.onContextLostBound) {
+        canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
+      }
+      if (this.onContextRestoredBound) {
+        canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+      }
+    }
+    this.onContextLostBound = null;
+    this.onContextRestoredBound = null;
+    this.gl = null;
     this.disposeBuffers(gl);
     if (this.program) {
       gl.deleteProgram(this.program);
@@ -480,26 +521,23 @@ export class FlightArcWebGLLayer implements maplibregl.CustomLayerInterface {
   }
 
   public render(
-    gl: WebGLRenderingContext,
-    matrix: Parameters<maplibregl.CustomRenderMethod>[1]
+    gl: WebGL2RenderingContext,
+    options: maplibregl.CustomRenderMethodInput
   ): void {
-    if (!this.visible || !this.program || this.arcs.length === 0) return;
+    if (this.contextLost || !this.visible || !this.program || this.arcs.length === 0) return;
 
     if (this.buffersDirty) {
       this.rebuildBuffers(gl);
     }
     if (this.compiled.length === 0) return;
 
-    const maybeOpts = matrix as unknown as {
-      defaultProjectionData?: { mainMatrix?: Float32Array | number[] };
-    };
     const rawMatrix =
-      maybeOpts &&
-      typeof maybeOpts === 'object' &&
-      'defaultProjectionData' in maybeOpts &&
-      maybeOpts.defaultProjectionData?.mainMatrix
-        ? maybeOpts.defaultProjectionData.mainMatrix
-        : (matrix as unknown as Float32Array | number[]);
+      options &&
+      typeof options === 'object' &&
+      'defaultProjectionData' in options &&
+      options.defaultProjectionData?.mainMatrix
+        ? options.defaultProjectionData.mainMatrix
+        : (options as unknown as Float32Array | number[]);
     if (!rawMatrix) return;
 
     gl.useProgram(this.program);

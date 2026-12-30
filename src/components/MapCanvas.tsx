@@ -1,6 +1,12 @@
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { AnimationController } from '../engine/animationController';
+import {
+  CRAFT_3D_LAYER_ID,
+  Craft3DWebGLLayer,
+  type CraftPoseInput,
+} from '../engine/craft3dLayer';
 import {
   FLIGHT_ARC_LAYER_ID,
   FlightArcWebGLLayer,
@@ -17,6 +23,12 @@ import {
   SPACE_TIME_CUBE_LAYER_ID,
   SpaceTimeCubeWebGLLayer,
 } from '../engine/spaceTimeCubeLayer';
+import {
+  STOP_ANCHORS_LAYER_ID,
+  STOP_LABELS_LAYER_ID,
+  StopLabelsManager,
+  parseFeaturePropertySafe,
+} from '../engine/stopLabelsLayer';
 import {
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
   CINEMA_MAX_CURVE_LEAD_DEG,
@@ -57,22 +69,10 @@ import type {
   TransportMode,
   Trip,
 } from '../types/timeline';
-import {
-  createGhostCraftRig,
-  type GhostCraftRigHandle,
-} from './GhostCraft';
-import {
-  buildSubwayPortalsGeoJson,
-  createPlayerCraftRig,
-  type PlayerCraftRigHandle,
-} from './PlayerCraft';
-import {
-  StopDioramaOverlay,
-  type StopDioramaOverlayHandle,
-} from './StopDioramaOverlay';
+import { buildSubwayPortalsGeoJson } from './PlayerCraft';
+import { StopInspectorPopover } from './StopInspectorPopover';
 import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
-import { formatClock, formatDuration } from '../utils/format';
-import { resolveVisitDisplayName } from '../utils/geocoder';
+import { formatClock } from '../utils/format';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
 import {
   triggerOvertakePulse,
@@ -97,6 +97,7 @@ import {
   BUILDING_3D_SOURCE_MINZOOM,
   BUILDING_FOOTPRINTS_MINZOOM,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
+  ROUNDED_BUILDING_CORNER_DISTANCE_M,
 } from '../utils/settings';
 import { playArrivalChime } from '../utils/soundEngine';
 import {
@@ -104,12 +105,13 @@ import {
   triggerSpatialCue,
 } from '../utils/spatialFoleyEngine';
 import {
-  computeSolarAtmosphere,
   computeSolarState,
   computeValleyMistFactor,
   resolveEffectiveMapStyle,
 } from '../utils/solar';
 import {
+  applyRoundedBuildingsToMap,
+  applyRouteGlowBlendModeToMap,
   applySolarAtmospherePaletteToMap,
   buildHeightGradedBuildingColorExpression,
   buildPreviewSunTimestampMs,
@@ -120,6 +122,7 @@ import {
   configureSmoothAtmosphereTransitions,
   createSolarSchedulerState,
   inspectUnifiedStyleLayers,
+  resolveRouteGlowBlendMode,
   shouldPushSolarUpdate,
   type SolarAtmospherePalette,
   type UnifiedBaseLayerRegistry,
@@ -143,7 +146,14 @@ import {
 const LINE_GRADIENT_MIN_PROGRESS_DELTA = 0.0015;
 const LINE_GRADIENT_MIN_INTERVAL_MS = 1000 / 30;
 
-// Configure multi-core MapLibre worker pool & parallel tile/image requests before any Map instantiates (v3.5.0)
+// Configure MapLibre GL JS v6 ESM worker URL, multi-core pool & parallel tile requests before any Map instantiates
+if (
+  typeof maplibregl?.setWorkerUrl === 'function' &&
+  typeof maplibreWorkerUrl === 'string' &&
+  maplibreWorkerUrl.length > 0
+) {
+  maplibregl.setWorkerUrl(maplibreWorkerUrl);
+}
 if (typeof maplibregl?.setWorkerCount === 'function') {
   const hwCores =
     typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
@@ -653,17 +663,6 @@ interface MapCanvasProps {
   solarPreviewHour?: number | null;
 }
 
-interface VisitMarkerHandle {
-  visit: PlaceVisit;
-  marker: maplibregl.Marker;
-  rootEl: HTMLButtonElement;
-  ringEl: HTMLDivElement;
-  pillarEl: HTMLDivElement;
-  crownEl: HTMLDivElement;
-  labelEl: HTMLDivElement;
-  litState: 'idle' | 'near' | 'docked';
-}
-
 interface PhotoMarkerHandle {
   stack: PhotoBurstStack;
   marker: maplibregl.Marker;
@@ -777,6 +776,9 @@ export function MapCanvas({
   const nicknamesRef = useRef<Record<string, string>>(nicknames);
   nicknamesRef.current = nicknames;
 
+  const placeCategoriesRef = useRef<Record<string, PlaceCategoryId>>(placeCategories ?? {});
+  placeCategoriesRef.current = placeCategories ?? {};
+
   const geocodeCacheRef = useRef<Record<string, string>>(geocodeCache);
   geocodeCacheRef.current = geocodeCache;
 
@@ -801,6 +803,7 @@ export function MapCanvas({
   const lastTrailGradientKeyRef = useRef<string>('');
   const lastTrailSpeedNormRef = useRef<number>(-1);
   const lastPaletteGlowBoostRef = useRef<number>(1.0);
+  const lastSolarDarknessRef = useRef<number>(0.85);
   const isApplyingFrameRef = useRef<boolean>(false);
   const unifiedLayersRef = useRef<UnifiedBaseLayerRegistry>({
     firstOverlayLayerId: undefined,
@@ -831,15 +834,38 @@ export function MapCanvas({
     visitId: string | null;
   } | null>(null);
 
-  const puckRef = useRef<{
-    marker: maplibregl.Marker;
-    rig: PlayerCraftRigHandle;
-  } | null>(null);
+  // Pure WebGL2 3D Craft Layer (Player + Chrono-Ghost) & Native GPU 3D Stop Labels (v4.0.0)
+  const craft3dLayerRef = useRef<Craft3DWebGLLayer>(new Craft3DWebGLLayer());
+  const craftPoseScratchRef = useRef<CraftPoseInput>({
+    visible: false,
+    lng: 0,
+    lat: 0,
+    altitudeM: 0,
+    bearingDeg: 0,
+    rollDeg: 0,
+    pitchDeg: 0,
+    mode: 'WALKING',
+    subtype: 'WALKING',
+    isSubway: false,
+    brakeIntensity: 0,
+    speedKmh: 0,
+    enable3D: true,
+    enabled3DCrafts: true,
+    mapStyle: 'DARK',
+    solarDarkness: 0.85,
+    nowPerfMs: 0,
+    ghostVisible: false,
+    ghostLng: 0,
+    ghostLat: 0,
+    ghostBearingDeg: 0,
+    ghostMode: 'WALKING',
+    ghostProfile: 'OFF',
+    ghostOvertakeShimmer: 0,
+  });
+  const stopLabelsManagerRef = useRef<StopLabelsManager>(new StopLabelsManager());
+  const [inspectedVisit, setInspectedVisit] = useState<PlaceVisit | null>(null);
+  const stopClickTimestampRef = useRef<number>(0);
 
-  const ghostPuckRef = useRef<{
-    marker: maplibregl.Marker;
-    rig: GhostCraftRigHandle;
-  } | null>(null);
   const ghostModeRef = useRef<GhostMode>(ghostMode);
   ghostModeRef.current = ghostMode;
   const lastGhostOvertakeSeqRef = useRef(0);
@@ -860,7 +886,6 @@ export function MapCanvas({
     spline: CompiledCameraSpline;
   } | null>(null);
 
-  const dioramaOverlayRef = useRef<StopDioramaOverlayHandle | null>(null);
   const lastSubwayPortalsKeyRef = useRef<string>('');
 
   const flightArcLayerRef = useRef<FlightArcWebGLLayer>(new FlightArcWebGLLayer());
@@ -868,7 +893,6 @@ export function MapCanvas({
     new SpaceTimeCubeWebGLLayer()
   );
 
-  const visitHandlesRef = useRef<VisitMarkerHandle[]>([]);
   const photoHandlesRef = useRef<PhotoMarkerHandle[]>([]);
   const onSelectPhotoStackRef = useRef(onSelectPhotoStack);
   onSelectPhotoStackRef.current = onSelectPhotoStack;
@@ -964,63 +988,7 @@ export function MapCanvas({
   );
 
   /**
-   * Illuminates vertical light-pillar beacons whenever the puck docks at a visit
-   * or approaches within 120m.
-   */
-  const updateVisitBeacons = useCallback(
-    (activeVisitId: string | null, puckLat: number, puckLng: number) => {
-      for (const handle of visitHandlesRef.current) {
-        const isDocked = handle.visit.id === activeVisitId;
-        const distM = isDocked
-          ? 0
-          : haversineMeters(puckLat, puckLng, handle.visit.lat, handle.visit.lng);
-        const nextState: 'idle' | 'near' | 'docked' = isDocked
-          ? 'docked'
-          : distM <= 120
-            ? 'near'
-            : 'idle';
-
-        if (handle.litState === nextState) continue;
-        handle.litState = nextState;
-
-        if (nextState === 'docked') {
-          handle.ringEl.style.opacity = '1';
-          handle.pillarEl.style.height = '44px';
-          handle.pillarEl.style.opacity = '1';
-          handle.pillarEl.style.boxShadow = '0 0 14px rgba(52, 211, 153, 0.95)';
-          handle.crownEl.style.transform = 'translateX(-50%) scale(1.45)';
-          handle.crownEl.style.backgroundColor = '#34d399';
-          handle.crownEl.style.boxShadow = '0 0 14px #34d399';
-          handle.labelEl.style.opacity = '1';
-          handle.labelEl.style.borderColor = 'rgba(52, 211, 153, 0.72)';
-        } else if (nextState === 'near') {
-          handle.ringEl.style.opacity = '0.72';
-          handle.pillarEl.style.height = '34px';
-          handle.pillarEl.style.opacity = '0.92';
-          handle.pillarEl.style.boxShadow = '0 0 10px rgba(34, 211, 238, 0.75)';
-          handle.crownEl.style.transform = 'translateX(-50%) scale(1.2)';
-          handle.crownEl.style.backgroundColor = '#22d3ee';
-          handle.crownEl.style.boxShadow = '0 0 10px #22d3ee';
-          handle.labelEl.style.opacity = '0.95';
-          handle.labelEl.style.borderColor = 'rgba(34, 211, 238, 0.55)';
-        } else {
-          handle.ringEl.style.opacity = '0';
-          handle.pillarEl.style.height = '24px';
-          handle.pillarEl.style.opacity = '0.62';
-          handle.pillarEl.style.boxShadow = 'none';
-          handle.crownEl.style.transform = 'translateX(-50%) scale(1)';
-          handle.crownEl.style.backgroundColor = '#e2e8f0';
-          handle.crownEl.style.boxShadow = '0 0 6px rgba(255, 255, 255, 0.55)';
-          handle.labelEl.style.opacity = '';
-          handle.labelEl.style.borderColor = 'rgba(255, 255, 255, 0.14)';
-        }
-      }
-    },
-    []
-  );
-
-  /**
-   * Consolidated 2-Layer GPU `line-gradient` Tail Shader (v2.6.0):
+   * Consolidated 2-Layer GPU `line-gradient` Tail Shader (v2.6.0–v4.0.0):
    * Uses ONLY 2 GPU route layers (`chronomap-route-glow` + `chronomap-route-core`)
    * with ZERO `GeoJSONSource.setData()` calls during playback, and thresholds
    * `line-gradient` expression updates to `>= 0.0008` arc-progress delta to slash
@@ -1129,7 +1097,7 @@ export function MapCanvas({
       }
 
       try {
-        // Tier 1: Asphalt Contact Shadow (`line-blur: 3`, `line-opacity: 0.55`)
+        // Tier 1: Asphalt Contact Shadow with unified GPU `line-layer-opacity` (zero roundabout double-darkening)
         if (map.getLayer('chronomap-route-casing')) {
           map.setPaintProperty(
             'chronomap-route-casing',
@@ -1145,11 +1113,20 @@ export function MapCanvas({
               buildZoomScaledCasingWidthExpression(curSettings.routeWidth)
             );
             map.setPaintProperty('chronomap-route-casing', 'line-blur', 3);
-            map.setPaintProperty(
-              'chronomap-route-casing',
-              'line-opacity',
-              subwayConduitActive ? 0.36 : 0.55
-            );
+            map.setPaintProperty('chronomap-route-casing', 'line-opacity', 1);
+            try {
+              map.setPaintProperty(
+                'chronomap-route-casing',
+                'line-layer-opacity' as never,
+                (subwayConduitActive ? 0.36 : 0.55) as never
+              );
+            } catch {
+              map.setPaintProperty(
+                'chronomap-route-casing',
+                'line-opacity',
+                subwayConduitActive ? 0.36 : 0.55
+              );
+            }
           }
         }
 
@@ -1232,13 +1209,19 @@ export function MapCanvas({
           }
         }
 
-        // Keep static ghost preview ultra-subtle during playback (0.04) vs paused (0.12)
+        // Keep static ghost preview unified via MapLibre v6 `line-layer-opacity` (zero intersection overlap buildup)
         if ((force || metaChanged) && map.getLayer('ghost-route-line')) {
-          map.setPaintProperty(
-            'ghost-route-line',
-            'line-opacity',
-            isPlayingNow ? 0.04 : 0.12
-          );
+          const ghostAlpha = isPlayingNow ? 0.04 : 0.12;
+          try {
+            map.setPaintProperty('ghost-route-line', 'line-opacity', 1);
+            map.setPaintProperty(
+              'ghost-route-line',
+              'line-layer-opacity' as never,
+              ghostAlpha as never
+            );
+          } catch {
+            map.setPaintProperty('ghost-route-line', 'line-opacity', ghostAlpha);
+          }
         }
       } catch {
         // Ignore transient style-not-ready errors during style transitions
@@ -1266,12 +1249,7 @@ export function MapCanvas({
       // 1. Thresholded 2-layer GPU line-gradient comet-tail update (no redundant recompiles when paused)
       updateActiveRouteTrail(map, frame, false);
 
-      // 2. Illuminate Vertical Light Beacons within 120m or docked + 3D Photo Memory Focus
-      updateVisitBeacons(
-        frame.activeVisit ? frame.activeVisit.id : null,
-        frame.lat,
-        frame.lng
-      );
+      // 2. Choreographed 3D Photo Memory Focus (early-returns immediately when no photo stacks)
       updatePhotoMemoryFocus(frame, currentTrip.durationMs);
 
       // 2b. Mechanical segment / visit arrival haptic pulse during active playback
@@ -1369,23 +1347,6 @@ export function MapCanvas({
         curSettings.graphics.mistIntensity
       );
 
-      let craftShadowDx = 0;
-      let craftShadowDy = 0;
-      let craftShadowOpacity = 0;
-      let craftGroundPoolOpacity =
-        effectiveStyle === 'DARK' || effectiveStyle === 'lidar' ? 0.56 : 0.22;
-
-      if (isDynamicMode) {
-        const atmo = computeSolarAtmosphere(solar, effectiveStyle, proActive);
-        const rad = (-frame.bearing * Math.PI) / 180;
-        craftShadowDx =
-          atmo.puck.shadowDxPx * Math.cos(rad) - atmo.puck.shadowDyPx * Math.sin(rad);
-        craftShadowDy =
-          atmo.puck.shadowDxPx * Math.sin(rad) + atmo.puck.shadowDyPx * Math.cos(rad);
-        craftShadowOpacity = atmo.puck.shadowOpacity;
-        craftGroundPoolOpacity = atmo.puck.groundPoolOpacity;
-      }
-
       const scheduler = solarSchedulerRef.current;
       const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}:${curSettings.graphics.waterReflections}:${curSettings.graphics.nightIntensity}`;
       const seasonOrModeChanged = seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current;
@@ -1426,10 +1387,19 @@ export function MapCanvas({
           scheduler.lastBucketKey = palette.bucketKey;
           lastAppliedSeasonPaintKeyRef.current = seasonPaintKey;
           lastPaletteGlowBoostRef.current = palette.routeGlowBoost;
+          lastSolarDarknessRef.current = palette.darkness;
 
           applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
             waterReflections: curSettings.graphics.waterReflections,
             enable3D: effectiveEnable3D,
+          });
+
+          craft3dLayerRef.current.setSunLighting({
+            azimuthDeg: palette.azimuthDeg,
+            elevationDeg: palette.elevationDeg,
+            lightColorHex: palette.light.color,
+            lightIntensity: palette.light.intensity,
+            darkness: palette.darkness,
           });
 
           applySeasonalMapGrading(
@@ -1488,9 +1458,51 @@ export function MapCanvas({
         );
       }
 
-      // 4. Single-Tick Phase-Locked 120Hz Camera (`map.jumpTo`) + Craft Lock (Zero-Frame Desync)
-      // Execute `map.jumpTo(...)` FIRST and update `PlayerCraft` / `GhostCraft` DOM transforms
-      // immediately afterward in the exact same `requestAnimationFrame` callback.
+      // 4. Mutate Pre-Allocated WebGL2 3D Craft Pose Struct (ZERO DOM mutations, ZERO allocations)
+      // Written BEFORE `map.jumpTo(...)` so the single unified WebGL2 render pass draws tiles,
+      // rounded 3D buildings, route ribbon, depth-tested 3D crafts, and 3D stop labels in 1 frame.
+      const showGhost = frame.ghostActive && ghostModeRef.current !== 'OFF';
+      if (showGhost && frame.ghostOvertakeSeq > lastGhostOvertakeSeqRef.current) {
+        lastGhostOvertakeSeqRef.current = frame.ghostOvertakeSeq;
+        craft3dLayerRef.current.triggerGhostOvertakeShimmer(nowPerf);
+        if (!isDeterministicRenderRef.current) {
+          triggerOvertakePulse();
+          if (proActive) {
+            const gpt = map.project([frame.ghostLng, frame.ghostLat]);
+            const vw = map.getCanvas()?.clientWidth || window.innerWidth || 1;
+            triggerSpatialCue('ghost_overtake', computeScreenSpacePan(gpt.x, vw));
+          }
+        }
+      }
+
+      const craftPose = craftPoseScratchRef.current;
+      craftPose.visible = true;
+      craftPose.lng = frame.lng;
+      craftPose.lat = frame.lat;
+      craftPose.altitudeM = frame.isFlightArc ? frame.flightAltitudeAglM : 0;
+      craftPose.bearingDeg = frame.bearing;
+      craftPose.rollDeg = frame.craftRollDeg;
+      craftPose.pitchDeg = frame.isFlightArc ? clamp(frame.climbRateMs * 0.45, -18, 18) : 0;
+      craftPose.mode = frame.mode;
+      craftPose.subtype = frame.activitySubtype;
+      craftPose.isSubway = frame.isSubway;
+      craftPose.brakeIntensity = frame.brakeIntensity;
+      craftPose.speedKmh = frame.speedKmh;
+      craftPose.enable3D = effectiveEnable3D;
+      craftPose.enabled3DCrafts = curSettings.graphics.transportCrafts3D;
+      craftPose.mapStyle = effectiveStyle;
+      craftPose.solarDarkness = lastSolarDarknessRef.current;
+      craftPose.nowPerfMs = nowPerf;
+      craftPose.ghostVisible = showGhost;
+      craftPose.ghostLng = frame.ghostLng;
+      craftPose.ghostLat = frame.ghostLat;
+      craftPose.ghostBearingDeg = frame.ghostBearing;
+      craftPose.ghostMode = frame.ghostMode;
+      craftPose.ghostProfile = ghostModeRef.current;
+      craftPose.ghostOvertakeShimmer = 0;
+
+      // 4b. Single-Tick Phase-Locked 120Hz Camera (`map.jumpTo`) — 0-Frame Craft Desync
+      let cameraJumped = false;
       if (!isStagingRef.current && !isDeterministicRenderRef.current) {
         const mode = cameraModeRef.current;
         const activeSpline = compiledSplineRef.current;
@@ -1523,6 +1535,7 @@ export function MapCanvas({
             controller.setExternalSpeedScale(pose.speedMultiplier);
             isApplyingFrameRef.current = true;
             try {
+              craft3dLayerRef.current.updatePose(craftPose, false);
               map.jumpTo({
                 center: [pose.lng, pose.lat],
                 zoom: pose.zoom,
@@ -1530,6 +1543,7 @@ export function MapCanvas({
                 bearing: pose.bearing,
                 padding: zeroPaddingRef.current,
               });
+              cameraJumped = true;
             } finally {
               isApplyingFrameRef.current = false;
             }
@@ -1705,6 +1719,7 @@ export function MapCanvas({
 
               isApplyingFrameRef.current = true;
               try {
+                craft3dLayerRef.current.updatePose(craftPose, false);
                 map.jumpTo({
                   center: [cam.lng.value, cam.lat.value],
                   zoom: cam.zoom.value,
@@ -1712,6 +1727,7 @@ export function MapCanvas({
                   bearing: cam.bearing.value,
                   padding: pad,
                 });
+                cameraJumped = true;
               } finally {
                 isApplyingFrameRef.current = false;
               }
@@ -1720,67 +1736,12 @@ export function MapCanvas({
         }
       }
 
-      // 4b. Single-Tick 120Hz PlayerCraft & GhostCraft CSS `translate3d(...)` Sync (post-jumpTo)
-      const currentPitchDeg = typeof map.getPitch === 'function' ? map.getPitch() : 0;
-      const puck = puckRef.current;
-      if (puck) {
-        puck.marker.setLngLat([frame.lng, frame.lat]);
-        puck.marker.setRotation(frame.bearing);
-        puck.rig.update({
-          frame,
-          mapPitchDeg: currentPitchDeg,
-          enable3D: effectiveEnable3D,
-          mapStyle: effectiveStyle,
-          solarElevationDeg: solar.elevationDeg,
-          solarAzimuthDeg: solar.azimuthDeg,
-          shadowDxPx: craftShadowDx,
-          shadowDyPx: craftShadowDy,
-          shadowOpacity: craftShadowOpacity,
-          groundPoolOpacity: craftGroundPoolOpacity,
-          isPro: proActive,
-          enabled3DCrafts: curSettings.graphics.transportCrafts3D,
-          nowPerfMs: nowPerf,
-        });
+      // If camera did not jump (e.g., FREE or OVERVIEW mode), update 3D craft pose & request 1 WebGL2 repaint
+      if (!cameraJumped) {
+        craft3dLayerRef.current.updatePose(craftPose, true);
       }
-
-      const ghostPuck = ghostPuckRef.current;
-      if (ghostPuck) {
-        const showGhost = frame.ghostActive && ghostModeRef.current !== 'OFF';
-        if (showGhost) {
-          ghostPuck.marker.setLngLat([frame.ghostLng, frame.ghostLat]);
-          ghostPuck.marker.setRotation(frame.ghostBearing);
-          if (frame.ghostOvertakeSeq > lastGhostOvertakeSeqRef.current) {
-            lastGhostOvertakeSeqRef.current = frame.ghostOvertakeSeq;
-            ghostPuck.rig.triggerOvertakeShimmer(nowPerf);
-            if (!isDeterministicRenderRef.current) {
-              triggerOvertakePulse();
-              if (proActive) {
-                const gpt = map.project([frame.ghostLng, frame.ghostLat]);
-                const vw = map.getCanvas()?.clientWidth || window.innerWidth || 1;
-                triggerSpatialCue('ghost_overtake', computeScreenSpacePan(gpt.x, vw));
-              }
-            }
-          }
-        }
-        ghostPuck.rig.update({
-          visible: showGhost,
-          mode: frame.ghostMode,
-          ghostProfile: ghostModeRef.current,
-          mapPitchDeg: currentPitchDeg,
-          enable3D: effectiveEnable3D,
-          nowPerfMs: nowPerf,
-        });
-      }
-
-      // 5. Project 3D Floating Obsidian-Glass Stop Dioramas (5 nearest within 1.2km, camera-dirty guarded)
-      dioramaOverlayRef.current?.updateFrame(
-        map,
-        frame,
-        cameraModeRef.current,
-        effectiveEnable3D
-      );
     },
-    [controller, updateVisitBeacons, updatePhotoMemoryFocus, updateActiveRouteTrail]
+    [controller, updatePhotoMemoryFocus, updateActiveRouteTrail]
   );
 
   /**
@@ -1842,6 +1803,7 @@ export function MapCanvas({
           type: 'vector',
           url: 'https://tiles.openfreemap.org/planet',
           maxzoom: OPENFREEMAP_VECTOR_MAXZOOM,
+          sparse: true,
         });
       }
       enforceOpenFreeMapVectorMaxZoom(map, OPENFREEMAP_VECTOR_MAXZOOM);
@@ -2190,6 +2152,8 @@ export function MapCanvas({
       // 1d-0. Crisp 2D Architectural Footprints Layer (`chronomap-building-footprints`, minzoom 12.2)
       // Directly beneath `chronomap-3d-buildings` so zoomed-out cities always read as crisp architectural plans
       const buildingCutoffZoom = curSettings.building3dMinZoom ?? DEFAULT_BUILDING_3D_MIN_ZOOM;
+      const roundedRadius =
+        curSettings.roundedBuildings !== false ? ROUNDED_BUILDING_CORNER_DISTANCE_M : 0;
       if (!map.getLayer('chronomap-building-footprints')) {
         map.addLayer({
           id: 'chronomap-building-footprints',
@@ -2203,6 +2167,7 @@ export function MapCanvas({
           paint: {
             'fill-color': initialPalette.footprintFillColor,
             'fill-outline-color': initialPalette.footprintOutlineColor,
+            'fill-rounded-corner-distance': roundedRadius,
             'fill-opacity': [
               'interpolate',
               ['linear'],
@@ -2247,6 +2212,7 @@ export function MapCanvas({
           minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
+            'fill-extrusion-rounded-corner-distance': roundedRadius,
           },
           paint: {
             'fill-extrusion-color': buildHeightGradedBuildingColorExpression(
@@ -2275,6 +2241,7 @@ export function MapCanvas({
               initialSeasonState.season === 'winter'
                 ? 'visible'
                 : 'none',
+            'fill-extrusion-rounded-corner-distance': roundedRadius,
           },
           paint: {
             'fill-extrusion-color': '#F1F5F9',
@@ -2365,7 +2332,8 @@ export function MapCanvas({
           paint: {
             'line-color': curSettings.mapStyle === 'DAYLIGHT' ? '#475569' : '#94a3b8',
             'line-width': Math.max(2, curSettings.routeWidth * 0.75),
-            'line-opacity': snap?.isPlaying ? 0.04 : 0.12,
+            'line-opacity': 1,
+            'line-layer-opacity': snap?.isPlaying ? 0.04 : 0.12,
           },
         });
       }
@@ -2405,7 +2373,8 @@ export function MapCanvas({
             ) as maplibregl.ExpressionSpecification,
             'line-width': buildZoomScaledCasingWidthExpression(curSettings.routeWidth),
             'line-blur': 3,
-            'line-opacity': 0.55,
+            'line-opacity': 1,
+            'line-layer-opacity': 0.55,
           },
         });
       }
@@ -2425,6 +2394,10 @@ export function MapCanvas({
             }) as maplibregl.ExpressionSpecification,
             'line-width': curSettings.routeWidth * 2.9,
             'line-blur': glowScale > 0 ? 9 : 0,
+            'line-layer-blend': resolveRouteGlowBlendMode(
+              effectiveStyle,
+              initialPalette.darkness
+            ),
             'line-opacity':
               glowScale > 0
                 ? Math.min(0.92, Number((0.44 * glowScale * initialPalette.routeGlowBoost).toFixed(2)))
@@ -2497,6 +2470,37 @@ export function MapCanvas({
         });
       }
 
+      // 5b. Pure WebGL2 Depth-Tested 3D Craft Renderer (`chronomap-3d-crafts`, Player + Chrono-Ghost)
+      // Mounted AFTER `chronomap-3d-buildings` + route layers and BEFORE symbol layers so crafts
+      // share MapLibre's hardware depth buffer with 3D buildings and sit cleanly beneath rooftop labels.
+      if (!map.getLayer(CRAFT_3D_LAYER_ID)) {
+        try {
+          const beforeSymbolId = map.getLayer(STOP_LABELS_LAYER_ID)
+            ? STOP_LABELS_LAYER_ID
+            : undefined;
+          map.addLayer(craft3dLayerRef.current, beforeSymbolId);
+        } catch {
+          // Ignore headless WebGL context errors
+        }
+      }
+
+      // 5c. Native GPU 3D Rooftop-Anchored Stop Labels (`chronomap-stop-3d-labels` + `chronomap-stop-anchors`)
+      // Registers MapLibre v6 `setMissingStyleImageResolver` and uploads static GeoJSON once per day.
+      const stopManager = stopLabelsManagerRef.current;
+      stopManager.attachResolver(map);
+      stopManager.syncTripStops(map, tripRef.current, {
+        nicknames: nicknamesRef.current,
+        placeCategories: placeCategoriesRef.current,
+        geocodeCache: geocodeCacheRef.current,
+        enable3D: effectiveEnable3D,
+        showLabels:
+          isProRef.current &&
+          curSettings.graphics.stopDioramas3D &&
+          !cinemaModeRef.current &&
+          Boolean(tripRef.current),
+        showAnchors: Boolean(tripRef.current),
+      });
+
       // 6. Conditional Custom 3D Parabolic Flight Arc WebGL Layer (ONLY on trips with FLYING segments)
       syncFlightArcLayer(map, tripRef.current, controller, flightArcLayerRef.current);
       if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
@@ -2537,9 +2541,22 @@ export function MapCanvas({
       // Configure smooth 450ms GPU paint transitions & apply initial quantized Solar/Mode Palette
       configureSmoothAtmosphereTransitions(map, unifiedLayers);
       lastPaletteGlowBoostRef.current = initialPalette.routeGlowBoost;
+      lastSolarDarknessRef.current = initialPalette.darkness;
       applySolarAtmospherePaletteToMap(map, initialPalette, unifiedLayers, {
         waterReflections: gfx.waterReflections,
         enable3D: effectiveEnable3D,
+      });
+      applyRoundedBuildingsToMap(map, curSettings.roundedBuildings !== false);
+      applyRouteGlowBlendModeToMap(
+        map,
+        resolveRouteGlowBlendMode(effectiveStyle, initialPalette.darkness)
+      );
+      craft3dLayerRef.current.setSunLighting({
+        azimuthDeg: initialPalette.azimuthDeg,
+        elevationDeg: initialPalette.elevationDeg,
+        lightColorHex: initialPalette.light.color,
+        lightIntensity: initialPalette.light.intensity,
+        darkness: initialPalette.darkness,
       });
 
       // Enforce true 2D vs 3D + terrain + custom graphics + seasonal visibility across ALL layers
@@ -2563,42 +2580,10 @@ export function MapCanvas({
       solarSchedulerRef.current.lastAzDeg = initialSolar.azimuthDeg;
       solarSchedulerRef.current.lastPushMs = performance.now();
 
-      if (!puckRef.current) {
-        const rig = createPlayerCraftRig();
-        const puckMarker = new maplibregl.Marker({
-          element: rig.root,
-          anchor: 'center',
-          pitchAlignment: 'map',
-          rotationAlignment: 'map',
-        })
-          .setLngLat([-122.42, 37.79])
-          .addTo(map);
-
-        if (!tripRef.current) {
-          rig.root.style.display = 'none';
-        }
-
-        puckRef.current = {
-          marker: puckMarker,
-          rig,
-        };
-      }
-
-      if (!ghostPuckRef.current) {
-        const ghostRig = createGhostCraftRig();
-        const ghostMarker = new maplibregl.Marker({
-          element: ghostRig.root,
-          anchor: 'center',
-          pitchAlignment: 'map',
-          rotationAlignment: 'map',
-        })
-          .setLngLat([-122.42, 37.79])
-          .addTo(map);
-
-        ghostPuckRef.current = {
-          marker: ghostMarker,
-          rig: ghostRig,
-        };
+      if (!tripRef.current) {
+        craftPoseScratchRef.current.visible = false;
+        craftPoseScratchRef.current.ghostVisible = false;
+        craft3dLayerRef.current.updatePose(craftPoseScratchRef.current, false);
       }
 
       lastTrailProgressRef.current = -1;
@@ -2748,11 +2733,20 @@ export function MapCanvas({
             'line-width',
             Math.max(2, cur.routeWidth * 0.75)
           );
-          map.setPaintProperty(
-            'ghost-route-line',
-            'line-opacity',
-            isCurrentlyPlaying ? 0.04 : 0.12
-          );
+          try {
+            map.setPaintProperty('ghost-route-line', 'line-opacity', 1);
+            map.setPaintProperty(
+              'ghost-route-line',
+              'line-layer-opacity' as never,
+              (isCurrentlyPlaying ? 0.04 : 0.12) as never
+            );
+          } catch {
+            map.setPaintProperty(
+              'ghost-route-line',
+              'line-opacity',
+              isCurrentlyPlaying ? 0.04 : 0.12
+            );
+          }
         } catch {
           // Ignore if style swapped mid-pulse
         }
@@ -3062,11 +3056,16 @@ export function MapCanvas({
                   const wave = Math.sin(p * Math.PI);
                   if (map.getLayer('ghost-route-line')) {
                     try {
-                      map.setPaintProperty(
-                        'ghost-route-line',
-                        'line-opacity',
-                        Number((baseOpacity + wave * 0.52).toFixed(2))
-                      );
+                      const pulseAlpha = Number((baseOpacity + wave * 0.52).toFixed(2));
+                      try {
+                        map.setPaintProperty(
+                          'ghost-route-line',
+                          'line-layer-opacity' as never,
+                          pulseAlpha as never
+                        );
+                      } catch {
+                        map.setPaintProperty('ghost-route-line', 'line-opacity', pulseAlpha);
+                      }
                       map.setPaintProperty(
                         'ghost-route-line',
                         'line-width',
@@ -3186,17 +3185,31 @@ export function MapCanvas({
     map.on('rotatestart', unlockToFreeMode);
     map.on('pitchstart', unlockToFreeMode);
 
-    // Keep 3D Floating Obsidian-Glass Stop Dioramas smoothly projected during Free/Overview manual moves
-    const syncDioramasOnCameraMove = () => {
-      if (isApplyingFrameRef.current || !styleLoadedRef.current || !tripRef.current) return;
-      dioramaOverlayRef.current?.updateFrame(
-        map,
-        controller.getSnapshot(),
-        cameraModeRef.current,
-        settingsRef.current.enable3D
-      );
+    // 1-Tap Native GPU Stop Label Inspection (`chronomap-stop-3d-labels` & `chronomap-stop-anchors`)
+    const handleStopFeatureClick = (e: maplibregl.MapLayerMouseEvent) => {
+      const activeTrip = tripRef.current;
+      if (!activeTrip || !e.features || e.features.length === 0) return;
+      const props = e.features[0].properties as Record<string, unknown> | undefined;
+      const visitId = parseFeaturePropertySafe<string>(props?.visitId);
+      if (!visitId) return;
+      const matched = activeTrip.visits.find((v) => v.id === visitId);
+      if (!matched) return;
+      stopClickTimestampRef.current = performance.now();
+      controller.pause();
+      setInspectedVisit(matched);
     };
-    map.on('move', syncDioramasOnCameraMove);
+    const setPointerCursor = () => {
+      map.getCanvas().style.cursor = 'pointer';
+    };
+    const resetPointerCursor = () => {
+      map.getCanvas().style.cursor = '';
+    };
+    map.on('click', STOP_LABELS_LAYER_ID, handleStopFeatureClick);
+    map.on('click', STOP_ANCHORS_LAYER_ID, handleStopFeatureClick);
+    map.on('mouseenter', STOP_LABELS_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', STOP_LABELS_LAYER_ID, resetPointerCursor);
+    map.on('mouseenter', STOP_ANCHORS_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', STOP_ANCHORS_LAYER_ID, resetPointerCursor);
 
     // Rewrite vector/raster TileJSON sources to `chronomap://` & lock OpenFreeMap `maxzoom: 14`
     const syncResolvedTileProtocol = () => {
@@ -3240,20 +3253,18 @@ export function MapCanvas({
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
       styleLoadedRef.current = false;
-      for (const h of visitHandlesRef.current) {
-        h.marker.remove();
-      }
-      visitHandlesRef.current = [];
+      stopLabelsManagerRef.current.cleanupSprites(map);
       for (const ph of photoHandlesRef.current) {
         ph.marker.remove();
         URL.revokeObjectURL(ph.objectUrl);
       }
       photoHandlesRef.current = [];
-      puckRef.current?.marker.remove();
-      puckRef.current = null;
-      ghostPuckRef.current?.marker.remove();
-      ghostPuckRef.current = null;
-      map.off('move', syncDioramasOnCameraMove);
+      map.off('click', STOP_LABELS_LAYER_ID, handleStopFeatureClick);
+      map.off('click', STOP_ANCHORS_LAYER_ID, handleStopFeatureClick);
+      map.off('mouseenter', STOP_LABELS_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', STOP_LABELS_LAYER_ID, resetPointerCursor);
+      map.off('mouseenter', STOP_ANCHORS_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', STOP_ANCHORS_LAYER_ID, resetPointerCursor);
       map.off('sourcedata', syncResolvedTileProtocol);
       map.remove();
       mapRef.current = null;
@@ -3305,9 +3316,17 @@ export function MapCanvas({
       });
 
       lastPaletteGlowBoostRef.current = palette.routeGlowBoost;
+      lastSolarDarknessRef.current = palette.darkness;
       applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
         waterReflections: settingsRef.current.graphics.waterReflections,
         enable3D: settingsRef.current.enable3D,
+      });
+      craft3dLayerRef.current.setSunLighting({
+        azimuthDeg: palette.azimuthDeg,
+        elevationDeg: palette.elevationDeg,
+        lightColorHex: palette.light.color,
+        lightIntensity: palette.light.intensity,
+        darkness: palette.darkness,
       });
       applySeasonalMapGrading(
         map,
@@ -3424,10 +3443,18 @@ export function MapCanvas({
     scheduler.lastStyle = 'DYNAMIC';
     scheduler.lastBucketKey = palette.bucketKey;
     lastPaletteGlowBoostRef.current = palette.routeGlowBoost;
+    lastSolarDarknessRef.current = palette.darkness;
 
     applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
       waterReflections: settings.graphics.waterReflections,
       enable3D: settings.enable3D,
+    });
+    craft3dLayerRef.current.setSunLighting({
+      azimuthDeg: palette.azimuthDeg,
+      elevationDeg: palette.elevationDeg,
+      lightColorHex: palette.light.color,
+      lightIntensity: palette.light.intensity,
+      darkness: palette.darkness,
     });
     if (snap) {
       updateActiveRouteTrail(map, snap, true);
@@ -3471,6 +3498,7 @@ export function MapCanvas({
       settings.building3dMinZoom,
       settings.mapStyle
     );
+    applyRoundedBuildingsToMap(map, settings.roundedBuildings !== false);
 
     lastAppliedSeasonPropsKeyRef.current = '';
     lastAppliedSeasonPaintKeyRef.current = '';
@@ -3495,6 +3523,7 @@ export function MapCanvas({
     }
   }, [
     settings.enable3D,
+    settings.roundedBuildings,
     settings.building3dMinZoom,
     settings.seasonOverride,
     settings.seasonalDecorations,
@@ -3673,15 +3702,12 @@ export function MapCanvas({
     });
   }, [controller, applyFrameToMap]);
 
-  // Sync visit markers & trigger Corridor Pre-Staging when Trip or Style loads
+  // Sync trip sources, custom WebGL2 layers & trigger Corridor Pre-Staging when Trip or Style loads
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoadedRef.current || styleRevision === 0) return;
 
-    for (const h of visitHandlesRef.current) {
-      h.marker.remove();
-    }
-    visitHandlesRef.current = [];
+    setInspectedVisit(null);
 
     if (!trip) {
       syncFlightArcLayer(map, null, controller, flightArcLayerRef.current);
@@ -3707,104 +3733,11 @@ export function MapCanvas({
       portalSource?.setData(EMPTY_FC);
       lastSubwayPortalsKeyRef.current = '';
 
-      if (puckRef.current) {
-        puckRef.current.marker.getElement().style.display = 'none';
-      }
+      craftPoseScratchRef.current.visible = false;
+      craftPoseScratchRef.current.ghostVisible = false;
+      craft3dLayerRef.current.updatePose(craftPoseScratchRef.current, true);
       return;
     }
-
-    if (puckRef.current) {
-      puckRef.current.marker.getElement().style.display = 'block';
-    }
-
-    const newHandles: VisitMarkerHandle[] = trip.visits.map((visit) => {
-      const displayName = resolveVisitDisplayName(
-        visit,
-        nicknamesRef.current,
-        geocodeCacheRef.current
-      );
-
-      const rootEl = document.createElement('button');
-      rootEl.type = 'button';
-      rootEl.className =
-        'group relative flex items-center justify-center cursor-pointer focus:outline-none';
-      rootEl.style.width = '20px';
-      rootEl.style.height = '20px';
-      rootEl.style.display =
-        isProRef.current && settingsRef.current.graphics.stopDioramas3D
-          ? 'none'
-          : 'flex';
-      rootEl.title = `${displayName} (${formatDuration(visit.dwellDurationMs)})`;
-
-      // Grounded halo ring
-      const ringEl = document.createElement('div');
-      ringEl.className =
-        'visit-pulse-ring absolute w-8 h-8 rounded-full bg-emerald-400/25 border border-emerald-400/55 pointer-events-none transition-opacity duration-200';
-      ringEl.style.opacity = '0';
-
-      // Grounded base disc
-      const baseDisc = document.createElement('div');
-      baseDisc.className =
-        'w-2.5 h-2.5 rounded-full bg-white/80 border border-slate-950 shadow-sm pointer-events-none';
-
-      // Rising 2px vertical light-pillar stem
-      const pillarEl = document.createElement('div');
-      pillarEl.className =
-        'absolute bottom-1/2 left-1/2 -translate-x-1/2 pointer-events-none transition-all duration-300';
-      pillarEl.style.width = '2px';
-      pillarEl.style.height = '24px';
-      pillarEl.style.opacity = '0.62';
-      pillarEl.style.background =
-        'linear-gradient(to top, rgba(255,255,255,0.92) 0%, rgba(52, 211, 153, 0.85) 55%, rgba(52, 211, 153, 0) 100%)';
-
-      // Luminous top beacon crown
-      const crownEl = document.createElement('div');
-      crownEl.className =
-        'absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full pointer-events-none transition-all duration-300';
-      crownEl.style.backgroundColor = '#e2e8f0';
-      crownEl.style.boxShadow = '0 0 6px rgba(255, 255, 255, 0.55)';
-      pillarEl.appendChild(crownEl);
-
-      const labelEl = document.createElement('div');
-      labelEl.className =
-        'absolute bottom-9 left-1/2 px-2 py-1 rounded-lg bg-[#090e18]/90 border border-white/[0.14] text-[10px] font-medium text-slate-100 whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_8px_22px_rgba(0,0,0,0.48)] pointer-events-none opacity-0 group-hover:opacity-100 transition-all duration-150';
-      labelEl.style.transform = 'translate(-50%, 0)';
-      labelEl.innerHTML = `<span class="font-semibold">${escapeHtml(
-        displayName
-      )}</span> <span class="text-emerald-300 ml-1">${escapeHtml(
-        formatDuration(visit.dwellDurationMs)
-      )}</span>`;
-
-      rootEl.appendChild(ringEl);
-      rootEl.appendChild(baseDisc);
-      rootEl.appendChild(pillarEl);
-      rootEl.appendChild(labelEl);
-
-      rootEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        controller.seekToTime(visit.startTimeMs);
-      });
-
-      const marker = new maplibregl.Marker({
-        element: rootEl,
-        anchor: 'center',
-      })
-        .setLngLat([visit.lng, visit.lat])
-        .addTo(map);
-
-      return {
-        visit,
-        marker,
-        rootEl,
-        ringEl,
-        pillarEl,
-        crownEl,
-        labelEl,
-        litState: 'idle',
-      };
-    });
-
-    visitHandlesRef.current = newHandles;
 
     // Register custom 3D flight arc WebGL layer ONLY if active trip contains a FLYING segment
     syncFlightArcLayer(map, trip, controller, flightArcLayerRef.current);
@@ -3979,41 +3912,38 @@ export function MapCanvas({
     };
   }, [photoStacks, trip, styleRevision, controller, updatePhotoMemoryFocus]);
 
-  // Toggle compact Free stop pins vs Pro 3D Floating Glass Dioramas cleanly
+  // Sync Native GPU 3D Rooftop Stop Labels (ONLY on day load, rename, category edit, or 2D/3D toggle — NEVER in RAF)
   useEffect(() => {
-    const showDioramas = isPro && settings.graphics.stopDioramas3D;
-    for (const handle of visitHandlesRef.current) {
-      handle.rootEl.style.display = showDioramas ? 'none' : 'flex';
-    }
     const map = mapRef.current;
-    if (map && styleLoadedRef.current && tripRef.current && showDioramas) {
-      dioramaOverlayRef.current?.updateFrame(
-        map,
-        controller.getSnapshot(),
-        cameraModeRef.current,
-        settings.enable3D
-      );
-    }
-  }, [isPro, settings.graphics.stopDioramas3D, settings.enable3D, controller, styleRevision]);
+    if (!map || !styleLoadedRef.current || styleRevision === 0) return;
 
-  // Live-update visit marker labels whenever geocoder resolves or user edits a nickname
-  useEffect(() => {
-    for (const handle of visitHandlesRef.current) {
-      const displayName = resolveVisitDisplayName(
-        handle.visit,
-        nicknames,
-        geocodeCache
-      );
-      handle.rootEl.title = `${displayName} (${formatDuration(
-        handle.visit.dwellDurationMs
-      )})`;
-      handle.labelEl.innerHTML = `<span class="font-semibold">${escapeHtml(
-        displayName
-      )}</span> <span class="text-emerald-300 ml-1">${escapeHtml(
-        formatDuration(handle.visit.dwellDurationMs)
-      )}</span>`;
-    }
-  }, [nicknames, geocodeCache]);
+    const showLabels =
+      isPro &&
+      settings.graphics.stopDioramas3D &&
+      !cinemaMode &&
+      !cropGuide &&
+      Boolean(trip);
+
+    stopLabelsManagerRef.current.syncTripStops(map, trip, {
+      nicknames,
+      placeCategories: placeCategories ?? {},
+      geocodeCache,
+      enable3D: settings.enable3D,
+      showLabels,
+      showAnchors: Boolean(trip) && !cinemaMode && !cropGuide,
+    });
+  }, [
+    trip,
+    nicknames,
+    placeCategories,
+    geocodeCache,
+    isPro,
+    settings.graphics.stopDioramas3D,
+    settings.enable3D,
+    cinemaMode,
+    cropGuide,
+    styleRevision,
+  ]);
 
   const prevCameraModeRef = useRef<CameraMode>(cameraMode);
   const prevRecenterNonceRef = useRef<number>(recenterNonce);
@@ -4070,6 +4000,8 @@ export function MapCanvas({
 
       maxPointers = 0;
       if (!wasSingleCleanTap || !tripRef.current) return;
+      // Ignore taps that hit a GPU 3D stop badge (opened StopInspectorPopover)
+      if (performance.now() - stopClickTimestampRef.current < 160) return;
 
       if (!cinemaModeRef.current) {
         onMapSingleTapRef.current?.();
@@ -4525,13 +4457,6 @@ export function MapCanvas({
           }
     : undefined;
 
-  const showStopDioramas =
-    isPro &&
-    settings.graphics.stopDioramas3D &&
-    !cinemaMode &&
-    !cropGuide &&
-    Boolean(trip);
-
   return (
     <div className="relative w-full h-full bg-[#080B12]">
       <div
@@ -4540,23 +4465,18 @@ export function MapCanvas({
         style={{ backgroundColor: '#080B12' }}
       />
 
-      {/* 3D Floating Roof-Tethered Glass Stop Dioramas (120Hz zero-re-render projection, Pro) */}
-      <StopDioramaOverlay
-        ref={dioramaOverlayRef}
-        trip={trip}
-        enabled={showStopDioramas}
-        isPro={isPro}
+      {/* 1-Tap Native Stop Inspector Popover (opens when tapping GPU 3D rooftop stop pill) */}
+      <StopInspectorPopover
+        visit={inspectedVisit}
         nicknames={nicknames}
         placeCategories={placeCategories ?? {}}
         geocodeCache={geocodeCache}
+        onClose={() => setInspectedVisit(null)}
         onSavePlaceCustomization={(lat, lng, nickname, category) => {
           onSavePlaceCustomization?.(lat, lng, nickname, category);
         }}
         onSeekToVisit={(visit) => {
           controller.seekToTime(visit.startTimeMs);
-        }}
-        onPauseForEdit={() => {
-          controller.pause();
         }}
       />
 
@@ -4597,13 +4517,4 @@ export function MapCanvas({
       )}
     </div>
   );
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }

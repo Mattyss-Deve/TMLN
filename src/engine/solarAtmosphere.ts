@@ -1,4 +1,4 @@
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import type { MapStyleId, SeasonId } from '../types/timeline';
 import { clamp } from '../utils/geo';
 import {
@@ -6,6 +6,7 @@ import {
   BUILDING_3D_SOLID_OPACITY,
   BUILDING_3D_SOURCE_MINZOOM,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
+  ROUNDED_BUILDING_CORNER_DISTANCE_M,
 } from '../utils/settings';
 
 export const SOLAR_ELEVATION_QUANTIZE_STEP_DEG = 0.5;
@@ -988,6 +989,83 @@ export function configureSmoothAtmosphereTransitions(
   setTr('chronomap-3d-buildings', 'fill-extrusion-color');
 }
 
+export type RouteGlowBlendMode = 'screen' | 'normal';
+
+/**
+ * Resolves MapLibre v6 constant `line-layer-blend` mode for the single hero
+ * `chronomap-route-glow` layer:
+ * - `'screen'` ONLY in dark/luminous styles (`DARK`, `lidar`, or `DYNAMIC` dusk/night)
+ * - `'normal'` in `DAYLIGHT`, `clay`, `SATELLITE`, and `DYNAMIC` daylight
+ * Always returns a constant string (NEVER an expression or transition).
+ */
+export function resolveRouteGlowBlendMode(
+  mapStyle: MapStyleId,
+  solarDarkness = 0
+): RouteGlowBlendMode {
+  if (mapStyle === 'DARK' || mapStyle === 'lidar') {
+    return 'screen';
+  }
+  if (mapStyle === 'DYNAMIC' && Number.isFinite(solarDarkness) && solarDarkness >= 0.45) {
+    return 'screen';
+  }
+  return 'normal';
+}
+
+/**
+ * Applies MapLibre v6 constant `line-layer-blend` strictly on the single hero
+ * `chronomap-route-glow` layer to stay within the mobile 120Hz framebuffer budget.
+ */
+export function applyRouteGlowBlendModeToMap(
+  map: maplibregl.Map,
+  blendMode: RouteGlowBlendMode
+): void {
+  if (!map.getLayer('chronomap-route-glow')) return;
+  try {
+    map.setPaintProperty(
+      'chronomap-route-glow',
+      'line-layer-blend' as never,
+      blendMode as never
+    );
+  } catch {
+    // Ignore mock or older environments without line-layer-blend
+  }
+}
+
+/**
+ * Applies MapLibre v6 smooth Phong rounded 3D building corners (`1.5m`) and
+ * matching 2D building footprint rounding cleanly (guarded for mock/headless envs).
+ */
+export function applyRoundedBuildingsToMap(
+  map: maplibregl.Map,
+  enabled: boolean,
+  distanceMeters = ROUNDED_BUILDING_CORNER_DISTANCE_M
+): void {
+  const radius = enabled ? Math.max(0, Number.isFinite(distanceMeters) ? distanceMeters : 1.5) : 0;
+  for (const extrusionId of ['chronomap-3d-buildings', 'chronomap-3d-snow-roofs']) {
+    if (!map.getLayer(extrusionId)) continue;
+    try {
+      map.setLayoutProperty(
+        extrusionId,
+        'fill-extrusion-rounded-corner-distance' as never,
+        radius as never
+      );
+    } catch {
+      // Ignore environments without fill-extrusion-rounded-corner-distance
+    }
+  }
+  if (map.getLayer('chronomap-building-footprints')) {
+    try {
+      map.setPaintProperty(
+        'chronomap-building-footprints',
+        'fill-rounded-corner-distance' as never,
+        radius as never
+      );
+    } catch {
+      // Ignore environments without fill-rounded-corner-distance
+    }
+  }
+}
+
 /**
  * Applies a quantized `SolarAtmospherePalette` strictly via lightweight uniform
  * paint properties (`background-color`, `fill-color`, `line-color`,
@@ -1094,6 +1172,12 @@ export function applySolarAtmospherePaletteToMap(
     buildHeightGradedBuildingColorExpression(palette.buildingColors)
   );
   safePaint('chronomap-3d-buildings', 'fill-extrusion-opacity', palette.buildingOpacity);
+
+  // 4b. MapLibre v6 native GPU constant `line-layer-blend` on single hero route glow layer
+  applyRouteGlowBlendModeToMap(
+    map,
+    resolveRouteGlowBlendMode(palette.style, palette.darkness)
+  );
 
   // 5. Suppress cluttered minor POI labels when 3D City is active
   if (typeof options.enable3D === 'boolean') {

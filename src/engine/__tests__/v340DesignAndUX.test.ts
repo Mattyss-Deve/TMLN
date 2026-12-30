@@ -26,8 +26,8 @@ import { computeSafePosterDimensions } from '../../utils/posterRenderer';
 import { APP_VERSION, DEFAULT_SETTINGS } from '../../utils/settings';
 
 describe('ChronoMap v3.4.0 — Unconditional Feature Access & Zero Watermarks', () => {
-  it('bumps APP_VERSION to v3.6.0 and unlocks 100% of features without trial lockouts or watermarks', () => {
-    expect(APP_VERSION).toBe('v3.6.0');
+  it('bumps APP_VERSION to v4.0.0 and unlocks 100% of features without trial lockouts or watermarks', () => {
+    expect(APP_VERSION).toBe('v4.0.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.canExport4K).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.watermarkRequired).toBe(false);

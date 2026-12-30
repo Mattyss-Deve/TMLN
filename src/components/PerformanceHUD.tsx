@@ -1,6 +1,6 @@
 import { type MutableRefObject, useEffect, useState } from 'react';
 import { Activity } from 'lucide-react';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import {
   computeBuilding3DTransitionProgress,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
@@ -111,6 +111,8 @@ export function PerformanceHUD({
       aria-label="Performance Telemetry"
     >
       <Activity className="w-3 h-3 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+      <span className="text-[#38BDF8] font-medium">v6 · WebGL2 3D</span>
+      <span className="text-[#6B7280]">·</span>
       <span className="text-[#F4F5F7] font-medium">{sample.fps} FPS</span>
       <span className="text-[#6B7280]">·</span>
       <span>z{sample.zoom.toFixed(1)}</span>

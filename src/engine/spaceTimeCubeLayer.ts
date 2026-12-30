@@ -1,4 +1,4 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import type { TransportMode, Trip } from '../types/timeline';
 import { clamp, MODE_COLORS } from '../utils/geo';
 
@@ -236,6 +236,10 @@ export class SpaceTimeCubeWebGLLayer implements maplibregl.CustomLayerInterface 
   public readonly renderingMode = '3d' as const;
 
   private map: maplibregl.Map | null = null;
+  private gl: WebGL2RenderingContext | null = null;
+  private contextLost = false;
+  private onContextLostBound: ((e: Event) => void) | null = null;
+  private onContextRestoredBound: (() => void) | null = null;
   private staticProgram: WebGLProgram | null = null;
   private beaconProgram: WebGLProgram | null = null;
 
@@ -314,9 +318,42 @@ export class SpaceTimeCubeWebGLLayer implements maplibregl.CustomLayerInterface 
     }
   }
 
-  public onAdd(map: maplibregl.Map, gl: WebGLRenderingContext): void {
+  public onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext): void {
     this.map = map;
+    this.gl = gl;
+    this.contextLost = false;
 
+    const canvas = typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas && !this.onContextLostBound) {
+      this.onContextLostBound = (e: Event) => {
+        e.preventDefault?.();
+        this.contextLost = true;
+        this.staticProgram = null;
+        this.beaconProgram = null;
+        this.curtainBuffer = null;
+        this.ribbonMeshBuffer = null;
+        this.ribbonLineBuffer = null;
+        this.monolithWallsBuffer = null;
+        this.monolithCapsBuffer = null;
+        this.monolithEdgesBuffer = null;
+        this.sphereBuffer = null;
+        this.plumbLineBuffer = null;
+      };
+      this.onContextRestoredBound = () => {
+        this.contextLost = false;
+        if (this.gl) {
+          this.initResources(this.gl);
+          this.map?.triggerRepaint();
+        }
+      };
+      canvas.addEventListener('webglcontextlost', this.onContextLostBound, false);
+      canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound, false);
+    }
+
+    this.initResources(gl);
+  }
+
+  private initResources(gl: WebGL2RenderingContext): void {
     const svs = compileShader(gl, gl.VERTEX_SHADER, STATIC_VS_SRC);
     const sfs = compileShader(gl, gl.FRAGMENT_SHADER, STATIC_FS_SRC);
     if (svs && sfs) {
@@ -383,7 +420,19 @@ export class SpaceTimeCubeWebGLLayer implements maplibregl.CustomLayerInterface 
     this.buffersDirty = true;
   }
 
-  public onRemove(_map: maplibregl.Map, gl: WebGLRenderingContext): void {
+  public onRemove(map: maplibregl.Map, gl: WebGL2RenderingContext): void {
+    const canvas = typeof map?.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas) {
+      if (this.onContextLostBound) {
+        canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
+      }
+      if (this.onContextRestoredBound) {
+        canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+      }
+    }
+    this.onContextLostBound = null;
+    this.onContextRestoredBound = null;
+    this.gl = null;
     this.disposeTripBuffers(gl);
     if (this.sphereBuffer) {
       gl.deleteBuffer(this.sphereBuffer);
@@ -677,26 +726,23 @@ export class SpaceTimeCubeWebGLLayer implements maplibregl.CustomLayerInterface 
   }
 
   public render(
-    gl: WebGLRenderingContext,
-    matrix: Parameters<maplibregl.CustomRenderMethod>[1]
+    gl: WebGL2RenderingContext,
+    options: maplibregl.CustomRenderMethodInput
   ): void {
-    if (!this.visible || !this.staticProgram || !this.inputData) return;
+    if (this.contextLost || !this.visible || !this.staticProgram || !this.inputData) return;
 
     if (this.buffersDirty) {
       this.rebuildBuffers(gl);
     }
     if (!this.curtainBuffer && !this.ribbonMeshBuffer) return;
 
-    const maybeOpts = matrix as unknown as {
-      defaultProjectionData?: { mainMatrix?: Float32Array | number[] };
-    };
     const rawMatrix =
-      maybeOpts &&
-      typeof maybeOpts === 'object' &&
-      'defaultProjectionData' in maybeOpts &&
-      maybeOpts.defaultProjectionData?.mainMatrix
-        ? maybeOpts.defaultProjectionData.mainMatrix
-        : (matrix as unknown as Float32Array | number[]);
+      options &&
+      typeof options === 'object' &&
+      'defaultProjectionData' in options &&
+      options.defaultProjectionData?.mainMatrix
+        ? options.defaultProjectionData.mainMatrix
+        : (options as unknown as Float32Array | number[]);
     if (!rawMatrix) return;
 
     gl.enable(gl.BLEND);
