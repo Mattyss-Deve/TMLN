@@ -62,7 +62,9 @@ export type GraphicsPresetId = GraphicsQualityId | 'CUSTOM';
 
 export type FrameRateCap = 30 | 60 | 'UNLIMITED';
 
-export type PixelRatioCap = 1 | 1.25 | 1.5 | 2;
+export type TimelineScaleMode = 'story' | 'clock';
+
+export type PixelRatioCap = 1 | 1.25 | 1.35 | 1.5 | 1.75 | 2 | 2.15;
 
 export interface GraphicsSettings {
   preset: GraphicsPresetId;
@@ -103,11 +105,11 @@ export interface AppSettings {
   units: UnitSystem;
   mapStyle: MapStyleId;
   enable3D: boolean;
-  roundedBuildings: boolean; // Smooth Phong rounded 3D building corners (MapLibre v6)
   building3dMinZoom: number; // Deterministic 3D Building Zoom Cutoff (13.0 | 13.4 | 13.8)
   solarSync: boolean;
   hapticsEnabled: boolean;
   smartPacing: boolean;
+  timelineScaleMode: TimelineScaleMode; // 'story' (default non-linear) | 'clock' (24h linear)
   seasonOverride: SeasonOverride;
   seasonalDecorations: boolean;
   graphics: GraphicsSettings;
@@ -667,6 +669,8 @@ export interface TelemetryFrame {
   startTimeMs: number;
   endTimeMs: number;
   progress: number;
+  storyProgress: number; // 0..1 non-linear Story-Time scrubber progress (or linear in 'clock' mode)
+  timelineScaleMode: TimelineScaleMode;
   lineProgress: number; // 0..1 geometric distance ratio matching MapLibre line-progress
   bakedIndex: number; // Exact index in pre-baked spline table <= currentTimeMs
   lat: number;

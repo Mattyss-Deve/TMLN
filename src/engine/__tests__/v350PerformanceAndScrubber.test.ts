@@ -260,7 +260,7 @@ function buildMultiStopTrip(): Trip {
 
 describe('ChronoMap v3.5.0+ — Tile Cache Priority Ordering & 2,400 RAM LRU', () => {
   it('enforces priority order: Base Pyramid (z11-13, 3-tile margin) -> Start/End Destination 3-tile blocks -> Chronological Corridor', async () => {
-    expect(APP_VERSION).toBe('v4.0.0');
+    expect(APP_VERSION).toBe('v4.1.0');
     expect(MAX_RAM_TILE_ENTRIES).toBe(2400);
     expect(BASE_PYRAMID_MARGIN_TILES).toBe(3);
     expect(DESTINATION_ANCHOR_BUFFER_TILES).toBe(3);
@@ -345,18 +345,18 @@ describe('ChronoMap v3.5.0+ — Tile Cache Priority Ordering & 2,400 RAM LRU', (
 });
 
 describe('ChronoMap v3.5.0+ — Solid 3D Building Height Growth & Governor Alignment', () => {
-  it('evaluates strictly 0 at/below startZoom, grows smoothly across [startZoom, startZoom + 1.1], stays solid opaque >= 0.95', () => {
+  it('evaluates strictly 0 at/below startZoom, grows smoothly across [startZoom, startZoom + 1.0], stays solid opaque >= 0.95', () => {
     expect(BUILDING_3D_SOURCE_MINZOOM).toBe(13.0);
     expect(DEFAULT_BUILDING_3D_MIN_ZOOM).toBe(13.4);
     expect(DEFAULT_SETTINGS.building3dMinZoom).toBe(13.4);
     expect(DEFAULT_GRAPHICS.performanceOverlay).toBe(false);
     expect(BUILDING_3D_FADE_BELOW).toBeCloseTo(0, 4);
-    expect(BUILDING_3D_FADE_ABOVE).toBeCloseTo(1.1, 4);
+    expect(BUILDING_3D_FADE_ABOVE).toBeCloseTo(1.0, 4);
     expect(BUILDING_3D_ZOOM_PRESETS.map((p) => p.zoom)).toEqual([13.8, 13.4, 13.0]);
 
     for (const preset of BUILDING_3D_ZOOM_PRESETS) {
       const startZoom = preset.zoom;
-      const growthEnd = startZoom + 1.1;
+      const growthEnd = startZoom + 1.0;
 
       // Strictly 0 at and below startZoom (flush with 2D footprints)
       expect(computeBuilding3DTransitionProgress(startZoom - 0.5, startZoom)).toBe(0);

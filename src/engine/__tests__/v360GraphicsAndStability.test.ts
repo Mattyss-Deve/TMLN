@@ -96,7 +96,7 @@ function createMockCacheStorage() {
 
 describe('ChronoMap v3.6.0 — Bulletproof Zero-Neuter Tile Cache & Retry Stability', () => {
   it('stores immutable Uint8Array copies (capacity 2400) and keeps cached buffer intact after transferring returned ArrayBuffer', async () => {
-    expect(APP_VERSION).toBe('v4.0.0');
+    expect(APP_VERSION).toBe('v4.1.0');
     expect(MAX_RAM_TILE_ENTRIES).toBe(2400);
     expect(PROTOCOL_RETRY_BACKOFF_MS).toBe(180);
     expect(OPENFREEMAP_VECTOR_MAXZOOM).toBe(14);
@@ -264,12 +264,12 @@ describe('ChronoMap v3.6.0 — Bulletproof Zero-Neuter Tile Cache & Retry Stabil
 });
 
 describe('ChronoMap v3.6.0 — Quantized Solar Atmosphere, Directional Sun & Native GPU Sky', () => {
-  it('enforces >= 0.5° solar elevation quantization and max 2Hz (500ms) scheduler gating', () => {
-    expect(SOLAR_ELEVATION_QUANTIZE_STEP_DEG).toBe(0.5);
-    expect(SOLAR_UPDATE_MIN_INTERVAL_MS).toBe(500);
+  it('enforces >= 1.0° solar elevation quantization and max 1Hz (1000ms) scheduler gating', () => {
+    expect(SOLAR_ELEVATION_QUANTIZE_STEP_DEG).toBe(1.0);
+    expect(SOLAR_UPDATE_MIN_INTERVAL_MS).toBe(1000);
 
-    expect(quantizeSolarElevationDeg(12.24)).toBe(12.0);
-    expect(quantizeSolarElevationDeg(12.26)).toBe(12.5);
+    expect(quantizeSolarElevationDeg(12.4)).toBe(12.0);
+    expect(quantizeSolarElevationDeg(12.6)).toBe(13.0);
     expect(quantizeSolarElevationDeg(-6.76)).toBe(-7.0);
 
     const state = createSolarSchedulerState();
@@ -280,14 +280,14 @@ describe('ChronoMap v3.6.0 — Quantized Solar Atmosphere, Directional Sun & Nat
     state.lastAzDeg = 140;
     state.lastPushMs = 1000;
 
-    // Blocked when < 500ms elapsed even if elevation moved by 2°
-    expect(shouldPushSolarUpdate(state, 'DYNAMIC', 12.0, 142, 1300)).toBe(false);
+    // Blocked when < 1000ms elapsed even if elevation moved by 2°
+    expect(shouldPushSolarUpdate(state, 'DYNAMIC', 12.0, 142, 1600)).toBe(false);
 
-    // Blocked after 500ms if elevation changed by < 0.5° and azimuth < 4°
-    expect(shouldPushSolarUpdate(state, 'DYNAMIC', 10.3, 141, 1600)).toBe(false);
+    // Blocked after 1000ms if elevation changed by < 1.0°
+    expect(shouldPushSolarUpdate(state, 'DYNAMIC', 10.7, 141, 2200)).toBe(false);
 
-    // Allowed once >= 500ms elapsed AND elevation delta >= 0.5°
-    expect(shouldPushSolarUpdate(state, 'DYNAMIC', 10.5, 141, 1500)).toBe(true);
+    // Allowed once >= 1000ms elapsed AND elevation delta >= 1.0°
+    expect(shouldPushSolarUpdate(state, 'DYNAMIC', 11.0, 141, 2000)).toBe(true);
 
     // Mode change always pushes immediately
     expect(shouldPushSolarUpdate(state, 'clay', 10.0, 140, 1050)).toBe(true);
@@ -326,7 +326,7 @@ describe('ChronoMap v3.6.0 — Quantized Solar Atmosphere, Directional Sun & Nat
     expect(noon.sky['fog-ground-blend']).toBeCloseTo(0.55, 2);
     expect(night.sky['fog-ground-blend']).toBeCloseTo(0.85, 2);
     expect(clay.sky['fog-ground-blend']).toBeCloseTo(0.75, 2);
-    expect(clay.sky['fog-color'].toUpperCase()).toBe('#EAE5DC');
+    expect(clay.sky['fog-color'].toUpperCase()).toBe('#EAE4DA');
 
     // Directional sun position geometry `[1.35, azimuth, polar]`
     const dawnPos = computeDirectionalSunPosition(95, 8);
@@ -378,6 +378,7 @@ describe('ChronoMap v3.6.0 — Quantized Solar Atmosphere, Directional Sun & Nat
     applySolarAtmospherePaletteToMap(mockMap as never, dawn, reg, {
       waterReflections: true,
       enable3D: true,
+      applyPoiVisibility: true,
     });
 
     expect(setLight).toHaveBeenCalledWith(dawn.light);
@@ -400,11 +401,11 @@ describe('ChronoMap v3.6.0 — Quantized Solar Atmosphere, Directional Sun & Nat
 });
 
 describe('ChronoMap v3.6.0 — Solid Architectural 3D Building Growth, Signature Looks & Optimizations', () => {
-  it('builds pure GPU height-growth stops (0 at startZoom -> 1.0*render_height at startZoom + 1.1) with solid >= 0.95 opacity', () => {
+  it('builds pure GPU height-growth stops (0 at startZoom -> 1.0*render_height at startZoom + 1.0) with solid >= 0.95 opacity', () => {
     expect(BUILDING_FOOTPRINTS_MINZOOM).toBe(12.2);
     expect(BUILDING_3D_SOURCE_MINZOOM).toBe(13.0);
     expect(DEFAULT_BUILDING_3D_MIN_ZOOM).toBe(13.4);
-    expect(BUILDING_3D_GROWTH_SPAN).toBeCloseTo(1.1, 4);
+    expect(BUILDING_3D_GROWTH_SPAN).toBeCloseTo(1.0, 4);
     expect(BUILDING_3D_SOLID_OPACITY).toBeGreaterThanOrEqual(0.95);
     expect(BUILDING_3D_SOLID_OPACITY).toBe(0.98);
     expect(BUILDING_3D_ZOOM_PRESETS.map((p) => p.zoom)).toEqual([13.8, 13.4, 13.0]);
@@ -418,18 +419,18 @@ describe('ChronoMap v3.6.0 — Solid Architectural 3D Building Growth, Signature
       const heightExpr = buildSolid3DBuildingHeightExpression(startZoom) as unknown[];
       const baseExpr = buildSolid3DBuildingBaseExpression(startZoom) as unknown[];
 
-      // ['interpolate', ['linear'], ['zoom'], startZoom, 0, startZoom + 1.1, ['coalesce', ...]]
+      // ['interpolate', ['linear'], ['zoom'], startZoom, 0, startZoom + 1.0, ['coalesce', ...]]
       expect(heightExpr[0]).toBe('interpolate');
       expect(heightExpr[2]).toEqual(['zoom']);
       expect(heightExpr[3]).toBeCloseTo(startZoom, 2);
       expect(heightExpr[4]).toBe(0);
-      expect(heightExpr[5]).toBeCloseTo(startZoom + 1.1, 2);
+      expect(heightExpr[5]).toBeCloseTo(startZoom + 1.0, 2);
       expect(heightExpr[6]).toEqual(['coalesce', ['get', 'render_height'], ['get', 'height'], 12]);
 
       // Matching base growth stops so multi-part roofs never float
       expect(baseExpr[3]).toBeCloseTo(startZoom, 2);
       expect(baseExpr[4]).toBe(0);
-      expect(baseExpr[5]).toBeCloseTo(startZoom + 1.1, 2);
+      expect(baseExpr[5]).toBeCloseTo(startZoom + 1.0, 2);
       expect(baseExpr[6]).toEqual([
         'coalesce',
         ['get', 'render_min_height'],
@@ -476,30 +477,30 @@ describe('ChronoMap v3.6.0 — Solid Architectural 3D Building Growth, Signature
     expect(ahead.length).toBeLessThanOrEqual(3);
     expect(ahead.every((t) => t.z === 14)).toBe(true);
 
-    // Thermal DPR ceiling guard: <= 2.25 on High/Very High/Custom, <= 1.75 on Medium
+    // Realistic mobile DPR ceilings: <= 1.35 Performance (LOW/MEDIUM), <= 1.75 Balanced (HIGH), <= 2.15 Ultra (VERY_HIGH/CUSTOM)
     expect(
       resolveEffectivePixelRatio(3.5, {
         preset: 'HIGH',
         pixelRatioCap: GRAPHICS_PRESETS.HIGH.values.pixelRatioCap,
       })
-    ).toBeLessThanOrEqual(2.25);
+    ).toBe(1.75);
     expect(
       resolveEffectivePixelRatio(3.5, {
         preset: 'MEDIUM',
         pixelRatioCap: 2,
       })
-    ).toBe(1.75);
+    ).toBe(1.35);
     expect(
       resolveEffectivePixelRatio(3.5, {
         preset: 'CUSTOM',
         pixelRatioCap: 2,
       })
-    ).toBeLessThanOrEqual(2.25);
+    ).toBeLessThanOrEqual(2.15);
     expect(
       resolveEffectivePixelRatio(3.5, {
         preset: 'LOW',
         pixelRatioCap: GRAPHICS_PRESETS.LOW.values.pixelRatioCap,
       })
-    ).toBe(1);
+    ).toBe(1.35);
   });
 });

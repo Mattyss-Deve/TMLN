@@ -290,6 +290,10 @@ export default function App() {
   }, [controller, settings.smartPacing]);
 
   useEffect(() => {
+    controller.setTimelineScaleMode(settings.timelineScaleMode ?? 'story');
+  }, [controller, settings.timelineScaleMode]);
+
+  useEffect(() => {
     setSoundSettings(effectiveSettings.sounds, true);
   }, [effectiveSettings.sounds]);
 
@@ -1706,6 +1710,13 @@ export default function App() {
     [controller]
   );
 
+  const handleSeekStoryProgress = useCallback(
+    (storyProgress: number) => {
+      controller.seekToStoryProgress(storyProgress);
+    },
+    [controller]
+  );
+
   const handleStepSegment = useCallback(
     (delta: -1 | 1) => {
       controller.stepSegment(delta);
@@ -2374,12 +2385,17 @@ export default function App() {
           accentTheme={effectiveSettings.accentTheme}
           onTogglePlay={handleTogglePlay}
           onSeekProgress={handleSeekProgress}
+          onSeekStoryProgress={handleSeekStoryProgress}
           onStepSegment={handleStepSegment}
           onStepTrip={handleStepTrip}
           onSelectSpeed={handleSelectSpeed}
           smartPacing={settings.smartPacing}
           onToggleSmartPacing={() =>
             handleUpdateSettings({ smartPacing: !settings.smartPacing })
+          }
+          timelineScaleMode={settings.timelineScaleMode ?? 'story'}
+          onChangeTimelineScaleMode={(mode) =>
+            handleUpdateSettings({ timelineScaleMode: mode })
           }
           onToggleLoop={handleToggleLoop}
           isDetachedCamera={cameraMode === 'FREE'}

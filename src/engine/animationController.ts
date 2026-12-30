@@ -8,11 +8,16 @@ import type {
   PrebakedRoute,
   SpeedPreset,
   TelemetryFrame,
+  TimelineScaleMode,
   TransportMode,
   Trip,
   TripSegment,
   Waypoint,
 } from '../types/timeline';
+import {
+  buildStoryTimelineMap,
+  type StoryTimelineMap,
+} from './timelineMapper';
 import { seedElevationBufferInPlace } from '../utils/elevationSampler';
 import {
   clamp,
@@ -1130,10 +1135,13 @@ export function prebakeTripTimeline(trip: Trip): BakedTimeline {
 export class AnimationController {
   private trip: Trip | null = null;
   private baked: BakedTimeline | null = null;
+  private storyMap: StoryTimelineMap | null = null;
+  private timelineScaleMode: TimelineScaleMode = 'story';
   private isPlaying = false;
   private loop = false;
   private smartPacing = true;
   private currentTimeMs = 0;
+  private storyProgress = 0;
   private speedPreset: SpeedPreset = DEFAULT_SPEED_PRESET;
 
   private rafId: number | null = null;
@@ -1170,6 +1178,8 @@ export class AnimationController {
     startTimeMs: 0,
     endTimeMs: 0,
     progress: 0,
+    storyProgress: 0,
+    timelineScaleMode: 'story',
     lineProgress: 0,
     bakedIndex: 0,
     lat: 0,
@@ -1256,6 +1266,13 @@ export class AnimationController {
     this.stopRaf();
     this.trip = trip;
     this.baked = trip ? prebakeTripTimeline(trip) : null;
+    this.storyMap =
+      trip && this.baked
+        ? buildStoryTimelineMap(trip, this.timelineScaleMode, {
+            times: this.baked.times,
+            lineProgress: this.baked.lineProgress,
+          })
+        : null;
     this.isPlaying = false;
     this.hasSmoothed = false;
     this.activeGhostTable = null;
@@ -1263,7 +1280,14 @@ export class AnimationController {
     this.externalSpeedScale = 1;
 
     if (trip) {
-      this.currentTimeMs = trip.startTimeMs;
+      const startAt =
+        this.timelineScaleMode === 'story' && this.smartPacing && this.storyMap
+          ? this.storyMap.activeStartTimeMs
+          : trip.startTimeMs;
+      this.currentTimeMs = clamp(startAt, trip.startTimeMs, trip.endTimeMs);
+      this.storyProgress = this.storyMap
+        ? this.storyMap.wallTimeMsToStoryProgress(this.currentTimeMs)
+        : 0;
       const frame = this.computeFrameInPlace(true, 0);
       if (frame) {
         this.emitAll(frame, true);
@@ -1274,6 +1298,44 @@ export class AnimationController {
     }
 
     return this.baked?.route ?? null;
+  }
+
+  public setTimelineScaleMode(mode: TimelineScaleMode): void {
+    if (this.timelineScaleMode === mode) return;
+    this.timelineScaleMode = mode;
+    if (this.trip && this.baked) {
+      this.storyMap = buildStoryTimelineMap(this.trip, mode, {
+        times: this.baked.times,
+        lineProgress: this.baked.lineProgress,
+      });
+      this.storyProgress = this.storyMap.wallTimeMsToStoryProgress(this.currentTimeMs);
+      this.emitCurrent(false, true);
+    }
+  }
+
+  public getTimelineScaleMode(): TimelineScaleMode {
+    return this.timelineScaleMode;
+  }
+
+  public getStoryTimelineMap(): StoryTimelineMap | null {
+    return this.storyMap;
+  }
+
+  public seekToStoryProgress(storyU: number): void {
+    if (!this.trip) return;
+    const u = clamp(Number.isFinite(storyU) ? storyU : 0, 0, 1);
+    if (this.storyMap) {
+      this.storyProgress = u;
+      this.currentTimeMs = clamp(
+        this.storyMap.storyProgressToWallTimeMs(u),
+        this.trip.startTimeMs,
+        this.trip.endTimeMs
+      );
+      this.hasSmoothed = false;
+      this.emitCurrent(true, true);
+      return;
+    }
+    this.seekToProgress(u);
   }
 
   public getPrebakedRoute(): PrebakedRoute | null {
@@ -1443,8 +1505,20 @@ export class AnimationController {
 
   public play(): void {
     if (!this.trip || this.isPlaying) return;
-    if (this.currentTimeMs >= this.trip.endTimeMs) {
-      this.currentTimeMs = this.trip.startTimeMs;
+    const useStoryBounds =
+      this.timelineScaleMode === 'story' && this.smartPacing && Boolean(this.storyMap);
+    const activeStart =
+      useStoryBounds && this.storyMap
+        ? this.storyMap.activeStartTimeMs
+        : this.trip.startTimeMs;
+    const activeEnd =
+      useStoryBounds && this.storyMap
+        ? this.storyMap.activeEndTimeMs
+        : this.trip.endTimeMs;
+
+    if (this.currentTimeMs >= activeEnd || this.currentTimeMs < activeStart) {
+      this.currentTimeMs = activeStart;
+      this.storyProgress = 0;
       this.hasSmoothed = false;
     }
     this.isPlaying = true;
@@ -1475,6 +1549,14 @@ export class AnimationController {
       this.trip.startTimeMs,
       this.trip.endTimeMs
     );
+    this.storyProgress = this.storyMap
+      ? this.storyMap.wallTimeMsToStoryProgress(this.currentTimeMs)
+      : clamp(
+          (this.currentTimeMs - this.trip.startTimeMs) /
+            Math.max(1, this.trip.endTimeMs - this.trip.startTimeMs),
+          0,
+          1
+        );
     this.hasSmoothed = false;
     this.emitCurrent(true, true);
   }
@@ -1629,6 +1711,7 @@ export class AnimationController {
     this.controlListeners.clear();
     this.trip = null;
     this.baked = null;
+    this.storyMap = null;
   }
 
   private findBakedIndex(tMs: number): number {
@@ -1672,7 +1755,69 @@ export class AnimationController {
       this.lastRafTimeMs = nowMs;
 
       const b = this.baked;
-      if (b && b.count > 1 && this.smartPacing) {
+      const sm = this.storyMap;
+      const driveByStory =
+        this.timelineScaleMode === 'story' &&
+        this.smartPacing &&
+        Boolean(sm && sm.segments.length > 0 && sm.movingCount > 0);
+
+      let reachedEnd = false;
+
+      if (driveByStory && sm) {
+        const curU = clamp(this.storyProgress, 0, 1);
+        const seg = sm.getSegmentAtProgress(curU);
+        let nextU = curU;
+
+        if (this.speedPreset.kind === 'FIT_DURATION') {
+          const totalTargetMs = Math.max(4_000, this.speedPreset.seconds * 1000);
+          let baseDu = (dtRealMs / totalTargetMs) * this.externalSpeedScale;
+          // Gentle ~1.4s dwell beat on mid-day stop nodes regardless of total fit duration
+          if (seg && seg.kind === 'STOP' && seg.widthU > 0) {
+            const dwellBeatMs = clamp(totalTargetMs * 0.045, 1200, 1800);
+            baseDu = (seg.widthU * (dtRealMs / dwellBeatMs)) * this.externalSpeedScale;
+          }
+          nextU = curU + baseDu;
+          const prevT = this.currentTimeMs;
+          const nextT = sm.storyProgressToWallTimeMs(Math.min(1, nextU));
+          this.lastEffectiveMultiplier = Math.max(
+            1,
+            Math.abs(nextT - prevT) / Math.max(1, dtRealMs)
+          );
+        } else {
+          // MULTIPLIER preset in Story-Time mode: real paced motion on legs, 1.4s gentle beat on mid-day stops
+          if (seg && seg.kind === 'STOP' && seg.widthU > 0) {
+            const stopDu = (seg.widthU * (dtRealMs / 1400)) * this.externalSpeedScale;
+            nextU = curU + stopDu;
+            const segDurMs = Math.max(1, seg.endTimeMs - seg.startTimeMs);
+            this.lastEffectiveMultiplier = Math.max(1, segDurMs / 1400) * this.externalSpeedScale;
+          } else {
+            const curIdx = b ? this.findBakedIndex(this.currentTimeMs) : 0;
+            const paceFactor = b && b.count > 0 ? b.smartPaceFactors[curIdx] : 1;
+            const mult = this.speedPreset.multiplier * paceFactor * this.externalSpeedScale;
+            this.lastEffectiveMultiplier = mult;
+            const nextT = this.currentTimeMs + dtRealMs * mult;
+            nextU = sm.wallTimeMsToStoryProgress(nextT);
+          }
+        }
+
+        if (nextU >= 1) {
+          if (this.loop) {
+            nextU = nextU % 1;
+            this.hasSmoothed = false;
+          } else {
+            nextU = 1;
+            this.isPlaying = false;
+            reachedEnd = true;
+          }
+        }
+
+        this.storyProgress = clamp(nextU, 0, 1);
+        this.currentTimeMs = clamp(
+          sm.storyProgressToWallTimeMs(this.storyProgress),
+          this.trip.startTimeMs,
+          this.trip.endTimeMs
+        );
+      } else if (b && b.count > 1 && this.smartPacing) {
         // Sub-step cleanly at dwell boundaries so a compressed 1.2s pause never overshoots into active travel
         let remainingRealMs = dtRealMs;
         let lastMult = this.lastEffectiveMultiplier;
@@ -1703,18 +1848,27 @@ export class AnimationController {
         this.currentTimeMs += dtRealMs * multiplier;
       }
 
-      let reachedEnd = false;
-      if (this.currentTimeMs >= this.trip.endTimeMs) {
-        if (this.loop) {
-          const overflow = this.currentTimeMs - this.trip.endTimeMs;
-          this.currentTimeMs =
-            this.trip.startTimeMs + (overflow % Math.max(1, this.trip.durationMs));
-          this.hasSmoothed = false;
-        } else {
-          this.currentTimeMs = this.trip.endTimeMs;
-          this.isPlaying = false;
-          reachedEnd = true;
+      if (!driveByStory) {
+        if (this.currentTimeMs >= this.trip.endTimeMs) {
+          if (this.loop) {
+            const overflow = this.currentTimeMs - this.trip.endTimeMs;
+            this.currentTimeMs =
+              this.trip.startTimeMs + (overflow % Math.max(1, this.trip.durationMs));
+            this.hasSmoothed = false;
+          } else {
+            this.currentTimeMs = this.trip.endTimeMs;
+            this.isPlaying = false;
+            reachedEnd = true;
+          }
         }
+        this.storyProgress = sm
+          ? sm.wallTimeMsToStoryProgress(this.currentTimeMs)
+          : clamp(
+              (this.currentTimeMs - this.trip.startTimeMs) /
+                Math.max(1, this.trip.endTimeMs - this.trip.startTimeMs),
+              0,
+              1
+            );
       }
 
       const frame = this.computeFrameInPlace(false, dtRealMs / 1000);
@@ -2084,6 +2238,10 @@ export class AnimationController {
     f.startTimeMs = this.trip.startTimeMs;
     f.endTimeMs = this.trip.endTimeMs;
     f.progress = progress;
+    f.storyProgress = this.storyMap
+      ? this.storyMap.wallTimeMsToStoryProgress(tMs)
+      : progress;
+    f.timelineScaleMode = this.timelineScaleMode;
     f.lineProgress = lineProgress;
     f.bakedIndex = i0;
     f.lat = lat;

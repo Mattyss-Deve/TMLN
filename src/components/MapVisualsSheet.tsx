@@ -711,30 +711,6 @@ export function MapVisualsSheet({
 
           {/* 4. Scene Overlays & Layers (Clean Hairline-Divided Rows, Zero Nested Boxes) */}
           <section className="pt-1 border-t border-white/[0.08] divide-y divide-white/[0.08]">
-            {/* Smooth Phong Rounded 3D Architecture (MapLibre v6) */}
-            <div className="py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <Box className="w-4 h-4 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium text-[#F4F5F7]">
-                    Rounded Architecture
-                  </div>
-                  <div className="text-[12px] text-[#6B7280] truncate">
-                    Smooth Phong beveled 3D building corners
-                  </div>
-                </div>
-              </div>
-              <SheetToggle
-                checked={settings.roundedBuildings !== false}
-                onChange={() =>
-                  onUpdateSettings({
-                    roundedBuildings: !(settings.roundedBuildings !== false),
-                  })
-                }
-                ariaLabel="Toggle Rounded Architecture"
-              />
-            </div>
-
             {/* Stop Dioramas */}
             <div className="py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">

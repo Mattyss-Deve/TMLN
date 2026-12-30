@@ -10,17 +10,64 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v4.0.0';
+export const APP_VERSION = 'v4.1.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
-export const ROUNDED_BUILDING_CORNER_DISTANCE_M = 1.5;
 export const DEFAULT_BUILDING_3D_MIN_ZOOM = 13.4;
 export const BUILDING_3D_SOURCE_MINZOOM = 13.0;
 export const BUILDING_FOOTPRINTS_MINZOOM = 12.2;
-export const BUILDING_3D_GROWTH_SPAN = 1.1;
+export const BUILDING_3D_GROWTH_SPAN = 1.0;
 export const BUILDING_3D_SOLID_OPACITY = 0.98;
 export const BUILDING_3D_FADE_BELOW = 0;
 export const BUILDING_3D_FADE_ABOVE = BUILDING_3D_GROWTH_SPAN;
 export const BUILDING_3D_MIN_HEIGHT_SCALE = 0;
+
+/**
+ * Realistic mobile GPU fill-rate pixelRatio ceilings by quality tier (v4.1.0):
+ * - Performance (LOW / MEDIUM): Math.min(dpr, 1.35)
+ * - Balanced (Default / HIGH):  Math.min(dpr, 1.75)
+ * - Ultra (VERY_HIGH):          Math.min(dpr, 2.15)
+ */
+export const MOBILE_PIXEL_RATIO_CEILINGS = {
+  PERFORMANCE: 1.35,
+  BALANCED: 1.75,
+  ULTRA: 2.15,
+} as const;
+
+export function resolvePresetPixelRatioCeiling(
+  preset: GraphicsPresetId | 'Performance' | 'Balanced' | 'Ultra'
+): number {
+  switch (preset) {
+    case 'Performance':
+    case 'LOW':
+    case 'MEDIUM':
+      return MOBILE_PIXEL_RATIO_CEILINGS.PERFORMANCE;
+    case 'Balanced':
+    case 'HIGH':
+      return MOBILE_PIXEL_RATIO_CEILINGS.BALANCED;
+    case 'Ultra':
+    case 'VERY_HIGH':
+    case 'CUSTOM':
+    default:
+      return MOBILE_PIXEL_RATIO_CEILINGS.ULTRA;
+  }
+}
+
+export function resolveMobilePixelRatio(
+  devicePixelRatio: number,
+  preset: GraphicsPresetId | 'Performance' | 'Balanced' | 'Ultra',
+  userCap?: number
+): number {
+  const safeDpr =
+    Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1;
+  const presetCeiling = resolvePresetPixelRatioCeiling(preset);
+  const cap =
+    typeof userCap === 'number' && Number.isFinite(userCap) && userCap > 0
+      ? Math.min(userCap, presetCeiling)
+      : presetCeiling;
+  return Number(Math.min(safeDpr, cap).toFixed(2));
+}
 
 export interface Building3DZoomPreset {
   id: 'CLOSE' | 'BALANCED' | 'WIDE';
@@ -177,7 +224,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       routeGlowIntensity: 40,
       particleDensity: 40,
       nightIntensity: 90,
-      pixelRatioCap: 1,
+      pixelRatioCap: 1.35,
       cockpitHud: false,
       volumetricMist: false,
       mistIntensity: 0,
@@ -198,7 +245,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       routeGlowIntensity: 85,
       particleDensity: 80,
       nightIntensity: 100,
-      pixelRatioCap: 1.25,
+      pixelRatioCap: 1.35,
       cockpitHud: false,
       volumetricMist: false,
       mistIntensity: 0,
@@ -219,7 +266,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       routeGlowIntensity: 100,
       particleDensity: 100,
       nightIntensity: 100,
-      pixelRatioCap: 1.5,
+      pixelRatioCap: 1.75,
       cockpitHud: false,
       volumetricMist: true,
       mistIntensity: 65,
@@ -240,7 +287,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQualityId, GraphicsPresetMeta> = {
       routeGlowIntensity: 135,
       particleDensity: 140,
       nightIntensity: 115,
-      pixelRatioCap: 2,
+      pixelRatioCap: 2.15,
       cockpitHud: false,
       volumetricMist: true,
       mistIntensity: 90,
@@ -276,11 +323,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   units: 'METRIC',
   mapStyle: 'DARK',
   enable3D: false,
-  roundedBuildings: true,
   building3dMinZoom: DEFAULT_BUILDING_3D_MIN_ZOOM,
   solarSync: true,
   hapticsEnabled: true,
   smartPacing: true,
+  timelineScaleMode: 'story',
   seasonOverride: 'auto',
   seasonalDecorations: true,
   graphics: DEFAULT_GRAPHICS,
@@ -332,7 +379,17 @@ export function buildGraphicsPreset(
 }
 
 function normalizePixelRatioCap(val: unknown): PixelRatioCap {
-  if (val === 1 || val === 1.25 || val === 1.5 || val === 2) return val;
+  if (
+    val === 1 ||
+    val === 1.25 ||
+    val === 1.35 ||
+    val === 1.5 ||
+    val === 1.75 ||
+    val === 2 ||
+    val === 2.15
+  ) {
+    return val;
+  }
   return DEFAULT_GRAPHICS.pixelRatioCap;
 }
 
@@ -556,10 +613,6 @@ export function loadSettings(): AppSettings {
       typeof parsed.enable3D === 'boolean'
         ? parsed.enable3D
         : DEFAULT_SETTINGS.enable3D;
-    const roundedBuildings =
-      typeof parsed.roundedBuildings === 'boolean'
-        ? parsed.roundedBuildings
-        : DEFAULT_SETTINGS.roundedBuildings;
     const building3dMinZoom =
       typeof parsed.building3dMinZoom === 'number' &&
       Number.isFinite(parsed.building3dMinZoom)
@@ -577,6 +630,10 @@ export function loadSettings(): AppSettings {
       typeof parsed.smartPacing === 'boolean'
         ? parsed.smartPacing
         : DEFAULT_SETTINGS.smartPacing;
+    const timelineScaleMode =
+      parsed.timelineScaleMode === 'story' || parsed.timelineScaleMode === 'clock'
+        ? parsed.timelineScaleMode
+        : DEFAULT_SETTINGS.timelineScaleMode;
     const seasonOverride: SeasonOverride =
       parsed.seasonOverride === 'auto' ||
       parsed.seasonOverride === 'spring' ||
@@ -597,11 +654,11 @@ export function loadSettings(): AppSettings {
       units,
       mapStyle,
       enable3D,
-      roundedBuildings,
       building3dMinZoom,
       solarSync,
       hapticsEnabled,
       smartPacing,
+      timelineScaleMode,
       seasonOverride,
       seasonalDecorations,
       graphics,

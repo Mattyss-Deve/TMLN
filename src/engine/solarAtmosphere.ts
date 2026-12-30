@@ -6,12 +6,11 @@ import {
   BUILDING_3D_SOLID_OPACITY,
   BUILDING_3D_SOURCE_MINZOOM,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
-  ROUNDED_BUILDING_CORNER_DISTANCE_M,
 } from '../utils/settings';
 
-export const SOLAR_ELEVATION_QUANTIZE_STEP_DEG = 0.5;
+export const SOLAR_ELEVATION_QUANTIZE_STEP_DEG = 1.0;
 export const SOLAR_AZIMUTH_QUANTIZE_STEP_DEG = 2.0;
-export const SOLAR_UPDATE_MIN_INTERVAL_MS = 500; // Strict <= 2Hz Dynamic lighting scheduler
+export const SOLAR_UPDATE_MIN_INTERVAL_MS = 1000; // Strict <= 1Hz Dynamic lighting scheduler
 export const SOLAR_PAINT_TRANSITION_MS = 450;
 
 export interface SolarLightSpec {
@@ -99,9 +98,9 @@ export function quantizeSolarAzimuthDeg(azimuthDeg: number): number {
 }
 
 /**
- * Quantized Solar Update Gate:
- * Returns true ONLY when style changed, `force` is set, OR (`nowMs - lastPushMs >= 500ms`
- * AND solar elevation changed by `>= 0.5°` or azimuth changed significantly in daylight).
+ * Quantized Solar Update Gate (v4.1.0):
+ * Returns true ONLY when style changed, `force` is set, OR (`nowMs - lastPushMs >= 1000ms`
+ * AND solar elevation changed by `>= 1.0°`). Never thrashes during playback.
  */
 export function shouldPushSolarUpdate(
   state: SolarSchedulerState,
@@ -124,13 +123,7 @@ export function shouldPushSolarUpdate(
   if (elevDelta >= SOLAR_ELEVATION_QUANTIZE_STEP_DEG) {
     return true;
   }
-  // Allow sun shadow rotation updates during daylight if azimuth rotated >= 4°
-  if (elevationDeg > -4) {
-    const rawAzDiff = Math.abs(((azimuthDeg - state.lastAzDeg + 540) % 360) - 180);
-    if (rawAzDiff >= 4.0) {
-      return true;
-    }
-  }
+  void azimuthDeg;
   return false;
 }
 
@@ -208,34 +201,34 @@ interface DynamicAtmosphereStop {
 
 const DYNAMIC_STOPS: readonly DynamicAtmosphereStop[] = [
   {
-    // Deep Night (<= -12°): Midnight architectural glass + subtle champagne avenues + indigo horizon mist
+    // Deep Night (<= -12°): Velvet obsidian-indigo city blocks + warm champagne avenues + deep midnight mist
     elev: -12,
     darkness: 1.0,
-    backgroundColor: '#0A0D14',
-    landColor: '#0D1119',
-    parkColor: '#0E191B',
-    waterColor: '#091529',
-    waterBankColor: '#1B3459',
+    backgroundColor: '#0A0D16',
+    landColor: '#0D121E',
+    parkColor: '#0E191D',
+    waterColor: '#0A111F',
+    waterBankColor: '#192B4A',
     waterBankOpacity: 0.42,
-    arterialRoadColor: '#D49A4A',
-    secondaryRoadColor: '#5B4938',
-    minorRoadColor: '#1B2230',
-    roadCasingColor: '#070A10',
-    footprintFillColor: '#111622',
-    footprintOutlineColor: '#1E283B',
-    buildingColors: ['#131B2A', '#1B263B', '#27354F', '#4A4958'],
+    arterialRoadColor: '#C89B5A',
+    secondaryRoadColor: '#4E4135',
+    minorRoadColor: '#182030',
+    roadCasingColor: '#070A12',
+    footprintFillColor: '#111624',
+    footprintOutlineColor: '#1E283D',
+    buildingColors: ['#141926', '#1C2336', '#28324C', '#344162'],
     shadowColor: '#03050A',
     shadowOpacity: 0.42,
     labelColor: '#CBD5E1',
-    labelHaloColor: '#090C12',
+    labelHaloColor: '#080B12',
     veilColor: '#060912',
-    veilOpacity: 0.14,
-    routeGlowBoost: 1.48,
-    lightColor: '#7A97CE',
-    lightIntensity: 0.34,
-    skyColor: '#050812',
-    horizonColor: '#111C38',
-    fogColor: '#0A1022',
+    veilOpacity: 0.10,
+    routeGlowBoost: 1.44,
+    lightColor: '#8AA4D6',
+    lightIntensity: 0.36,
+    skyColor: '#040710',
+    horizonColor: '#0F1830',
+    fogColor: '#080E1E',
     skyHorizonBlend: 0.56,
     horizonFogBlend: 0.68,
     fogGroundBlend: 0.85,
@@ -245,103 +238,103 @@ const DYNAMIC_STOPS: readonly DynamicAtmosphereStop[] = [
     // Blue Hour / Civil Twilight (-5°)
     elev: -5,
     darkness: 0.72,
-    backgroundColor: '#111827',
-    landColor: '#151E30',
-    parkColor: '#15252A',
-    waterColor: '#112545',
-    waterBankColor: '#2B4B7C',
-    waterBankOpacity: 0.45,
-    arterialRoadColor: '#DDA04C',
-    secondaryRoadColor: '#745B44',
-    minorRoadColor: '#263144',
-    roadCasingColor: '#0D1320',
-    footprintFillColor: '#1A2438',
-    footprintOutlineColor: '#2D3C58',
-    buildingColors: ['#1D2940', '#273754', '#374B6E', '#6E5F69'],
+    backgroundColor: '#111726',
+    landColor: '#151D30',
+    parkColor: '#15242B',
+    waterColor: '#0F1E38',
+    waterBankColor: '#274370',
+    waterBankOpacity: 0.44,
+    arterialRoadColor: '#D4A15B',
+    secondaryRoadColor: '#665341',
+    minorRoadColor: '#222D40',
+    roadCasingColor: '#0C1220',
+    footprintFillColor: '#192236',
+    footprintOutlineColor: '#2A3854',
+    buildingColors: ['#1B243A', '#25324E', '#334466', '#4E536E'],
     shadowColor: '#060914',
     shadowOpacity: 0.38,
     labelColor: '#E2E8F0',
-    labelHaloColor: '#0D1424',
+    labelHaloColor: '#0C1322',
     veilColor: '#0E1730',
-    veilOpacity: 0.10,
-    routeGlowBoost: 1.35,
-    lightColor: '#98AEE0',
-    lightIntensity: 0.48,
-    skyColor: '#142042',
-    horizonColor: '#364F80',
-    fogColor: '#1A274A',
+    veilOpacity: 0.08,
+    routeGlowBoost: 1.32,
+    lightColor: '#A2B6E0',
+    lightIntensity: 0.46,
+    skyColor: '#111B3A',
+    horizonColor: '#2F4474',
+    fogColor: '#172242',
     skyHorizonBlend: 0.58,
     horizonFogBlend: 0.64,
     fogGroundBlend: 0.82,
     atmosphereBlend: 0.78,
   },
   {
-    // Dawn / Golden Hour Horizon (-0.5°..+4°): Warm apricot-amber horizon haze melting skyline
+    // Dawn / Golden Hour / Dusk (+2°): Warm honey-amber sun grazing facades against deep twilight indigo horizon haze
     elev: 2.0,
     darkness: 0.24,
-    backgroundColor: '#DDD4C6',
-    landColor: '#E3DACB',
-    parkColor: '#CBD4BE',
-    waterColor: '#B59B82',
-    waterBankColor: '#E6C29F',
-    waterBankOpacity: 0.52,
-    arterialRoadColor: '#F3C787',
-    secondaryRoadColor: '#EFE4D3',
-    minorRoadColor: '#EAE1D2',
-    roadCasingColor: '#C4B7A4',
-    footprintFillColor: '#CFC4B2',
-    footprintOutlineColor: '#B9AC98',
-    buildingColors: ['#D3C6B4', '#E1D4C1', '#EEE2CE', '#FAF0DF'],
-    shadowColor: '#281E17',
+    backgroundColor: '#DED5C8',
+    landColor: '#E5DCCE',
+    parkColor: '#CCD5C2',
+    waterColor: '#8CA3BC',
+    waterBankColor: '#D8B796',
+    waterBankOpacity: 0.48,
+    arterialRoadColor: '#EBD1A7',
+    secondaryRoadColor: '#EFE6D8',
+    minorRoadColor: '#E9E1D4',
+    roadCasingColor: '#C8BCAA',
+    footprintFillColor: '#D2C7B7',
+    footprintOutlineColor: '#BEB19E',
+    buildingColors: ['#CFC2B0', '#DFD2BF', '#ECE0CD', '#F8EFE0'],
+    shadowColor: '#241D18',
     shadowOpacity: 0.30,
-    labelColor: '#29221C',
-    labelHaloColor: '#F8EFE3',
-    veilColor: '#E88B4B',
-    veilOpacity: 0.08,
-    routeGlowBoost: 1.18,
-    lightColor: '#FFB978',
-    lightIntensity: 0.82,
-    skyColor: '#3D689E',
-    horizonColor: '#F3A162',
-    fogColor: '#E4B288',
+    labelColor: '#2A231D',
+    labelHaloColor: '#F7EFE4',
+    veilColor: '#E49B5C',
+    veilOpacity: 0.06,
+    routeGlowBoost: 1.16,
+    lightColor: '#FFD4A3',
+    lightIntensity: 0.62,
+    skyColor: '#1E2C52',
+    horizonColor: '#E8A56B',
+    fogColor: '#3B4268',
     skyHorizonBlend: 0.62,
     horizonFogBlend: 0.68,
     fogGroundBlend: 0.78,
     atmosphereBlend: 0.78,
   },
   {
-    // Midday / Full Daylight (>= +14°): Crisp aerial-perspective pale azure horizon & sunlit limestone
+    // Midday / Full Daylight (>= +14°): Sunlit warm ivory/limestone roofs, pale cerulean water, soft sage parks
     elev: 14.0,
     darkness: 0.0,
-    backgroundColor: '#EBE8E1',
-    landColor: '#EFECE6',
-    parkColor: '#D6E2CF',
-    waterColor: '#88BEE2',
-    waterBankColor: '#6BA4CC',
-    waterBankOpacity: 0.48,
-    arterialRoadColor: '#F9E8B2',
-    secondaryRoadColor: '#FFFFFF',
-    minorRoadColor: '#FAF9F6',
-    roadCasingColor: '#D5CFC3',
-    footprintFillColor: '#DDD7CC',
-    footprintOutlineColor: '#C9C2B5',
-    buildingColors: ['#DCD6CA', '#E6E1D7', '#F0ECE4', '#F9F7F2'],
-    shadowColor: '#2C2A26',
+    backgroundColor: '#ECE9E2',
+    landColor: '#F0EDE6',
+    parkColor: '#D8E4D3',
+    waterColor: '#B8D4E8',
+    waterBankColor: '#91B6D1',
+    waterBankOpacity: 0.44,
+    arterialRoadColor: '#EAE3D5',
+    secondaryRoadColor: '#F5F2EB',
+    minorRoadColor: '#F1EEE7',
+    roadCasingColor: '#D5CFC4',
+    footprintFillColor: '#DFDAD0',
+    footprintOutlineColor: '#CCC6BA',
+    buildingColors: ['#D5CFC4', '#E6E0D5', '#EFEAE0', '#F6F3EC'],
+    shadowColor: '#333A45',
     shadowOpacity: 0.22,
-    labelColor: '#1F2937',
-    labelHaloColor: '#FAF9F6',
+    labelColor: '#27313F',
+    labelHaloColor: '#F8F6F1',
     veilColor: '#FFFFFF',
     veilOpacity: 0.0,
     routeGlowBoost: 1.0,
-    lightColor: '#FFFDF7',
-    lightIntensity: 0.88,
-    skyColor: '#6FA9E8',
-    horizonColor: '#D2E6FA',
-    fogColor: '#DDEBF7',
+    lightColor: '#FFFDF8',
+    lightIntensity: 0.52,
+    skyColor: '#7CB0E4',
+    horizonColor: '#D6E8F8',
+    fogColor: '#E2EDF6',
     skyHorizonBlend: 0.56,
     horizonFogBlend: 0.54,
     fogGroundBlend: 0.55,
-    atmosphereBlend: 0.68,
+    atmosphereBlend: 0.66,
   },
 ];
 
@@ -383,19 +376,19 @@ export function computeSolarAtmospherePalette(params: {
       azimuthDeg: 225,
       bucketKey: `DARK:${Math.round(nightScale * 20)}`,
       darkness: 1.0,
-      backgroundColor: '#090C12',
-      landColor: '#0C1018',
-      parkColor: '#0D1719',
-      waterColor: '#081426',
-      waterBankColor: '#193152',
-      waterBankOpacity: 0.44,
+      backgroundColor: '#0A0D16',
+      landColor: '#0D121E',
+      parkColor: '#0E191D',
+      waterColor: '#0A111F',
+      waterBankColor: '#192B4A',
+      waterBankOpacity: 0.42,
       arterialRoadColor: roadAvenue,
-      secondaryRoadColor: '#564739',
-      minorRoadColor: '#1B2230',
-      roadCasingColor: '#06090F',
-      footprintFillColor: '#111621',
-      footprintOutlineColor: '#1E2738',
-      buildingColors: ['#131B2A', '#1B263B', '#27354F', '#4C4A5B'],
+      secondaryRoadColor: '#4E4135',
+      minorRoadColor: '#182030',
+      roadCasingColor: '#070A12',
+      footprintFillColor: '#111624',
+      footprintOutlineColor: '#1E283D',
+      buildingColors: ['#141926', '#1C2336', '#28324C', '#344162'],
       buildingOpacity: BUILDING_3D_SOLID_OPACITY,
       shadowColor: '#020408',
       shadowOpacity: 0.42,
@@ -403,19 +396,19 @@ export function computeSolarAtmospherePalette(params: {
       labelHaloColor: '#080B10',
       veilColor: '#060912',
       veilOpacity: 0,
-      routeGlowBoost: 1.45,
+      routeGlowBoost: 1.44,
       light: {
         anchor: 'map',
-        color: '#88A4D6',
-        intensity: 0.38,
+        color: '#8AA4D6',
+        intensity: 0.36,
         position: [1.35, 225, 58],
       },
       sky: {
-        'sky-color': '#050811',
+        'sky-color': '#040710',
         'sky-horizon-blend': 0.56,
-        'horizon-color': '#101B36',
+        'horizon-color': '#0F1830',
         'horizon-fog-blend': 0.68,
-        'fog-color': '#0A1022',
+        'fog-color': '#080E1E',
         'fog-ground-blend': 0.85,
         'atmosphere-blend': 0.82,
       },
@@ -455,8 +448,8 @@ export function computeSolarAtmospherePalette(params: {
       routeGlowBoost: 1.0,
       light: {
         anchor: 'map',
-        color: '#FFFDF7',
-        intensity: 0.86,
+        color: '#FFFDF8',
+        intensity: 0.52,
         position: [1.35, 205, 38],
       },
       sky: {
@@ -478,39 +471,39 @@ export function computeSolarAtmospherePalette(params: {
       azimuthDeg: 215,
       bucketKey: 'clay',
       darkness: 0,
-      backgroundColor: '#EAE5DC',
-      landColor: '#ECE7DE',
+      backgroundColor: '#EAE4DA',
+      landColor: '#EAE4DA',
       parkColor: '#DFD9CE',
       waterColor: '#C9D3DC',
       waterBankColor: '#B3C0CC',
-      waterBankOpacity: 0.5,
-      arterialRoadColor: '#F5F0E7',
-      secondaryRoadColor: '#E5DFD3',
-      minorRoadColor: '#E1DBD0',
+      waterBankOpacity: 0.48,
+      arterialRoadColor: '#F3EEE5',
+      secondaryRoadColor: '#E4DED3',
+      minorRoadColor: '#E0DAD0',
       roadCasingColor: '#CFC7B9',
       footprintFillColor: '#DDD6CA',
       footprintOutlineColor: '#C7BFB1',
-      buildingColors: ['#E6E0D5', '#EFEAE1', '#F7F3EC', '#FDFBF7'],
+      buildingColors: ['#EAE4DA', '#F1ECE3', '#F7F3EC', '#FBF9F4'],
       buildingOpacity: BUILDING_3D_SOLID_OPACITY,
       shadowColor: '#25211D',
       shadowOpacity: 0.34,
       labelColor: '#6D665E',
       labelHaloColor: '#F5F1E9',
-      veilColor: '#EAE5DC',
+      veilColor: '#EAE4DA',
       veilOpacity: 0,
       routeGlowBoost: 1.05,
       light: {
         anchor: 'map',
         color: '#FFFDF8',
-        intensity: 0.84,
+        intensity: 0.58,
         position: [1.35, 215, 34],
       },
       sky: {
-        'sky-color': '#EAE5DC',
+        'sky-color': '#EAE4DA',
         'sky-horizon-blend': 0.56,
         'horizon-color': '#F3EFE7',
         'horizon-fog-blend': 0.62,
-        'fog-color': '#EAE5DC',
+        'fog-color': '#EAE4DA',
         'fog-ground-blend': 0.75,
         'atmosphere-blend': 0.62,
       },
@@ -934,16 +927,42 @@ export function inspectUnifiedStyleLayers(
 
     if (layer.type === 'symbol') {
       reg.labelIds.push(id);
-      const isMajorPlace =
+      const isMajorKeep =
         lower.includes('place') ||
         lower.includes('city') ||
         lower.includes('town') ||
         lower.includes('country') ||
         lower.includes('state') ||
         lower.includes('continent') ||
+        lower.includes('neighbourhood') ||
+        lower.includes('neighborhood') ||
+        lower.includes('suburb') ||
+        lower.includes('district') ||
+        lower.includes('quarter') ||
         lower.includes('water') ||
-        lower.includes('airport');
-      if (!isMajorPlace && (lower.includes('poi') || lower.includes('housenumber') || lower.includes('amenity'))) {
+        lower.includes('ocean') ||
+        lower.includes('lake') ||
+        lower.includes('river') ||
+        lower.includes('road_major') ||
+        lower.includes('road_primary') ||
+        lower.includes('road_secondary') ||
+        lower.includes('highway_name');
+      const isNoisyClutter =
+        lower.includes('poi') ||
+        lower.includes('housenumber') ||
+        lower.includes('amenity') ||
+        lower.includes('shop') ||
+        lower.includes('transit') ||
+        lower.includes('station') ||
+        lower.includes('bus') ||
+        lower.includes('tram') ||
+        lower.includes('subway') ||
+        lower.includes('rail') ||
+        lower.includes('ferry') ||
+        lower.includes('oneway') ||
+        lower.includes('shield') ||
+        lower.includes('building_number');
+      if (!isMajorKeep && isNoisyClutter) {
         reg.minorPoiLayerIds.push(id);
       }
     }
@@ -989,79 +1008,23 @@ export function configureSmoothAtmosphereTransitions(
   setTr('chronomap-3d-buildings', 'fill-extrusion-color');
 }
 
-export type RouteGlowBlendMode = 'screen' | 'normal';
-
 /**
- * Resolves MapLibre v6 constant `line-layer-blend` mode for the single hero
- * `chronomap-route-glow` layer:
- * - `'screen'` ONLY in dark/luminous styles (`DARK`, `lidar`, or `DYNAMIC` dusk/night)
- * - `'normal'` in `DAYLIGHT`, `clay`, `SATELLITE`, and `DYNAMIC` daylight
- * Always returns a constant string (NEVER an expression or transition).
+ * Declutters noisy minor POI / shop / transit-stop text layers when `3D City`
+ * is active, keeping clean neighborhood/district, major water, and major road labels.
+ * Called ONLY on style load or 3D toggle — NEVER inside playback solar ticks.
  */
-export function resolveRouteGlowBlendMode(
-  mapStyle: MapStyleId,
-  solarDarkness = 0
-): RouteGlowBlendMode {
-  if (mapStyle === 'DARK' || mapStyle === 'lidar') {
-    return 'screen';
-  }
-  if (mapStyle === 'DYNAMIC' && Number.isFinite(solarDarkness) && solarDarkness >= 0.45) {
-    return 'screen';
-  }
-  return 'normal';
-}
-
-/**
- * Applies MapLibre v6 constant `line-layer-blend` strictly on the single hero
- * `chronomap-route-glow` layer to stay within the mobile 120Hz framebuffer budget.
- */
-export function applyRouteGlowBlendModeToMap(
+export function applyPoiDeclutterToMap(
   map: maplibregl.Map,
-  blendMode: RouteGlowBlendMode
+  reg: UnifiedBaseLayerRegistry,
+  enable3D: boolean
 ): void {
-  if (!map.getLayer('chronomap-route-glow')) return;
-  try {
-    map.setPaintProperty(
-      'chronomap-route-glow',
-      'line-layer-blend' as never,
-      blendMode as never
-    );
-  } catch {
-    // Ignore mock or older environments without line-layer-blend
-  }
-}
-
-/**
- * Applies MapLibre v6 smooth Phong rounded 3D building corners (`1.5m`) and
- * matching 2D building footprint rounding cleanly (guarded for mock/headless envs).
- */
-export function applyRoundedBuildingsToMap(
-  map: maplibregl.Map,
-  enabled: boolean,
-  distanceMeters = ROUNDED_BUILDING_CORNER_DISTANCE_M
-): void {
-  const radius = enabled ? Math.max(0, Number.isFinite(distanceMeters) ? distanceMeters : 1.5) : 0;
-  for (const extrusionId of ['chronomap-3d-buildings', 'chronomap-3d-snow-roofs']) {
-    if (!map.getLayer(extrusionId)) continue;
+  const poiVis = enable3D ? 'none' : 'visible';
+  for (const poiId of reg.minorPoiLayerIds) {
+    if (!map.getLayer(poiId)) continue;
     try {
-      map.setLayoutProperty(
-        extrusionId,
-        'fill-extrusion-rounded-corner-distance' as never,
-        radius as never
-      );
+      map.setLayoutProperty(poiId, 'visibility', poiVis);
     } catch {
-      // Ignore environments without fill-extrusion-rounded-corner-distance
-    }
-  }
-  if (map.getLayer('chronomap-building-footprints')) {
-    try {
-      map.setPaintProperty(
-        'chronomap-building-footprints',
-        'fill-rounded-corner-distance' as never,
-        radius as never
-      );
-    } catch {
-      // Ignore environments without fill-rounded-corner-distance
+      // Ignore transient style errors
     }
   }
 }
@@ -1071,14 +1034,15 @@ export function applyRoundedBuildingsToMap(
  * paint properties (`background-color`, `fill-color`, `line-color`,
  * `fill-extrusion-color`, `map.setLight`, `map.setSky`).
  *
- * NEVER mutates `fill-extrusion-height`, `fill-extrusion-base`, or `filter`,
- * NEVER calls `map.setFog`, and NEVER tears down `SourceCache`.
+ * ZERO offscreen FBO blend modes (`line-layer-blend` / `line-layer-opacity`),
+ * NEVER mutates `fill-extrusion-height`, `fill-extrusion-base`, or layout properties
+ * during playback, NEVER calls `map.setFog`, and NEVER tears down `SourceCache`.
  */
 export function applySolarAtmospherePaletteToMap(
   map: maplibregl.Map,
   palette: SolarAtmospherePalette,
   reg: UnifiedBaseLayerRegistry,
-  options: { waterReflections?: boolean; enable3D?: boolean } = {}
+  options: { waterReflections?: boolean; enable3D?: boolean; applyPoiVisibility?: boolean } = {}
 ): void {
   const safePaint = (id: string, prop: string, val: unknown) => {
     if (!map.getLayer(id)) return;
@@ -1173,23 +1137,9 @@ export function applySolarAtmospherePaletteToMap(
   );
   safePaint('chronomap-3d-buildings', 'fill-extrusion-opacity', palette.buildingOpacity);
 
-  // 4b. MapLibre v6 native GPU constant `line-layer-blend` on single hero route glow layer
-  applyRouteGlowBlendModeToMap(
-    map,
-    resolveRouteGlowBlendMode(palette.style, palette.darkness)
-  );
-
-  // 5. Suppress cluttered minor POI labels when 3D City is active
-  if (typeof options.enable3D === 'boolean') {
-    const poiVis = options.enable3D ? 'none' : 'visible';
-    for (const poiId of reg.minorPoiLayerIds) {
-      if (!map.getLayer(poiId)) continue;
-      try {
-        map.setLayoutProperty(poiId, 'visibility', poiVis);
-      } catch {
-        // Ignore transient style errors
-      }
-    }
+  // 5. Declutter minor POI/shop/transit text ONLY when explicitly requested (style load / 3D toggle)
+  if (options.applyPoiVisibility && typeof options.enable3D === 'boolean') {
+    applyPoiDeclutterToMap(map, reg, options.enable3D);
   }
 }
 

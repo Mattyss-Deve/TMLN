@@ -272,7 +272,7 @@ describe('ChronoMap v3.2.0 — 4K Cartographic Print Studio', () => {
     expect(clamped169.width / clamped169.height).toBeCloseTo(16 / 9, 2);
   });
 
-  it('resolves all 4 curated museum print edition palettes cleanly and bumps APP_VERSION to v4.0.0', () => {
+  it('resolves all 4 curated museum print edition palettes cleanly and bumps APP_VERSION to v4.1.0', () => {
     const ids: PosterEditionId[] = [
       'ALABASTER_CLAY',
       'OBSIDIAN_GOLD',
@@ -288,6 +288,6 @@ describe('ChronoMap v3.2.0 — 4K Cartographic Print Studio', () => {
     }
     expect(Object.keys(POSTER_EDITIONS)).toHaveLength(4);
     expect(resolvePosterEdition('UNKNOWN_EDITION').id).toBe('OBSIDIAN_GOLD');
-    expect(APP_VERSION).toBe('v4.0.0');
+    expect(APP_VERSION).toBe('v4.1.0');
   });
 });

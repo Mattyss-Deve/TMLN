@@ -2,13 +2,61 @@ import type * as maplibregl from 'maplibre-gl';
 import type { PlaceCategoryId, PlaceVisit, Trip } from '../types/timeline';
 import { inferPlaceCategory } from '../components/StopDioramaOverlay';
 import { getCoordKey, resolveVisitDisplayName } from '../utils/geocoder';
+import { haversineMeters } from '../utils/geo';
 
 export const STOP_LABELS_SOURCE_ID = 'chronomap-stop-3d-source';
 export const STOP_LABELS_LAYER_ID = 'chronomap-stop-3d-labels';
 export const STOP_ANCHORS_LAYER_ID = 'chronomap-stop-anchors';
+export const STOP_ANCHOR_RINGS_LAYER_ID = 'chronomap-stop-anchor-rings';
 export const STOP_SPRITE_PREFIX = 'chronomap-stop-pill:';
 export const DEFAULT_STOP_ROOFTOP_HEIGHT_M = 26;
 export const STOP_SPRITE_PIXEL_RATIO = 2;
+export const STOP_APPROACH_RADIUS_M = 180;
+const NO_ACTIVE_STOP_SENTINEL = '__none__';
+
+/**
+ * Resolves the SINGLE stop eligible to display a floating rooftop pill (v4.1.0):
+ * 1) User-tapped/inspected stop (`inspectedVisitId`) takes top priority.
+ * 2) Otherwise, the currently dwelled stop (`activeVisitId`).
+ * 3) Otherwise, the single nearest stop within `180m` (`STOP_APPROACH_RADIUS_M`).
+ * Returns `null` when cruising between stops so the skyline stays calm & uncluttered.
+ */
+export function resolveFocusedStopVisitId(
+  visits: readonly PlaceVisit[],
+  frameLat: number,
+  frameLng: number,
+  activeVisitId: string | null,
+  inspectedVisitId: string | null,
+  approachRadiusM = STOP_APPROACH_RADIUS_M
+): string | null {
+  if (inspectedVisitId) return inspectedVisitId;
+  if (activeVisitId) return activeVisitId;
+  if (!visits || visits.length === 0) return null;
+  if (!Number.isFinite(frameLat) || !Number.isFinite(frameLng)) return null;
+
+  let bestId: string | null = null;
+  let bestDist = approachRadiusM;
+  for (let i = 0; i < visits.length; i++) {
+    const v = visits[i];
+    if (!Number.isFinite(v.lat) || !Number.isFinite(v.lng)) continue;
+    const d = haversineMeters(frameLat, frameLng, v.lat, v.lng);
+    if (d <= bestDist) {
+      bestDist = d;
+      bestId = v.id;
+    }
+  }
+  return bestId;
+}
+
+export function buildSingleFocusStopFilter(
+  focusedVisitId: string | null
+): maplibregl.FilterSpecification {
+  return [
+    '==',
+    ['get', 'visitId'],
+    focusedVisitId ?? NO_ACTIVE_STOP_SENTINEL,
+  ] as maplibregl.FilterSpecification;
+}
 
 export interface StopPillSpec {
   spriteId: string;
@@ -472,6 +520,8 @@ export class StopLabelsManager {
   private registeredSpriteIds = new Set<string>();
   private specBySpriteId = new Map<string, StopPillSpec>();
   private currentTripId: string | null = null;
+  private focusedVisitId: string | null = null;
+  private filterInitialized = false;
 
   /**
    * Registers MapLibre v6's `setMissingStyleImageResolver` so any stop pill
@@ -526,6 +576,25 @@ export class StopLabelsManager {
       });
     }
 
+    if (!map.getLayer(STOP_ANCHOR_RINGS_LAYER_ID)) {
+      map.addLayer({
+        id: STOP_ANCHOR_RINGS_LAYER_ID,
+        type: 'circle',
+        source: STOP_LABELS_SOURCE_ID,
+        layout: {
+          visibility: options.showAnchors ? 'visible' : 'none',
+        },
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5.0, 14, 7.5, 17, 10.0],
+          'circle-color': 'rgba(56, 189, 248, 0.12)',
+          'circle-stroke-color': 'rgba(244, 245, 247, 0.55)',
+          'circle-stroke-width': 1.1,
+          'circle-opacity': 0.9,
+          'circle-pitch-alignment': 'map',
+        },
+      });
+    }
+
     if (!map.getLayer(STOP_ANCHORS_LAYER_ID)) {
       map.addLayer({
         id: STOP_ANCHORS_LAYER_ID,
@@ -535,11 +604,11 @@ export class StopLabelsManager {
           visibility: options.showAnchors ? 'visible' : 'none',
         },
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 14, 3.8, 17, 5.0],
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 2.2, 14, 3.2, 17, 4.2],
           'circle-color': '#F4F5F7',
           'circle-stroke-color': '#38BDF8',
-          'circle-stroke-width': 1.5,
-          'circle-opacity': 0.92,
+          'circle-stroke-width': 1.4,
+          'circle-opacity': 0.95,
           'circle-pitch-alignment': 'map',
         },
       });
@@ -550,13 +619,14 @@ export class StopLabelsManager {
         id: STOP_LABELS_LAYER_ID,
         type: 'symbol' as const,
         source: STOP_LABELS_SOURCE_ID,
+        filter: buildSingleFocusStopFilter(this.focusedVisitId),
         layout: {
           visibility: options.showLabels ? 'visible' : 'none',
           'icon-image': ['get', 'spriteId'],
           'icon-anchor': 'bottom',
-          'icon-allow-overlap': false,
-          'icon-ignore-placement': false,
-          'icon-padding': 6,
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'icon-padding': 4,
           'icon-size': 1,
           'symbol-height-offset': buildStopHeightOffsetExpression(options.enable3D),
           'symbol-height-anchor': 'ground',
@@ -566,6 +636,7 @@ export class StopLabelsManager {
         },
       };
       map.addLayer(symbolLayerSpec as unknown as maplibregl.AddLayerObject);
+      this.filterInitialized = true;
     }
   }
 
@@ -632,7 +703,40 @@ export class StopLabelsManager {
       showLabels: options.showLabels,
       showAnchors: options.showAnchors,
     });
+    this.setFocusedStopId(map, this.focusedVisitId, true);
     return specs.length;
+  }
+
+  /**
+   * Shows at most ONE floating stop label pill (for the currently approached/dwelled
+   * or user-tapped stop) using a lightweight MapLibre filter — ZERO `setData()` calls!
+   */
+  public setFocusedStopId(
+    map: maplibregl.Map,
+    visitId: string | null,
+    force = false
+  ): void {
+    const normalized = visitId && visitId.length > 0 ? visitId : null;
+    if (!force && this.filterInitialized && this.focusedVisitId === normalized) {
+      return;
+    }
+    this.focusedVisitId = normalized;
+    this.filterInitialized = true;
+    if (!map.getLayer(STOP_LABELS_LAYER_ID) || typeof map.setFilter !== 'function') {
+      return;
+    }
+    try {
+      map.setFilter(
+        STOP_LABELS_LAYER_ID,
+        buildSingleFocusStopFilter(normalized)
+      );
+    } catch {
+      // Ignore transient style errors
+    }
+  }
+
+  public getFocusedStopId(): string | null {
+    return this.focusedVisitId;
   }
 
   /**
@@ -643,15 +747,17 @@ export class StopLabelsManager {
     map: maplibregl.Map,
     options: { enable3D: boolean; showLabels: boolean; showAnchors: boolean }
   ): void {
-    if (map.getLayer(STOP_ANCHORS_LAYER_ID)) {
-      try {
-        map.setLayoutProperty(
-          STOP_ANCHORS_LAYER_ID,
-          'visibility',
-          options.showAnchors ? 'visible' : 'none'
-        );
-      } catch {
-        // Ignore transient style errors
+    for (const anchorId of [STOP_ANCHOR_RINGS_LAYER_ID, STOP_ANCHORS_LAYER_ID]) {
+      if (map.getLayer(anchorId)) {
+        try {
+          map.setLayoutProperty(
+            anchorId,
+            'visibility',
+            options.showAnchors ? 'visible' : 'none'
+          );
+        } catch {
+          // Ignore transient style errors
+        }
       }
     }
     if (map.getLayer(STOP_LABELS_LAYER_ID)) {

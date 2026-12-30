@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PlaceVisit, Trip } from '../../types/timeline';
-import {
-  APP_VERSION,
-  DEFAULT_SETTINGS,
-  ROUNDED_BUILDING_CORNER_DISTANCE_M,
-} from '../../utils/settings';
+import { APP_VERSION } from '../../utils/settings';
 import {
   CHRONOMAP_PROTOCOL_PREFIX,
   createChronomapProtocolHandler,
@@ -13,21 +9,16 @@ import {
 } from '../../utils/tileCache';
 import {
   ALL_CRAFT_ARCHETYPES,
-  buildCraftMeshData,
+  bakeCraftSpritePixels,
   computeCraftScaleMeters,
   computeSunDirectionVecInPlace,
   CRAFT_3D_LAYER_ID,
-  CRAFT_VERTEX_STRIDE_FLOATS,
+  CRAFT_SPRITE_SIZE,
   Craft3DWebGLLayer,
   multiplyMat4InPlace,
   resolveCraftArchetype,
   writeCraftModelMatrixInPlace,
 } from '../craft3dLayer';
-import {
-  applyRoundedBuildingsToMap,
-  applyRouteGlowBlendModeToMap,
-  resolveRouteGlowBlendMode,
-} from '../solarAtmosphere';
 import {
   bakeStopPillSprite,
   buildStopHeightOffsetExpression,
@@ -81,9 +72,9 @@ function makeSyntheticTrip(id: string, visits: PlaceVisit[]): Trip {
   };
 }
 
-describe('ChronoMap v4.0.0 — Pure WebGL2 3D Craft Renderer (`craft3dLayer`)', () => {
-  it('generates valid interleaved procedural 3D meshes (positions, unit normals, part tags) for all 5 archetypes', () => {
-    expect(APP_VERSION).toBe('v4.0.0');
+describe('ChronoMap v4.0.0+ — WebGL2 Craft Renderer (`craft3dLayer`)', () => {
+  it('bakes valid 256x256 HiDPI sculpted craft sprites and maps all 5 transport archetypes', () => {
+    expect(APP_VERSION).toBe('v4.1.0');
     expect(CRAFT_3D_LAYER_ID).toBe('chronomap-3d-crafts');
     expect(ALL_CRAFT_ARCHETYPES).toEqual([
       'BEACON',
@@ -94,32 +85,11 @@ describe('ChronoMap v4.0.0 — Pure WebGL2 3D Craft Renderer (`craft3dLayer`)', 
     ]);
 
     for (const archetype of ALL_CRAFT_ARCHETYPES) {
-      const mesh = buildCraftMeshData(archetype);
-      expect(mesh.archetype).toBe(archetype);
-      expect(mesh.vertexCount).toBeGreaterThanOrEqual(24);
-      // Triangles only (multiple of 3)
-      expect(mesh.vertexCount % 3).toBe(0);
-      expect(mesh.vertices.length).toBe(mesh.vertexCount * CRAFT_VERTEX_STRIDE_FLOATS);
-
-      // Every vertex normal must be finite and unit-length, and every position finite
-      for (let i = 0; i < mesh.vertexCount; i++) {
-        const off = i * CRAFT_VERTEX_STRIDE_FLOATS;
-        const px = mesh.vertices[off];
-        const py = mesh.vertices[off + 1];
-        const pz = mesh.vertices[off + 2];
-        const nx = mesh.vertices[off + 3];
-        const ny = mesh.vertices[off + 4];
-        const nz = mesh.vertices[off + 5];
-        const part = mesh.vertices[off + 6];
-
-        expect(Number.isFinite(px)).toBe(true);
-        expect(Number.isFinite(py)).toBe(true);
-        expect(Number.isFinite(pz)).toBe(true);
-        const nLen = Math.hypot(nx, ny, nz);
-        expect(nLen).toBeCloseTo(1.0, 4);
-        expect(part).toBeGreaterThanOrEqual(0);
-        expect(part).toBeLessThanOrEqual(4);
-      }
+      const sprite = bakeCraftSpritePixels(archetype);
+      expect(sprite.kind).toBe(archetype);
+      expect(sprite.width).toBe(CRAFT_SPRITE_SIZE);
+      expect(sprite.height).toBe(CRAFT_SPRITE_SIZE);
+      expect(sprite.data.length).toBe(CRAFT_SPRITE_SIZE * CRAFT_SPRITE_SIZE * 4);
     }
 
     // Mode + subtype archetype mapping
@@ -146,10 +116,10 @@ describe('ChronoMap v4.0.0 — Pure WebGL2 3D Craft Renderer (`craft3dLayer`)', 
     // Larger in world meters when zoomed out so craft stays readable, tighter when zoomed in
     expect(z125).toBeGreaterThan(z145);
     expect(z145).toBeGreaterThan(z165);
-    expect(z125).toBeLessThanOrEqual(46);
-    expect(z165).toBeGreaterThanOrEqual(4.2);
-    expect(zExtremeLow).toBeLessThanOrEqual(46);
-    expect(zExtremeHigh).toBeGreaterThanOrEqual(4.2);
+    expect(z125).toBeLessThanOrEqual(52);
+    expect(z165).toBeGreaterThanOrEqual(5.4);
+    expect(zExtremeLow).toBeLessThanOrEqual(52);
+    expect(zExtremeHigh).toBeGreaterThanOrEqual(5.4);
 
     // Aircraft & rail pods scale proportionally larger than pedestrian beacon
     expect(computeCraftScaleMeters(15.0, 'AIRCRAFT')).toBeGreaterThan(
@@ -419,71 +389,8 @@ describe('ChronoMap v4.0.0 — Native GPU 3D Rooftop Stop Labels (`stopLabelsLay
   });
 });
 
-describe('ChronoMap v4.0.0 — MapLibre v6 Rounded Architecture, Blend Modes & Sparse Tiles', () => {
-  it('configures smooth Phong rounded corners (1.5m), constant `line-layer-blend`, and `sparse: true` + `maxzoom: 14`', async () => {
-    expect(DEFAULT_SETTINGS.roundedBuildings).toBe(true);
-    expect(ROUNDED_BUILDING_CORNER_DISTANCE_M).toBe(1.5);
-
-    const layoutCalls: Array<[string, string, unknown]> = [];
-    const paintCalls: Array<[string, string, unknown]> = [];
-    const existingLayers = new Set([
-      'chronomap-3d-buildings',
-      'chronomap-3d-snow-roofs',
-      'chronomap-building-footprints',
-      'chronomap-route-glow',
-    ]);
-    const mockMap = {
-      getLayer: (id: string) => (existingLayers.has(id) ? { id } : undefined),
-      setLayoutProperty: (id: string, prop: string, val: unknown) => {
-        layoutCalls.push([id, prop, val]);
-      },
-      setPaintProperty: (id: string, prop: string, val: unknown) => {
-        paintCalls.push([id, prop, val]);
-      },
-    };
-
-    // Enable rounded buildings -> 1.5m on 3D extrusions + footprints
-    applyRoundedBuildingsToMap(mockMap as never, true);
-    expect(layoutCalls).toContainEqual([
-      'chronomap-3d-buildings',
-      'fill-extrusion-rounded-corner-distance',
-      1.5,
-    ]);
-    expect(layoutCalls).toContainEqual([
-      'chronomap-3d-snow-roofs',
-      'fill-extrusion-rounded-corner-distance',
-      1.5,
-    ]);
-    expect(paintCalls).toContainEqual([
-      'chronomap-building-footprints',
-      'fill-rounded-corner-distance',
-      1.5,
-    ]);
-
-    // Disable rounded buildings -> resets cleanly to 0
-    applyRoundedBuildingsToMap(mockMap as never, false);
-    expect(layoutCalls).toContainEqual([
-      'chronomap-3d-buildings',
-      'fill-extrusion-rounded-corner-distance',
-      0,
-    ]);
-
-    // Constant string `line-layer-blend` ONLY on hero `chronomap-route-glow`
-    expect(resolveRouteGlowBlendMode('DARK', 1.0)).toBe('screen');
-    expect(resolveRouteGlowBlendMode('lidar', 0.94)).toBe('screen');
-    expect(resolveRouteGlowBlendMode('DYNAMIC', 0.72)).toBe('screen');
-    expect(resolveRouteGlowBlendMode('DYNAMIC', 0.1)).toBe('normal');
-    expect(resolveRouteGlowBlendMode('DAYLIGHT', 0)).toBe('normal');
-    expect(resolveRouteGlowBlendMode('clay', 0)).toBe('normal');
-    expect(resolveRouteGlowBlendMode('SATELLITE', 0.2)).toBe('normal');
-
-    applyRouteGlowBlendModeToMap(mockMap as never, 'screen');
-    expect(paintCalls).toContainEqual([
-      'chronomap-route-glow',
-      'line-layer-blend',
-      'screen',
-    ]);
-
+describe('ChronoMap v4.0.0+ — MapLibre v6 Sparse Tiles & Offline Ancestor Slicing', () => {
+  it('enforces `sparse: true` + `maxzoom: 14` and rejects permanent offline z=14 fetches with 404 status', async () => {
     // Sparse vector source slicing: enforces BOTH `maxzoom: 14` and `sparse: true`
     const liveSrc: { url: string; maxzoom?: number; sparse?: boolean } = {
       url: 'https://tiles.openfreemap.org/planet',

@@ -24,10 +24,12 @@ import {
   SpaceTimeCubeWebGLLayer,
 } from '../engine/spaceTimeCubeLayer';
 import {
+  STOP_ANCHOR_RINGS_LAYER_ID,
   STOP_ANCHORS_LAYER_ID,
   STOP_LABELS_LAYER_ID,
   StopLabelsManager,
   parseFeaturePropertySafe,
+  resolveFocusedStopVisitId,
 } from '../engine/stopLabelsLayer';
 import {
   CAMERA_MAX_BEARING_SLEW_DEG_PER_SEC,
@@ -97,7 +99,7 @@ import {
   BUILDING_3D_SOURCE_MINZOOM,
   BUILDING_FOOTPRINTS_MINZOOM,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
-  ROUNDED_BUILDING_CORNER_DISTANCE_M,
+  resolveMobilePixelRatio,
 } from '../utils/settings';
 import { playArrivalChime } from '../utils/soundEngine';
 import {
@@ -110,8 +112,7 @@ import {
   resolveEffectiveMapStyle,
 } from '../utils/solar';
 import {
-  applyRoundedBuildingsToMap,
-  applyRouteGlowBlendModeToMap,
+  applyPoiDeclutterToMap,
   applySolarAtmospherePaletteToMap,
   buildHeightGradedBuildingColorExpression,
   buildPreviewSunTimestampMs,
@@ -122,7 +123,6 @@ import {
   configureSmoothAtmosphereTransitions,
   createSolarSchedulerState,
   inspectUnifiedStyleLayers,
-  resolveRouteGlowBlendMode,
   shouldPushSolarUpdate,
   type SolarAtmospherePalette,
   type UnifiedBaseLayerRegistry,
@@ -143,8 +143,21 @@ import {
   waitForResolvedStyleTileTemplates,
 } from '../utils/tileCache';
 
-const LINE_GRADIENT_MIN_PROGRESS_DELTA = 0.0015;
-const LINE_GRADIENT_MIN_INTERVAL_MS = 1000 / 30;
+export const LINE_GRADIENT_MIN_PROGRESS_DELTA = 0.0015;
+export const LINE_GRADIENT_MIN_INTERVAL_MS = 42; // Strict <= 24Hz main-thread line-gradient paint throttle
+
+/**
+ * Smart Mobile MSAA Guard (v4.1.0):
+ * Disables 4x MSAA on high-DPI displays (`dpr >= 1.5`) where native OLED pixel
+ * density already anti-aliases edges, saving 30–40% tile-based GPU memory bandwidth.
+ */
+export function shouldEnableWebGLAntialias(devicePixelRatio: number): boolean {
+  const safeDpr =
+    Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1;
+  return safeDpr < 1.5;
+}
 
 // Configure MapLibre GL JS v6 ESM worker URL, multi-core pool & parallel tile requests before any Map instantiates
 if (
@@ -229,27 +242,21 @@ const WORLD_AWAKENING_SWEEP_MS = 850;
 const LOOKAHEAD_PREFETCH_INTERVAL_MS = 900;
 
 /**
- * Thermal DPR Ceiling Guard (v3.6.0):
- * Caps MapLibre's `pixelRatio` smartly (`<= 2.25` on High/Very High/Custom,
- * `<= 1.75` on Medium, `<= 1.25` on Low) while respecting any tighter user cap
- * so 1.5K/2K Android OLED displays stay razor-sharp without thermal throttling.
+ * Mobile Fill-Rate Pixel Ratio Guard (v4.1.0):
+ * Maps Graphics Quality presets to realistic mobile DPR ceilings:
+ * - Performance (`LOW`/`MEDIUM`): `Math.min(dpr, 1.35)`
+ * - Balanced Default (`HIGH`):    `Math.min(dpr, 1.75)`
+ * - Ultra (`VERY_HIGH`):          `Math.min(dpr, 2.15)`
  */
 export function resolveEffectivePixelRatio(
   devicePixelRatio: number,
   graphics: Pick<GraphicsSettings, 'preset' | 'pixelRatioCap'>
 ): number {
-  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
-  const presetCeiling =
-    graphics.preset === 'LOW'
-      ? 1.25
-      : graphics.preset === 'MEDIUM'
-        ? 1.75
-        : 2.25;
-  const userCap =
-    Number.isFinite(graphics.pixelRatioCap) && graphics.pixelRatioCap > 0
-      ? graphics.pixelRatioCap
-      : presetCeiling;
-  return Number(Math.min(safeDpr, Math.min(userCap, presetCeiling)).toFixed(2));
+  return resolveMobilePixelRatio(
+    devicePixelRatio,
+    graphics.preset,
+    graphics.pixelRatioCap
+  );
 }
 
 function isSameBaseStyleGroup(a: MapStyleId, b: MapStyleId): boolean {
@@ -864,6 +871,8 @@ export function MapCanvas({
   });
   const stopLabelsManagerRef = useRef<StopLabelsManager>(new StopLabelsManager());
   const [inspectedVisit, setInspectedVisit] = useState<PlaceVisit | null>(null);
+  const inspectedVisitRef = useRef<PlaceVisit | null>(null);
+  inspectedVisitRef.current = inspectedVisit;
   const stopClickTimestampRef = useRef<number>(0);
 
   const ghostModeRef = useRef<GhostMode>(ghostMode);
@@ -1024,6 +1033,17 @@ export function MapCanvas({
       const elapsedTrailMs = nowTrailPerf - lastTrailPaintTimeMsRef.current;
       const isEndpointSnap =
         (frame.lineProgress <= 0 || frame.lineProgress >= 1) && progressDelta > 0;
+      // Zero paused-frame thrashing: skip setPaintProperty completely on stationary paused frames
+      if (
+        !force &&
+        !metaChanged &&
+        !isDeterministicRenderRef.current &&
+        !isPlayingNow &&
+        !isEndpointSnap &&
+        progressDelta < LINE_GRADIENT_MIN_PROGRESS_DELTA
+      ) {
+        return;
+      }
       if (
         !force &&
         !metaChanged &&
@@ -1097,7 +1117,7 @@ export function MapCanvas({
       }
 
       try {
-        // Tier 1: Asphalt Contact Shadow with unified GPU `line-layer-opacity` (zero roundabout double-darkening)
+        // Tier 1: Zero-FBO Asphalt Contact Shadow using clean standard `line-opacity`
         if (map.getLayer('chronomap-route-casing')) {
           map.setPaintProperty(
             'chronomap-route-casing',
@@ -1112,21 +1132,12 @@ export function MapCanvas({
               'line-width',
               buildZoomScaledCasingWidthExpression(curSettings.routeWidth)
             );
-            map.setPaintProperty('chronomap-route-casing', 'line-blur', 3);
-            map.setPaintProperty('chronomap-route-casing', 'line-opacity', 1);
-            try {
-              map.setPaintProperty(
-                'chronomap-route-casing',
-                'line-layer-opacity' as never,
-                (subwayConduitActive ? 0.36 : 0.55) as never
-              );
-            } catch {
-              map.setPaintProperty(
-                'chronomap-route-casing',
-                'line-opacity',
-                subwayConduitActive ? 0.36 : 0.55
-              );
-            }
+            map.setPaintProperty('chronomap-route-casing', 'line-blur', 2.5);
+            map.setPaintProperty(
+              'chronomap-route-casing',
+              'line-opacity',
+              subwayConduitActive ? 0.36 : 0.52
+            );
           }
         }
 
@@ -1209,19 +1220,10 @@ export function MapCanvas({
           }
         }
 
-        // Keep static ghost preview unified via MapLibre v6 `line-layer-opacity` (zero intersection overlap buildup)
+        // Zero-FBO static ghost preview using clean standard `line-opacity`
         if ((force || metaChanged) && map.getLayer('ghost-route-line')) {
-          const ghostAlpha = isPlayingNow ? 0.04 : 0.12;
-          try {
-            map.setPaintProperty('ghost-route-line', 'line-opacity', 1);
-            map.setPaintProperty(
-              'ghost-route-line',
-              'line-layer-opacity' as never,
-              ghostAlpha as never
-            );
-          } catch {
-            map.setPaintProperty('ghost-route-line', 'line-opacity', ghostAlpha);
-          }
+          const ghostAlpha = isPlayingNow ? 0.06 : 0.14;
+          map.setPaintProperty('ghost-route-line', 'line-opacity', ghostAlpha);
         }
       } catch {
         // Ignore transient style-not-ready errors during style transitions
@@ -1392,6 +1394,7 @@ export function MapCanvas({
           applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
             waterReflections: curSettings.graphics.waterReflections,
             enable3D: effectiveEnable3D,
+            applyPoiVisibility: false,
           });
 
           craft3dLayerRef.current.setSunLighting({
@@ -1458,7 +1461,18 @@ export function MapCanvas({
         );
       }
 
-      // 4. Mutate Pre-Allocated WebGL2 3D Craft Pose Struct (ZERO DOM mutations, ZERO allocations)
+      // 3e. Decluttered Single-Active-Focus Stop Pill (approached <= 180m, active dwell, or user-tapped)
+      // Lightweight MapLibre filter change ONLY when focused stop changes — ZERO `setData()` in RAF!
+      const focusedStopId = resolveFocusedStopVisitId(
+        currentTrip.visits,
+        frame.lat,
+        frame.lng,
+        frame.activeVisit?.id ?? null,
+        inspectedVisitRef.current?.id ?? null
+      );
+      stopLabelsManagerRef.current.setFocusedStopId(map, focusedStopId);
+
+      // 4. Mutate Pre-Allocated Single-Pass HiDPI Craft Pose Struct (ZERO DOM mutations, ZERO allocations)
       // Written BEFORE `map.jumpTo(...)` so the single unified WebGL2 render pass draws tiles,
       // rounded 3D buildings, route ribbon, depth-tested 3D crafts, and 3D stop labels in 1 frame.
       const showGhost = frame.ghostActive && ghostModeRef.current !== 'OFF';
@@ -2149,11 +2163,9 @@ export function MapCanvas({
         });
       }
 
-      // 1d-0. Crisp 2D Architectural Footprints Layer (`chronomap-building-footprints`, minzoom 12.2)
+      // 1d-0. Crisp Sharp-Corner 2D Architectural Footprints Layer (`chronomap-building-footprints`, minzoom 12.2)
       // Directly beneath `chronomap-3d-buildings` so zoomed-out cities always read as crisp architectural plans
       const buildingCutoffZoom = curSettings.building3dMinZoom ?? DEFAULT_BUILDING_3D_MIN_ZOOM;
-      const roundedRadius =
-        curSettings.roundedBuildings !== false ? ROUNDED_BUILDING_CORNER_DISTANCE_M : 0;
       if (!map.getLayer('chronomap-building-footprints')) {
         map.addLayer({
           id: 'chronomap-building-footprints',
@@ -2167,7 +2179,6 @@ export function MapCanvas({
           paint: {
             'fill-color': initialPalette.footprintFillColor,
             'fill-outline-color': initialPalette.footprintOutlineColor,
-            'fill-rounded-corner-distance': roundedRadius,
             'fill-opacity': [
               'interpolate',
               ['linear'],
@@ -2181,7 +2192,7 @@ export function MapCanvas({
         });
       }
 
-      // 1d. Solid Architectural 3D Building Shadows, 100% Solid Height-Growth 3D Buildings & Winter Snow Roofs (v3.6.0)
+      // 1d. Solid Architectural 3D Building Shadows, 100% Solid Sharp-Corner Height-Growth 3D Buildings & Winter Snow Roofs (v4.1.0)
       if (!map.getLayer('chronomap-3d-building-shadows')) {
         map.addLayer({
           id: 'chronomap-3d-building-shadows',
@@ -2212,7 +2223,6 @@ export function MapCanvas({
           minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
-            'fill-extrusion-rounded-corner-distance': roundedRadius,
           },
           paint: {
             'fill-extrusion-color': buildHeightGradedBuildingColorExpression(
@@ -2226,7 +2236,7 @@ export function MapCanvas({
         });
       }
 
-      // 1e. Winter-Only 3D Snow-Capped Roofs (synchronized with solid 3D building height growth)
+      // 1e. Winter-Only 3D Snow-Capped Roofs (sharp corners, synchronized with solid 3D building height growth)
       if (!map.getLayer('chronomap-3d-snow-roofs')) {
         map.addLayer({
           id: 'chronomap-3d-snow-roofs',
@@ -2241,7 +2251,6 @@ export function MapCanvas({
               initialSeasonState.season === 'winter'
                 ? 'visible'
                 : 'none',
-            'fill-extrusion-rounded-corner-distance': roundedRadius,
           },
           paint: {
             'fill-extrusion-color': '#F1F5F9',
@@ -2332,8 +2341,7 @@ export function MapCanvas({
           paint: {
             'line-color': curSettings.mapStyle === 'DAYLIGHT' ? '#475569' : '#94a3b8',
             'line-width': Math.max(2, curSettings.routeWidth * 0.75),
-            'line-opacity': 1,
-            'line-layer-opacity': snap?.isPlaying ? 0.04 : 0.12,
+            'line-opacity': snap?.isPlaying ? 0.06 : 0.14,
           },
         });
       }
@@ -2372,9 +2380,8 @@ export function MapCanvas({
               initialProgress
             ) as maplibregl.ExpressionSpecification,
             'line-width': buildZoomScaledCasingWidthExpression(curSettings.routeWidth),
-            'line-blur': 3,
-            'line-opacity': 1,
-            'line-layer-opacity': 0.55,
+            'line-blur': 2.5,
+            'line-opacity': 0.52,
           },
         });
       }
@@ -2394,10 +2401,6 @@ export function MapCanvas({
             }) as maplibregl.ExpressionSpecification,
             'line-width': curSettings.routeWidth * 2.9,
             'line-blur': glowScale > 0 ? 9 : 0,
-            'line-layer-blend': resolveRouteGlowBlendMode(
-              effectiveStyle,
-              initialPalette.darkness
-            ),
             'line-opacity':
               glowScale > 0
                 ? Math.min(0.92, Number((0.44 * glowScale * initialPalette.routeGlowBoost).toFixed(2)))
@@ -2545,12 +2548,8 @@ export function MapCanvas({
       applySolarAtmospherePaletteToMap(map, initialPalette, unifiedLayers, {
         waterReflections: gfx.waterReflections,
         enable3D: effectiveEnable3D,
+        applyPoiVisibility: true,
       });
-      applyRoundedBuildingsToMap(map, curSettings.roundedBuildings !== false);
-      applyRouteGlowBlendModeToMap(
-        map,
-        resolveRouteGlowBlendMode(effectiveStyle, initialPalette.darkness)
-      );
       craft3dLayerRef.current.setSunLighting({
         azimuthDeg: initialPalette.azimuthDeg,
         elevationDeg: initialPalette.elevationDeg,
@@ -2733,20 +2732,11 @@ export function MapCanvas({
             'line-width',
             Math.max(2, cur.routeWidth * 0.75)
           );
-          try {
-            map.setPaintProperty('ghost-route-line', 'line-opacity', 1);
-            map.setPaintProperty(
-              'ghost-route-line',
-              'line-layer-opacity' as never,
-              (isCurrentlyPlaying ? 0.04 : 0.12) as never
-            );
-          } catch {
-            map.setPaintProperty(
-              'ghost-route-line',
-              'line-opacity',
-              isCurrentlyPlaying ? 0.04 : 0.12
-            );
-          }
+          map.setPaintProperty(
+            'ghost-route-line',
+            'line-opacity',
+            isCurrentlyPlaying ? 0.06 : 0.14
+          );
         } catch {
           // Ignore if style swapped mid-pulse
         }
@@ -3057,15 +3047,7 @@ export function MapCanvas({
                   if (map.getLayer('ghost-route-line')) {
                     try {
                       const pulseAlpha = Number((baseOpacity + wave * 0.52).toFixed(2));
-                      try {
-                        map.setPaintProperty(
-                          'ghost-route-line',
-                          'line-layer-opacity' as never,
-                          pulseAlpha as never
-                        );
-                      } catch {
-                        map.setPaintProperty('ghost-route-line', 'line-opacity', pulseAlpha);
-                      }
+                      map.setPaintProperty('ghost-route-line', 'line-opacity', pulseAlpha);
                       map.setPaintProperty(
                         'ghost-route-line',
                         'line-width',
@@ -3126,6 +3108,8 @@ export function MapCanvas({
     let errorReported = false;
     appliedStyleIdRef.current = settingsRef.current.mapStyle;
 
+    const rawDpr = window.devicePixelRatio || 1;
+    const enableAntialias = shouldEnableWebGLAntialias(rawDpr);
     const map = new maplibregl.Map({
       container,
       style: getMapStyleSource(settingsRef.current.mapStyle),
@@ -3136,9 +3120,15 @@ export function MapCanvas({
       maxPitch: 68,
       fadeDuration: 0,
       pixelRatio: resolveEffectivePixelRatio(
-        window.devicePixelRatio || 1,
+        rawDpr,
         settingsRef.current.graphics
       ),
+      antialias: enableAntialias,
+      canvasContextAttributes: {
+        antialias: enableAntialias,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      },
       cancelPendingTileRequestsWhileZooming: false,
       refreshExpiredTiles: false,
       renderWorldCopies: false,
@@ -3206,10 +3196,13 @@ export function MapCanvas({
     };
     map.on('click', STOP_LABELS_LAYER_ID, handleStopFeatureClick);
     map.on('click', STOP_ANCHORS_LAYER_ID, handleStopFeatureClick);
+    map.on('click', STOP_ANCHOR_RINGS_LAYER_ID, handleStopFeatureClick);
     map.on('mouseenter', STOP_LABELS_LAYER_ID, setPointerCursor);
     map.on('mouseleave', STOP_LABELS_LAYER_ID, resetPointerCursor);
     map.on('mouseenter', STOP_ANCHORS_LAYER_ID, setPointerCursor);
     map.on('mouseleave', STOP_ANCHORS_LAYER_ID, resetPointerCursor);
+    map.on('mouseenter', STOP_ANCHOR_RINGS_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', STOP_ANCHOR_RINGS_LAYER_ID, resetPointerCursor);
 
     // Rewrite vector/raster TileJSON sources to `chronomap://` & lock OpenFreeMap `maxzoom: 14`
     const syncResolvedTileProtocol = () => {
@@ -3261,10 +3254,13 @@ export function MapCanvas({
       photoHandlesRef.current = [];
       map.off('click', STOP_LABELS_LAYER_ID, handleStopFeatureClick);
       map.off('click', STOP_ANCHORS_LAYER_ID, handleStopFeatureClick);
+      map.off('click', STOP_ANCHOR_RINGS_LAYER_ID, handleStopFeatureClick);
       map.off('mouseenter', STOP_LABELS_LAYER_ID, setPointerCursor);
       map.off('mouseleave', STOP_LABELS_LAYER_ID, resetPointerCursor);
       map.off('mouseenter', STOP_ANCHORS_LAYER_ID, setPointerCursor);
       map.off('mouseleave', STOP_ANCHORS_LAYER_ID, resetPointerCursor);
+      map.off('mouseenter', STOP_ANCHOR_RINGS_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', STOP_ANCHOR_RINGS_LAYER_ID, resetPointerCursor);
       map.off('sourcedata', syncResolvedTileProtocol);
       map.remove();
       mapRef.current = null;
@@ -3498,7 +3494,7 @@ export function MapCanvas({
       settings.building3dMinZoom,
       settings.mapStyle
     );
-    applyRoundedBuildingsToMap(map, settings.roundedBuildings !== false);
+    applyPoiDeclutterToMap(map, unifiedLayersRef.current, settings.enable3D);
 
     lastAppliedSeasonPropsKeyRef.current = '';
     lastAppliedSeasonPaintKeyRef.current = '';
@@ -3523,7 +3519,6 @@ export function MapCanvas({
     }
   }, [
     settings.enable3D,
-    settings.roundedBuildings,
     settings.building3dMinZoom,
     settings.seasonOverride,
     settings.seasonalDecorations,
@@ -3932,6 +3927,18 @@ export function MapCanvas({
       showLabels,
       showAnchors: Boolean(trip) && !cinemaMode && !cropGuide,
     });
+    const snap = controller.getSnapshot();
+    const initialFocusedId =
+      trip && snap
+        ? resolveFocusedStopVisitId(
+            trip.visits,
+            snap.lat,
+            snap.lng,
+            snap.activeVisit?.id ?? null,
+            inspectedVisitRef.current?.id ?? null
+          )
+        : inspectedVisitRef.current?.id ?? null;
+    stopLabelsManagerRef.current.setFocusedStopId(map, initialFocusedId, true);
   }, [
     trip,
     nicknames,
@@ -3943,7 +3950,28 @@ export function MapCanvas({
     cinemaMode,
     cropGuide,
     styleRevision,
+    controller,
   ]);
+
+  // Immediately focus/unfocus the single floating stop pill when user taps/closes StopInspectorPopover
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    const activeTrip = tripRef.current;
+    const snap = controller.getSnapshot();
+    const nextFocused = inspectedVisit
+      ? inspectedVisit.id
+      : activeTrip && snap
+        ? resolveFocusedStopVisitId(
+            activeTrip.visits,
+            snap.lat,
+            snap.lng,
+            snap.activeVisit?.id ?? null,
+            null
+          )
+        : null;
+    stopLabelsManagerRef.current.setFocusedStopId(map, nextFocused);
+  }, [inspectedVisit, controller]);
 
   const prevCameraModeRef = useRef<CameraMode>(cameraMode);
   const prevRecenterNonceRef = useRef<number>(recenterNonce);

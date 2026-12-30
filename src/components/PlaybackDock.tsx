@@ -17,12 +17,17 @@ import {
   X,
 } from 'lucide-react';
 import { SPEED_PRESETS } from '../engine/animationController';
+import {
+  buildStoryTimelineMap,
+  type TimelineSegmentLayout,
+} from '../engine/timelineMapper';
 import type {
   AccentThemeId,
   ActivitySubtype,
   CameraKeyframe,
   SpeedPreset,
   TelemetryFrame,
+  TimelineScaleMode,
   TransportMode,
   Trip,
   UnitSystem,
@@ -64,11 +69,14 @@ interface PlaybackDockProps {
   accentTheme: AccentThemeId;
   onTogglePlay: () => void;
   onSeekProgress: (progress: number) => void;
+  onSeekStoryProgress?: (storyProgress: number) => void;
   onStepSegment: (delta: -1 | 1) => void;
   onStepTrip?: (delta: -1 | 1) => void;
   onSelectSpeed: (preset: SpeedPreset) => void;
   smartPacing: boolean;
   onToggleSmartPacing: () => void;
+  timelineScaleMode?: TimelineScaleMode;
+  onChangeTimelineScaleMode?: (mode: TimelineScaleMode) => void;
   onToggleLoop: () => void;
   isDetachedCamera?: boolean;
   onRecenterCamera?: () => void;
@@ -291,6 +299,22 @@ export function extractVernierStopDiamonds(trip: Trip): VernierStopDiamond[] {
   }));
 }
 
+function formatCompactLegDuration(durationSec: number): string {
+  const mins = Math.max(1, Math.round(durationSec / 60));
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function formatCompactStopDuration(durationSec: number): string {
+  const mins = Math.max(1, Math.round(durationSec / 60));
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 export function PlaybackDock({
   trip,
   frame,
@@ -298,11 +322,14 @@ export function PlaybackDock({
   units,
   onTogglePlay,
   onSeekProgress,
+  onSeekStoryProgress,
   onStepSegment,
   onStepTrip,
   onSelectSpeed,
   smartPacing,
   onToggleSmartPacing,
+  timelineScaleMode = 'story',
+  onChangeTimelineScaleMode,
   onToggleLoop,
   isDetachedCamera = false,
   onRecenterCamera,
@@ -373,24 +400,57 @@ export function PlaybackDock({
     return () => window.removeEventListener('pointerdown', onDown);
   }, [speedOpen]);
 
-  const chapterGradient = useMemo(
-    () => (trip ? buildVernierChapterGradient(trip) : ''),
-    [trip]
+  const storyMap = useMemo(
+    () => (trip ? buildStoryTimelineMap(trip, timelineScaleMode) : null),
+    [trip, timelineScaleMode]
   );
 
-  const stopDots = useMemo(
-    () => (trip ? extractVernierStopDiamonds(trip) : []),
-    [trip]
+  const storySegments: readonly TimelineSegmentLayout[] = useMemo(
+    () => (storyMap ? storyMap.getSegmentLayout() : []),
+    [storyMap]
   );
 
-  const handleStepStop = (delta: -1 | 1) => {
+  const stopNodePositions = useMemo(
+    () =>
+      storySegments
+        .filter((s) => s.kind === 'STOP')
+        .map((s) => (s.startU + s.endU) * 0.5),
+    [storySegments]
+  );
+
+  const seekByBarProgress = (u: number) => {
+    const clampedU = clamp(u, 0, 1);
+    if (onSeekStoryProgress) {
+      onSeekStoryProgress(clampedU);
+      return;
+    }
+    if (trip && storyMap) {
+      const targetTimeMs = storyMap.storyProgressToWallTimeMs(clampedU);
+      const totalSpan = Math.max(1, trip.endTimeMs - trip.startTimeMs);
+      onSeekProgress(clamp((targetTimeMs - trip.startTimeMs) / totalSpan, 0, 1));
+      return;
+    }
+    onSeekProgress(clampedU);
+  };
+
+  const handleStepChapter = (delta: -1 | 1) => {
     if (!trip || !frame) return;
     unlockAudioContext();
-    const target = resolveAdjacentStopTarget(trip, frame.currentTimeMs, delta);
-    if (target) {
+    if (storyMap) {
+      const currentU = dragProgress ?? frame.storyProgress ?? storyMap.wallTimeMsToStoryProgress(frame.currentTimeMs);
+      const target = storyMap.resolveAdjacentChapterTarget(currentU, delta);
+      if (target) {
+        triggerStopDetent();
+        playScrubberTick(target.u);
+        seekByBarProgress(target.u);
+        return;
+      }
+    }
+    const fallback = resolveAdjacentStopTarget(trip, frame.currentTimeMs, delta);
+    if (fallback) {
       triggerStopDetent();
-      playScrubberTick(target.progress);
-      onSeekProgress(target.progress);
+      playScrubberTick(fallback.progress);
+      onSeekProgress(fallback.progress);
     } else {
       triggerStopDetent();
       onStepSegment(delta);
@@ -416,9 +476,9 @@ export function PlaybackDock({
     const hi = Math.max(prevP, clamped);
 
     let crossedStop = false;
-    for (let i = 0; i < stopDots.length; i++) {
-      const d = stopDots[i];
-      if (d.progress >= lo && d.progress <= hi && Math.abs(hi - lo) > 0.0005) {
+    for (let i = 0; i < stopNodePositions.length; i++) {
+      const pos = stopNodePositions[i];
+      if (pos >= lo && pos <= hi && Math.abs(hi - lo) > 0.0005) {
         crossedStop = true;
         break;
       }
@@ -441,7 +501,7 @@ export function PlaybackDock({
         playScrubberTick(clamped);
       }
     }
-    onSeekProgress(clamped);
+    seekByBarProgress(clamped);
   };
 
   const handleScrubberPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -478,7 +538,7 @@ export function PlaybackDock({
     unlockAudioContext();
     triggerCrownTick(initialP);
     playScrubberTick(initialP);
-    onSeekProgress(initialP);
+    seekByBarProgress(initialP);
   };
 
   const handleScrubberPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -525,12 +585,13 @@ export function PlaybackDock({
 
   const handleScrubberKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!frame) return;
+    const baseU = frame.storyProgress ?? frame.progress;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
       e.preventDefault();
-      onSeekProgress(clamp(frame.progress + 0.02, 0, 1));
+      seekByBarProgress(clamp(baseU + 0.02, 0, 1));
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
       e.preventDefault();
-      onSeekProgress(clamp(frame.progress - 0.02, 0, 1));
+      seekByBarProgress(clamp(baseU - 0.02, 0, 1));
     }
   };
 
@@ -560,16 +621,54 @@ export function PlaybackDock({
   if (!trip || !frame) return null;
 
   const isScrubbing = dragProgress !== null;
-  const displayProgress = dragProgress ?? frame.progress;
+  const liveStoryU = storyMap
+    ? storyMap.wallTimeMsToStoryProgress(frame.currentTimeMs)
+    : frame.progress;
+  const displayProgress = dragProgress ?? liveStoryU;
   const displayPct = clamp(displayProgress * 100, 0, 100);
   const bubbleLeftPct = clamp(displayPct, 16, 84);
 
-  const previewSubtype: ActivitySubtype = frame.activitySubtype ?? 'STILL';
+  const activeChapter = storyMap ? storyMap.getSegmentAtProgress(displayProgress) : null;
+  const previewSubtype: ActivitySubtype =
+    activeChapter?.kind === 'STOP'
+      ? 'STILL'
+      : activeChapter?.subtype ?? frame.activitySubtype ?? 'STILL';
   const previewModeLabel = SUBTYPE_LABELS[previewSubtype] ?? 'Stop';
-  const previewPlaceLabel =
+
+  let previewPlaceLabel =
     frame.activeVisit?.name ||
+    activeChapter?.label ||
     frame.activeSegment?.label ||
     trip.title;
+  if (
+    activeChapter?.kind === 'STOP' &&
+    activeChapter.durationSec >= 60
+  ) {
+    previewPlaceLabel = `${activeChapter.label} · stayed ${formatCompactStopDuration(activeChapter.durationSec)}`;
+  }
+
+  // Concise center context label beneath track: e.g. "Subway · 14 min" or "Café · stopped 45m"
+  let centerContextLabel = '';
+  if (activeChapter) {
+    if (activeChapter.kind === 'STOP') {
+      centerContextLabel = `${activeChapter.label} · stopped ${formatCompactStopDuration(activeChapter.durationSec)}`;
+    } else {
+      const modeName = SUBTYPE_LABELS[activeChapter.subtype] ?? 'Journey';
+      centerContextLabel = `${modeName} · ${formatCompactLegDuration(activeChapter.durationSec)}`;
+    }
+  } else {
+    centerContextLabel = formatClock(frame.currentTimeMs);
+  }
+
+  const leftEdgeLabel = storyMap
+    ? formatClock(storyMap.activeStartTimeMs)
+    : formatClock(trip.startTimeMs);
+  const rightEdgeLabel =
+    storyMap && timelineScaleMode === 'story' && storyMap.endSummary
+      ? storyMap.endSummary.compactEdgeLabel
+      : storyMap
+        ? formatClock(storyMap.activeEndTimeMs)
+        : formatClock(trip.endTimeMs);
 
   const isSamePreset = (a: SpeedPreset, b: SpeedPreset): boolean => {
     if (a.kind !== b.kind) return false;
@@ -690,11 +789,11 @@ export function PlaybackDock({
           </div>
         )}
 
-        {/* Inline Horizontal Speed Picker Popover (1x, 10x, 60x, Fit 30s, Fit 60s, Smart + Loop) */}
+        {/* Inline Speed & Timeline Scale Mode Popover (1x, 10x, 60x, Fit 30s, Fit 60s, Smart + Story | 24h) */}
         {speedOpen && (
           <div
             ref={speedPopoverRef}
-            className="absolute left-3 right-3 sm:right-auto bottom-full mb-2 z-30 rounded-[14px] obsidian-sheet p-2 animate-sheet-up"
+            className="absolute left-3 right-3 sm:right-auto bottom-full mb-2 z-30 rounded-[14px] obsidian-sheet p-2 space-y-2 animate-sheet-up"
           >
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
               {INLINE_SPEED_PRESETS.map((preset) => {
@@ -754,6 +853,42 @@ export function PlaybackDock({
                 <Repeat className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>
             </div>
+
+            {onChangeTimelineScaleMode && (
+              <div className="pt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#9CA3AF] font-medium pl-1">
+                  Timeline scale
+                </span>
+                <div
+                  className="inline-grid grid-cols-2 gap-0.5 p-0.5 rounded-[8px] bg-[#181B20] border border-white/[0.08]"
+                  role="group"
+                  aria-label="Timeline scale mode"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeTimelineScaleMode('story')}
+                    className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium transition-colors ${
+                      timelineScaleMode === 'story'
+                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
+                    }`}
+                  >
+                    Story
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTimelineScaleMode('clock')}
+                    className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium font-mono transition-colors ${
+                      timelineScaleMode === 'clock'
+                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
+                    }`}
+                  >
+                    24h
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -801,7 +936,7 @@ export function PlaybackDock({
             </div>
           )}
 
-          {/* Generous 44px Tall Invisible Hit Area Centered Around the Mode-Colored Track */}
+          {/* Generous 44px Tall Touch Hit Area Centered Around the Story-Time Segmented Chapter Track */}
           <div
             ref={trackRef}
             onPointerDown={handleScrubberPointerDown}
@@ -810,85 +945,127 @@ export function PlaybackDock({
             onPointerCancel={finishScrubSession}
             onKeyDown={handleScrubberKeyDown}
             role="slider"
-            aria-label="Timeline scrubber"
+            aria-label="Story-time chapter scrubber"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(displayPct)}
             tabIndex={0}
             className="relative h-[44px] flex items-center cursor-pointer select-none touch-none focus:outline-none"
           >
-            {/* Rounded Mode-Colored Track (5px resting -> 9px while scrubbing) */}
+            {/* Segmented Mode-Colored Capsule Track (6px resting -> 10px while scrubbing) */}
             <div
-              className={`relative w-full rounded-full overflow-hidden transition-[height] duration-150 ${
-                isScrubbing ? 'h-[9px]' : 'h-[5px]'
+              className={`relative w-full transition-[height] duration-150 ${
+                isScrubbing ? 'h-[10px]' : 'h-[6px]'
               }`}
-              style={{ backgroundColor: '#181B20' }}
             >
-              {/* Full-day mode color ribbon (dimmed ahead of playhead) */}
-              <div
-                className="absolute inset-0 rounded-full"
-                style={{
-                  backgroundImage: chapterGradient,
-                  opacity: 0.34,
-                }}
-              />
-              {/* Played portion at crisp full intensity */}
-              <div
-                className="absolute inset-0 rounded-full"
-                style={{
-                  backgroundImage: chapterGradient,
-                  clipPath: `inset(0 ${(100 - displayPct).toFixed(3)}% 0 0)`,
-                }}
-              />
+              {storySegments.map((seg) => {
+                if (seg.kind === 'STOP') {
+                  const midPct = ((seg.startU + seg.endU) * 0.5) * 100;
+                  const isActiveStop =
+                    (displayProgress >= seg.startU && displayProgress <= seg.endU) ||
+                    (Boolean(seg.visitId) && frame.activeVisit?.id === seg.visitId);
+                  const isPassedStop = displayProgress > seg.endU;
+                  return (
+                    <span
+                      key={seg.id}
+                      aria-hidden="true"
+                      style={{ left: `${midPct.toFixed(3)}%` }}
+                      className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full pointer-events-none transition-all duration-150 ${
+                        isActiveStop
+                          ? 'w-[8px] h-[8px] bg-[#38BDF8] ring-2 ring-[#F4F5F7]/90 z-10'
+                          : isPassedStop
+                            ? 'w-[6px] h-[6px] bg-[#F4F5F7]/85 border border-[#090A0C]'
+                            : 'w-[6px] h-[6px] bg-[#9CA3AF]/55 border border-[#090A0C]'
+                      }`}
+                    />
+                  );
+                }
+
+                const leftPct = seg.startU * 100;
+                const widthPct = Math.max(0.4, seg.widthU * 100);
+                const playedFrac =
+                  displayProgress >= seg.endU
+                    ? 1
+                    : displayProgress <= seg.startU
+                      ? 0
+                      : seg.widthU > 1e-6
+                        ? clamp((displayProgress - seg.startU) / seg.widthU, 0, 1)
+                        : 0;
+
+                return (
+                  <div
+                    key={seg.id}
+                    aria-hidden="true"
+                    style={{
+                      left: `${leftPct.toFixed(3)}%`,
+                      width: `${widthPct.toFixed(3)}%`,
+                      paddingLeft: '1.5px',
+                      paddingRight: '1.5px',
+                    }}
+                    className="absolute top-0 bottom-0 pointer-events-none"
+                  >
+                    <div
+                      className="relative w-full h-full rounded-full overflow-hidden"
+                      style={{ backgroundColor: '#181B20' }}
+                    >
+                      {/* Unplayed capsule silhouette */}
+                      <div
+                        className="absolute inset-0 rounded-full"
+                        style={{
+                          backgroundColor: seg.color,
+                          opacity: 0.28,
+                        }}
+                      />
+                      {/* Played crisp mode-colored fill */}
+                      {playedFrac > 0 && (
+                        <div
+                          className="absolute inset-y-0 left-0 rounded-full"
+                          style={{
+                            width: `${(playedFrac * 100).toFixed(2)}%`,
+                            backgroundColor: seg.color,
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
-            {/* Minimal Tick Dots Along Track Marking Major Stops */}
-            {stopDots.map((stop) => {
-              const isActiveStop = frame.activeVisit?.id === stop.id;
+            {/* Subtle Keyframe Markers Along Track (mapped onto exact Story-Time position) */}
+            {directorKeyframes.map((kf) => {
+              const kfTimeMs =
+                trip.startTimeMs + (trip.endTimeMs - trip.startTimeMs) * kf.progress;
+              const kfU = storyMap
+                ? storyMap.wallTimeMsToStoryProgress(kfTimeMs)
+                : kf.progress;
               return (
                 <span
-                  key={stop.id}
+                  key={kf.id}
                   aria-hidden="true"
-                  style={{ left: `${(stop.progress * 100).toFixed(3)}%` }}
-                  className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full pointer-events-none transition-transform ${
-                    isActiveStop
-                      ? 'w-2 h-2 bg-emerald-400 border border-[#090A0C]'
-                      : 'w-1.5 h-1.5 bg-[#F4F5F7]/70 border border-[#090A0C]'
-                  }`}
+                  style={{ left: `${(kfU * 100).toFixed(3)}%` }}
+                  className="absolute top-[8px] -translate-x-1/2 w-1.5 h-1.5 rotate-45 bg-amber-400 border border-[#090A0C] pointer-events-none"
                 />
               );
             })}
-
-            {/* Subtle Keyframe Markers Along Track (only when keyframes exist) */}
-            {directorKeyframes.map((kf) => (
-              <span
-                key={kf.id}
-                aria-hidden="true"
-                style={{ left: `${(kf.progress * 100).toFixed(3)}%` }}
-                className="absolute top-[9px] -translate-x-1/2 w-1.5 h-1.5 rotate-45 bg-amber-400 border border-[#090A0C] pointer-events-none"
-              />
-            ))}
 
             {/* Crisp White Circular Thumb (expands smoothly on touch, zero neon glow) */}
             <div
               aria-hidden="true"
               style={{ left: `${displayPct.toFixed(3)}%` }}
-              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F4F5F7] border-2 border-[#090A0C] pointer-events-none transition-transform duration-150 ${
+              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F4F5F7] border-2 border-[#090A0C] pointer-events-none transition-transform duration-150 z-20 ${
                 isScrubbing ? 'w-5 h-5 scale-105' : 'w-3.5 h-3.5'
               }`}
             />
           </div>
 
-          {/* Clean Boundary Timestamps Directly Beneath Track Edges */}
-          <div className="-mt-1.5 mb-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#9CA3AF] select-none">
-            <span>{formatClock(trip.startTimeMs)}</span>
-            <span>
-              <span className="text-[#F4F5F7]">
-                {formatClock(frame.currentTimeMs)}
-              </span>
-              <span className="text-[#6B7280] mx-1">/</span>
-              <span>{formatClock(trip.endTimeMs)}</span>
+          {/* Concise Context Row Beneath Track Edges (Left Edge | Active Chapter | Right Edge) */}
+          <div className="-mt-1.5 mb-2 flex items-center justify-between gap-2 text-[11px] tabular-nums text-[#9CA3AF] select-none">
+            <span className="font-mono shrink-0">{leftEdgeLabel}</span>
+            <span className="min-w-0 truncate text-center text-[#D1D5DB] font-medium">
+              {centerContextLabel}
             </span>
+            <span className="font-mono shrink-0">{rightEdgeLabel}</span>
           </div>
         </div>
 
@@ -918,14 +1095,14 @@ export function PlaybackDock({
             </button>
           </div>
 
-          {/* Center: Prev Stop, Large Alabaster Play/Pause, Next Stop */}
+          {/* Center: Prev Leg/Stop, Large Alabaster Play/Pause, Next Leg/Stop */}
           <div className="flex items-center justify-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => handleStepStop(-1)}
+              onClick={() => handleStepChapter(-1)}
               className="w-9 h-9 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.95] transition-all"
-              title="Previous Stop"
-              aria-label="Previous Stop"
+              title="Previous Leg or Stop"
+              aria-label="Previous Leg or Stop"
             >
               <SkipBack className="w-4 h-4" strokeWidth={1.5} />
             </button>
@@ -949,10 +1126,10 @@ export function PlaybackDock({
 
             <button
               type="button"
-              onClick={() => handleStepStop(1)}
+              onClick={() => handleStepChapter(1)}
               className="w-9 h-9 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.95] transition-all"
-              title="Next Stop"
-              aria-label="Next Stop"
+              title="Next Leg or Stop"
+              aria-label="Next Leg or Stop"
             >
               <SkipForward className="w-4 h-4" strokeWidth={1.5} />
             </button>
