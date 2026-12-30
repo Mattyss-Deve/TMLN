@@ -105,7 +105,7 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
     const { storage, store } = createMockCacheStorage();
     const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
     const baseFetch = vi.fn(async () => new Response(payload, { status: 200 }));
-    const ramCache = new Map<string, ArrayBuffer>();
+    const ramCache = new Map<string, Uint8Array>();
     const handler = createChronomapProtocolHandler(
       baseFetch as unknown as typeof fetch,
       storage,
@@ -137,7 +137,7 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
       fetch204 as unknown as typeof fetch,
       storage,
       4000,
-      new Map<string, ArrayBuffer>()
+      new Map<string, Uint8Array>()
     );
     const emptyRes = await handler204(
       { url: `${CHRONOMAP_PROTOCOL_PREFIX}https://tiles.openfreemap.org/planet/14/0/0.pbf` },
@@ -197,7 +197,7 @@ describe('MapLibre addProtocol Zero-Latency Tile Cache & 360° U-Turn Pre-Loader
       { lat: 50.0875, lng: 14.4215 },
     ];
 
-    const ramCache = new Map<string, ArrayBuffer>();
+    const ramCache = new Map<string, Uint8Array>();
     const firstRun = await precacheCorridorTiles(route, 'DAYLIGHT', undefined, {
       styleSources,
       fetchFn: baseFetch as unknown as typeof fetch,

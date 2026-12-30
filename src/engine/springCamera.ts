@@ -643,28 +643,28 @@ export function resolveStabilizedCameraTargetsInPlace(
   const cutoffThreshold = clamp(
     Number.isFinite(params.building3dMinZoom ?? NaN)
       ? (params.building3dMinZoom as number)
-      : 14.4,
-    14.0,
+      : 13.4,
+    13.0,
     14.8
   );
 
   if (cam.altitudeBand === 'REGIONAL_OVERVIEW') {
-    // Intercity / Highway Sprint (> 1,200 m/s traversed): cleanly below 3D cutoff
+    // Intercity / Highway Sprint (> 1,200 m/s traversed): cleanly below 3D growth start
     out.zoom = Math.max(11.6, 12.6 - uTurnPullback * 0.5);
     out.pitch = enable3D ? 40 : 0;
     return out;
   }
 
   if (cam.altitudeBand === 'FAST_TRANSIT') {
-    // Fast Transit Pace (300–1,200 m/s traversed): zoom 13.0–13.7, strictly below threshold - 0.15
-    const baseFastZoom = clamp(Math.min(13.6, cutoffThreshold - 0.25), 13.0, 13.7);
-    out.zoom = clamp(baseFastZoom - uTurnPullback * 0.6, 13.0, 13.7);
+    // Fast Transit Pace (300–1,200 m/s traversed): zoom 13.0–13.6 so buildings fold smoothly into footprints
+    const baseFastZoom = clamp(Math.min(13.5, cutoffThreshold - 0.15), 12.9, 13.6);
+    out.zoom = clamp(baseFastZoom - uTurnPullback * 0.5, 12.8, 13.6);
     out.pitch = enable3D ? 46 : 0;
     return out;
   }
 
-  // City / Scenic Pace (< 300 m/s traversed): zoom 15.0–15.4, strictly above threshold + 0.20
-  const scenicBaseZoom = clamp(Math.max(15.2, cutoffThreshold + 0.25), 15.0, 15.4);
+  // City / Scenic Pace (< 300 m/s traversed): zoom 15.0–15.4, strictly above startZoom + 1.1 full growth
+  const scenicBaseZoom = clamp(Math.max(15.2, cutoffThreshold + 1.25), 15.0, 15.4);
   out.zoom = scenicBaseZoom - uTurnPullback;
   out.pitch = enable3D ? 54 : 0;
   return out;

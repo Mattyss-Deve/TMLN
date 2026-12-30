@@ -654,7 +654,7 @@ describe('GPU line-gradient Tail Shader & MapLibre stop monotonicity', () => {
       );
     }
     expect(fastTransit.band).toBe('FAST_TRANSIT');
-    expect(fastTransit.zoom).toBeCloseTo(13.6, 2);
+    expect(fastTransit.zoom).toBeCloseTo(13.25, 2);
     expect(fastTransit.pitch).toBe(46);
 
     // 3. Brief slowdown inside 3.5s hold window MUST stay in FAST_TRANSIT (no zoom bouncing!)
@@ -673,7 +673,7 @@ describe('GPU line-gradient Tail Shader & MapLibre stop monotonicity', () => {
       now + 600
     );
     expect(heldDuringLock.band).toBe('FAST_TRANSIT');
-    expect(heldDuringLock.zoom).toBeCloseTo(13.6, 2);
+    expect(heldDuringLock.zoom).toBeCloseTo(13.25, 2);
 
     // 4. Intercity / Highway Sprint (> 1,200 m/s traversed): e.g. 90 km/h at 120x = 3,000 m/s
     now += CAMERA_BAND_HOLD_MS + 500;

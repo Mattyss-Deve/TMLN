@@ -6,7 +6,9 @@ export const CHRONOMAP_PROTOCOL = 'chronomap';
 export const CHRONOMAP_PROTOCOL_PREFIX = `${CHRONOMAP_PROTOCOL}://`;
 export const TILE_CACHE_NAME = 'chronomap-tiles-v2';
 export const MAX_CACHED_TILES = 6000;
-export const MAX_RAM_TILE_ENTRIES = 2200;
+export const MAX_RAM_TILE_ENTRIES = 2400;
+export const PROTOCOL_RETRY_BACKOFF_MS = 180;
+export const OPENFREEMAP_VECTOR_MAXZOOM = 14;
 export const PRECACHE_CONCURRENCY = 16;
 export const PRECACHE_TIMEOUT_MS = 7500;
 export const CORRIDOR_DENSIFY_STEP_M = 180;
@@ -17,12 +19,14 @@ export const UTURN_ANGLE_THRESHOLD_DEG = 100;
 export const UTURN_BUFFER_TILES = 3;
 
 /**
- * L1 In-Memory ArrayBuffer LRU Cache (`RAM_TILE_LRU`):
- * Holds up to 2,200 `.pbf`/raster tile buffers in JS memory so
- * `addProtocol('chronomap', ...)` serves hot tiles in `< 0.05 ms` with zero
- * Chromium WebView disk IPC.
+ * L1 In-Memory Immutable `Uint8Array` LRU Cache (`RAM_TILE_LRU`, v3.6.0):
+ * Holds up to 2,400 immutable `.pbf`/raster tile byte copies in JS memory so
+ * `addProtocol('chronomap', ...)` ALWAYS returns a fresh transferable
+ * `ArrayBuffer` slice (`< 0.05 ms`), preventing MapLibre Web Worker
+ * `postMessage` transfers from neutering cached buffers into `0`-byte blanks.
  */
-export const RAM_TILE_LRU = new Map<string, ArrayBuffer>();
+export type RamTileCache = Map<string, Uint8Array>;
+export const RAM_TILE_LRU: RamTileCache = new Map<string, Uint8Array>();
 
 export interface RamCacheTelemetry {
   hits: number;
@@ -60,47 +64,70 @@ export function resetRamCacheTelemetry(): void {
 
 /**
  * Reads a tile buffer from the L1 RAM LRU cache, refreshing its recency and
- * returning a cloned `ArrayBuffer` (safe for MapLibre worker transfer).
+ * returning a fresh transferable `ArrayBuffer` slice so MapLibre Worker
+ * `postMessage` transfers NEVER neuter the cached `Uint8Array`.
  */
 export function getRamTile(
   url: string,
-  cache: Map<string, ArrayBuffer> = RAM_TILE_LRU
+  cache: RamTileCache = RAM_TILE_LRU
 ): ArrayBuffer | null {
   const existing = cache.get(url);
   if (!existing) return null;
+  if (existing.byteLength <= 0) {
+    cache.delete(url);
+    return null;
+  }
   cache.delete(url);
   cache.set(url, existing);
-  return existing.slice(0);
+  if (existing.buffer instanceof ArrayBuffer) {
+    return existing.buffer.slice(
+      existing.byteOffset,
+      existing.byteOffset + existing.byteLength
+    );
+  }
+  const copy = new Uint8Array(existing.byteLength);
+  copy.set(existing);
+  return copy.buffer;
 }
 
 /**
- * Inserts/promotes a tile `ArrayBuffer` into the L1 RAM LRU cache, cloning the
- * payload and evicting the least-recently-used entry when capacity is exceeded.
+ * Inserts/promotes a non-empty tile payload into the L1 RAM LRU cache as an
+ * immutable `Uint8Array` copy, rejecting empty (`0`-byte) buffers and evicting
+ * the least-recently-used entry when capacity (`2,400`) is exceeded.
  */
 export function setRamTile(
   url: string,
-  buffer: ArrayBuffer,
+  buffer: ArrayBuffer | Uint8Array,
   maxEntries = MAX_RAM_TILE_ENTRIES,
-  cache: Map<string, ArrayBuffer> = RAM_TILE_LRU
-): void {
-  if (!url || !buffer || maxEntries <= 0) return;
-  const copy = buffer.slice(0);
+  cache: RamTileCache = RAM_TILE_LRU
+): boolean {
+  if (!url || !buffer || maxEntries <= 0) return false;
+  const view =
+    buffer instanceof Uint8Array
+      ? buffer
+      : new Uint8Array(buffer);
+  if (view.byteLength <= 0) return false;
+
+  const immutableCopy = new Uint8Array(view.byteLength);
+  immutableCopy.set(view);
+
   if (cache.has(url)) {
     cache.delete(url);
   }
-  cache.set(url, copy);
+  cache.set(url, immutableCopy);
   while (cache.size > maxEntries) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
     cache.delete(oldestKey);
   }
+  return true;
 }
 
 /**
  * Clears the L1 RAM tile LRU cache (primarily for tests or memory pressure cleanup).
  */
 export function clearRamTileLru(
-  cache: Map<string, ArrayBuffer> = RAM_TILE_LRU
+  cache: RamTileCache = RAM_TILE_LRU
 ): void {
   cache.clear();
 }
@@ -160,7 +187,7 @@ export interface PrecacheCorridorOptions {
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
   cacheStorage?: CacheStorage;
-  ramCache?: Map<string, ArrayBuffer>;
+  ramCache?: RamTileCache;
   maxRamEntries?: number;
 }
 
@@ -842,6 +869,195 @@ export function rewriteStyleSourcesToChronomapProtocol(map: {
   return rewrittenCount;
 }
 
+/**
+ * Enforces `maxzoom: 14` on OpenFreeMap vector sources after `style.load` so
+ * MapLibre immediately GPU-overzooms cached `z=14` tiles at `z=15–18` instead
+ * of issuing dead high-zoom tile fetches.
+ */
+export function enforceOpenFreeMapVectorMaxZoom(
+  map: {
+    getStyle?: () => { sources?: Record<string, unknown> } | undefined;
+    getSource?: (id: string) => unknown;
+  },
+  maxZoom = OPENFREEMAP_VECTOR_MAXZOOM
+): number {
+  const sources = map.getStyle?.()?.sources;
+  if (!sources) return 0;
+
+  let lockedCount = 0;
+  for (const [id, rawSpec] of Object.entries(sources)) {
+    const spec = rawSpec as
+      | { type?: string; url?: unknown; tiles?: unknown; maxzoom?: number }
+      | undefined;
+    if (!spec || spec.type !== 'vector') continue;
+
+    const liveSource = map.getSource?.(id) as
+      | { url?: unknown; tiles?: unknown; maxzoom?: number }
+      | undefined;
+    const isOpenFreeMap =
+      (typeof spec.url === 'string' && spec.url.includes('openfreemap')) ||
+      (typeof liveSource?.url === 'string' && liveSource.url.includes('openfreemap')) ||
+      (Array.isArray(spec.tiles) &&
+        spec.tiles.some((u) => typeof u === 'string' && u.includes('openfreemap'))) ||
+      (Array.isArray(liveSource?.tiles) &&
+        liveSource.tiles.some((u) => typeof u === 'string' && u.includes('openfreemap'))) ||
+      id === 'openmaptiles' ||
+      id === 'openfreemap-3d';
+
+    if (!isOpenFreeMap) continue;
+
+    let changed = false;
+    if (liveSource && (typeof liveSource.maxzoom !== 'number' || liveSource.maxzoom > maxZoom)) {
+      try {
+        liveSource.maxzoom = maxZoom;
+        changed = true;
+      } catch {
+        // Ignore read-only source instances
+      }
+    }
+    if (typeof spec.maxzoom !== 'number' || spec.maxzoom > maxZoom) {
+      try {
+        spec.maxzoom = maxZoom;
+        changed = true;
+      } catch {
+        // Ignore frozen style spec
+      }
+    }
+    if (changed) lockedCount += 1;
+  }
+
+  return lockedCount;
+}
+
+/**
+ * Computes the next `count` (default `3`) unique `z=14` corridor tiles
+ * `2–4 seconds` ahead of the craft's current position along `bearingDeg`.
+ */
+export function computeLookaheadZ14Tiles(
+  lat: number,
+  lng: number,
+  bearingDeg: number,
+  effectiveGroundSpeedMps: number,
+  count = 3
+): TileCoord[] {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || count <= 0) return [];
+  const safeBearing = Number.isFinite(bearingDeg) ? bearingDeg : 0;
+  const speedMps = Math.max(8, Number.isFinite(effectiveGroundSpeedMps) ? effectiveGroundSpeedMps : 20);
+  const rad = (safeBearing * Math.PI) / 180;
+  const cosLat = Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+
+  const out: TileCoord[] = [];
+  const seen = new Set<string>();
+  const currentTile = lngLatToTile(lng, lat, OPENFREEMAP_VECTOR_MAXZOOM);
+  seen.add(`${currentTile.z}/${currentTile.x}/${currentTile.y}`);
+
+  // Sample 2.0s, 3.0s, 4.0s (+ slightly farther steps if slow) ahead
+  const baseLeadSec = [2.0, 3.0, 4.0, 5.2, 6.5];
+  for (let i = 0; i < baseLeadSec.length && out.length < count; i++) {
+    const distM = clamp(speedMps * baseLeadSec[i], 380 * (i + 1), 6500);
+    const dLat = (Math.cos(rad) * distM) / 111_320;
+    const dLng = (Math.sin(rad) * distM) / (111_320 * cosLat);
+    const tile = lngLatToTile(lng + dLng, lat + dLat, OPENFREEMAP_VECTOR_MAXZOOM);
+    const key = `${tile.z}/${tile.x}/${tile.y}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(tile);
+    }
+  }
+  return out;
+}
+
+const activeLookaheadInFlight = new Set<string>();
+
+/**
+ * Schedules asynchronous idle-time warming of upcoming `z=14` corridor tiles
+ * into L1 `RAM_TILE_LRU` + L2 `CacheStorage` using `requestIdleCallback` (with
+ * `setTimeout` fallback) so long 100 km days never encounter cold tiles.
+ */
+export function scheduleLookaheadTileWarmup(
+  urls: string[],
+  options: {
+    fetchFn?: typeof fetch;
+    cacheStorage?: CacheStorage;
+    ramCache?: RamTileCache;
+    maxRamEntries?: number;
+  } = {}
+): void {
+  if (urls.length === 0) return;
+  const ramCache = options.ramCache ?? RAM_TILE_LRU;
+  const maxRamEntries = options.maxRamEntries ?? MAX_RAM_TILE_ENTRIES;
+  const pending = urls.filter(
+    (u) => u && !ramCache.has(u) && !activeLookaheadInFlight.has(u)
+  );
+  if (pending.length === 0) return;
+
+  const runWarmup = () => {
+    const fetchFn =
+      options.fetchFn ??
+      (typeof window !== 'undefined' && typeof window.fetch === 'function'
+        ? window.fetch.bind(window)
+        : fetch);
+    const cacheStorage =
+      options.cacheStorage ??
+      (typeof window !== 'undefined' && 'caches' in window ? window.caches : undefined);
+
+    void (async () => {
+      const cache = cacheStorage
+        ? await cacheStorage.open(TILE_CACHE_NAME).catch(() => null)
+        : null;
+
+      for (const url of pending) {
+        if (ramCache.has(url) || activeLookaheadInFlight.has(url)) continue;
+        activeLookaheadInFlight.add(url);
+        try {
+          if (cache) {
+            const hit = await cache.match(url).catch(() => undefined);
+            if (hit) {
+              const buf = await hit.arrayBuffer();
+              if (buf.byteLength > 0) {
+                setRamTile(url, buf, maxRamEntries, ramCache);
+                continue;
+              }
+            }
+          }
+          const res = await fetchFn(url);
+          if (res && res.ok && res.status !== 204) {
+            const buf = await res.arrayBuffer();
+            if (buf.byteLength > 0) {
+              setRamTile(url, buf, maxRamEntries, ramCache);
+              if (cache) {
+                const headers = new Headers();
+                const cc = res.headers?.get?.('cache-control');
+                if (cc) headers.set('cache-control', cc);
+                void cache
+                  .put(url, new Response(buf.slice(0), { status: 200, headers }))
+                  .catch(() => {});
+              }
+            }
+          }
+        } catch {
+          // Non-critical background prefetch error
+        } finally {
+          activeLookaheadInFlight.delete(url);
+        }
+      }
+    })();
+  };
+
+  const ric =
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        }).requestIdleCallback
+      : undefined;
+
+  if (typeof ric === 'function') {
+    ric(runWarmup, { timeout: 600 });
+  } else {
+    setTimeout(runWarmup, 40);
+  }
+}
+
 async function fetchTileJsonTemplates(
   tileJsonUrl: string,
   fetchFn: typeof fetch,
@@ -964,22 +1180,46 @@ export interface ChronomapProtocolResult {
   expires?: string | null;
 }
 
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name;
+  return name === 'AbortError';
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
- * Creates MapLibre's native `addProtocol('chronomap', ...)` handler (v3.3.0):
+ * Creates MapLibre's native `addProtocol('chronomap', ...)` handler (v3.6.0):
  * - Strips the `'chronomap://'` prefix to recover the real `https://` tile URL.
- * - Step 1 (L1 RAM LRU, `< 0.05 ms`): Checks `RAM_TILE_LRU` first and returns a
- *   cloned `ArrayBuffer` immediately with zero Chromium WebView disk IPC.
+ * - Step 1 (L1 Immutable `Uint8Array` RAM LRU, `< 0.05 ms`): Checks `RAM_TILE_LRU`
+ *   (capacity `2,400`) and ALWAYS returns a fresh transferable `ArrayBuffer` slice
+ *   so Worker transfers NEVER neuter cached tiles into `0`-byte blanks.
  * - Step 2 (L2 `CacheStorage`): Falls back to `caches.open('chronomap-tiles-v2')`,
- *   promoting hits straight into L1 RAM.
- * - Step 3 (Network): Fetches with `abortController.signal`, stores in L1 RAM +
- *   background L2 `CacheStorage` (capped at `maxEntries`), and returns `{ data }`.
+ *   rejecting/evicting empty corrupt hits and promoting valid hits into L1 RAM.
+ * - Step 3 (Network + 1-Retry `180ms` abort-aware backoff): Validates
+ *   `response.ok && buffer.byteLength > 0` BEFORE persisting into L1 or L2, and
+ *   handles `AbortError` cleanly without unhandled rejections.
  */
 export function createChronomapProtocolHandler(
   baseFetch: typeof fetch = fetch,
   cacheStorage?: CacheStorage,
   maxEntries = MAX_CACHED_TILES,
-  ramCache: Map<string, ArrayBuffer> = RAM_TILE_LRU,
-  maxRamEntries = MAX_RAM_TILE_ENTRIES
+  ramCache: RamTileCache = RAM_TILE_LRU,
+  maxRamEntries = MAX_RAM_TILE_ENTRIES,
+  retryBackoffMs = PROTOCOL_RETRY_BACKOFF_MS
 ): (
   params: { url: string },
   abortController: AbortController
@@ -999,24 +1239,31 @@ export function createChronomapProtocolHandler(
     params: { url: string },
     abortController: AbortController
   ): Promise<ChronomapProtocolResult> => {
+    const signal = abortController?.signal;
     const realUrl = stripChronomapProtocol(params.url);
     const trackGlobalStats = ramCache === RAM_TILE_LRU;
     if (trackGlobalStats) {
       ramCacheStats.lookups += 1;
     }
 
-    // 1. L1 RAM LRU hit (< 0.05 ms, zero Chromium disk IPC)
+    // 1. L1 RAM LRU hit (< 0.05 ms, fresh transferable ArrayBuffer slice)
     const ramHit = getRamTile(realUrl, ramCache);
-    if (ramHit) {
+    if (ramHit && ramHit.byteLength > 0) {
       if (trackGlobalStats) {
         ramCacheStats.hits += 1;
       }
       return { data: ramHit };
     }
 
+    if (signal?.aborted) {
+      const abortErr = new Error('Tile request aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
     const cache = await getCache();
 
-    // 2. L2 CacheStorage hit (zero network; promote straight into L1 RAM)
+    // 2. L2 CacheStorage hit (zero network; validate byteLength > 0 & promote into L1 RAM)
     if (cache) {
       try {
         const hit = await cache.match(realUrl);
@@ -1024,37 +1271,98 @@ export function createChronomapProtocolHandler(
           const data = await hit.arrayBuffer();
           if (data.byteLength > 0) {
             setRamTile(realUrl, data, maxRamEntries, ramCache);
+            return {
+              data: data.slice(0),
+              cacheControl: hit.headers?.get?.('cache-control') ?? null,
+              expires: hit.headers?.get?.('expires') ?? null,
+            };
           }
-          return {
-            data,
-            cacheControl: hit.headers?.get?.('cache-control') ?? null,
-            expires: hit.headers?.get?.('expires') ?? null,
-          };
+          // Evict corrupted 0-byte cached response so network fetch can heal it
+          void cache.delete(realUrl).catch(() => {});
         }
       } catch {
         // Fall through to network
       }
     }
 
-    // 3. Network fetch respecting MapLibre's AbortController
-    const response = await baseFetch(realUrl, {
-      signal: abortController?.signal,
-    });
+    // 3. Network fetch with 1 automatic retry (180ms abort-aware backoff) on transient errors
+    let response: Response | null = null;
+    let lastError: unknown = null;
 
-    if (response.status === 204) {
-      return { data: null };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Tile request aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      try {
+        const res = await baseFetch(realUrl, { signal });
+        if (res.status === 204) {
+          return { data: null };
+        }
+        // Retry once on transient 5xx / 429 server responses
+        if (!res.ok && attempt === 0 && (res.status >= 500 || res.status === 429)) {
+          const canContinue = await waitAbortable(retryBackoffMs, signal);
+          if (!canContinue) {
+            const abortErr = new Error('Tile request aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          continue;
+        }
+        response = res;
+        break;
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) {
+          throw err;
+        }
+        lastError = err;
+        if (attempt === 0) {
+          const canContinue = await waitAbortable(retryBackoffMs, signal);
+          if (!canContinue) {
+            const abortErr = new Error('Tile request aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          continue;
+        }
+      }
     }
+
+    if (!response) {
+      throw lastError ?? new Error('Tile fetch failed after retry');
+    }
+
     if (!response.ok) {
       throw new Error(
         `Tile fetch error ${response.status}: ${response.statusText || 'Failed'}`
       );
     }
 
+    const data = await response.arrayBuffer();
+    // Strictly reject empty (0-byte) payloads from L1 RAM and L2 CacheStorage
+    if (data.byteLength <= 0) {
+      return { data: null };
+    }
+
+    // Valid non-empty response -> persist immutable copy into L1 RAM + background L2 CacheStorage
+    setRamTile(realUrl, data, maxRamEntries, ramCache);
+
     if (cache) {
       try {
-        const clone = response.clone();
+        const headers = new Headers();
+        const cc = response.headers?.get?.('cache-control');
+        const exp = response.headers?.get?.('expires');
+        const ct = response.headers?.get?.('content-type');
+        if (cc) headers.set('cache-control', cc);
+        if (exp) headers.set('expires', exp);
+        if (ct) headers.set('content-type', ct);
+        const cacheResponse = new Response(data.slice(0), {
+          status: response.status,
+          headers,
+        });
         void cache
-          .put(realUrl, clone)
+          .put(realUrl, cacheResponse)
           .then(() => {
             writesSincePrune += 1;
             if (writesSincePrune >= 160) {
@@ -1066,16 +1374,12 @@ export function createChronomapProtocolHandler(
             // Ignore quota/storage errors
           });
       } catch {
-        // Ignore clone errors
+        // Ignore cache persistence errors
       }
     }
 
-    const data = await response.arrayBuffer();
-    if (data.byteLength > 0) {
-      setRamTile(realUrl, data, maxRamEntries, ramCache);
-    }
     return {
-      data,
+      data: data.slice(0),
       cacheControl: response.headers?.get?.('cache-control') ?? null,
       expires: response.headers?.get?.('expires') ?? null,
     };
@@ -1338,25 +1642,31 @@ export async function precacheCorridorTiles(
               }
             }
 
-            // 3. Network fetch -> store into L2 CacheStorage AND L1 RAM LRU
+            // 3. Network fetch -> validate response.ok && byteLength > 0 before persisting to L1 & L2
             const res = await fetchFn(url, { signal: abortCtrl.signal });
-            if (res && (res.ok || res.type === 'opaque')) {
-              if (cache) {
-                try {
-                  await cache.put(url, res.clone());
-                } catch {
-                  // Ignore storage quota error
-                }
-              }
+            if (res && res.ok && res.status !== 204) {
               try {
                 const buf = await res.arrayBuffer();
                 if (buf.byteLength > 0) {
                   setRamTile(url, buf, maxRamEntries, ramCache);
+                  if (cache) {
+                    try {
+                      const headers = new Headers();
+                      const cc = res.headers?.get?.('cache-control');
+                      if (cc) headers.set('cache-control', cc);
+                      await cache.put(
+                        url,
+                        new Response(buf.slice(0), { status: res.status, headers })
+                      );
+                    } catch {
+                      // Ignore storage quota error
+                    }
+                  }
+                  downloaded += 1;
                 }
               } catch {
-                // Ignore opaque response arrayBuffer errors
+                // Ignore response decode errors
               }
-              downloaded += 1;
             }
           } catch {
             // Ignore individual tile/abort errors so other workers proceed

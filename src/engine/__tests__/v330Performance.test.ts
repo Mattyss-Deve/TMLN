@@ -98,9 +98,9 @@ function makeVisit(id: string, lat: number, lng: number): PlaceVisit {
 }
 
 describe('v3.3.0 120Hz Silky Performance, L1 RAM Tile Engine & Phase-Locked Camera', () => {
-  it('preserves v3.3.0 120Hz performance tuning in v3.5.0 (16 workers, 180m densification, 7.5s adaptive timeout, 2200 L1 RAM slots)', () => {
-    expect(APP_VERSION).toBe('v3.5.0');
-    expect(MAX_RAM_TILE_ENTRIES).toBe(2200);
+  it('preserves v3.3.0 120Hz performance tuning in v3.6.0 (16 workers, 180m densification, 7.5s adaptive timeout, 2400 L1 RAM slots)', () => {
+    expect(APP_VERSION).toBe('v3.6.0');
+    expect(MAX_RAM_TILE_ENTRIES).toBe(2400);
     expect(CORRIDOR_DENSIFY_STEP_M).toBe(180);
     expect(PRECACHE_CONCURRENCY).toBe(16);
     expect(PRECACHE_TIMEOUT_MS).toBe(7500);
@@ -109,7 +109,7 @@ describe('v3.3.0 120Hz Silky Performance, L1 RAM Tile Engine & Phase-Locked Came
   });
 
   it('enforces L1 RAM LRU hit cloning, recency promotion, eviction ordering, and L2 CacheStorage promotion', async () => {
-    const lru = new Map<string, ArrayBuffer>();
+    const lru = new Map<string, Uint8Array>();
     const bufA = new Uint8Array([10, 20, 30]).buffer;
     const bufB = new Uint8Array([40, 50, 60]).buffer;
     const bufC = new Uint8Array([70, 80, 90]).buffer;
@@ -140,7 +140,7 @@ describe('v3.3.0 120Hz Silky Performance, L1 RAM Tile Engine & Phase-Locked Came
     await cache.put(l2Url, new Response(new Uint8Array([9, 8, 7]), { status: 200 }));
 
     const baseFetch = vi.fn(async () => new Response(new Uint8Array([1, 1, 1]), { status: 200 }));
-    const protocolLru = new Map<string, ArrayBuffer>();
+    const protocolLru = new Map<string, Uint8Array>();
     const handler = createChronomapProtocolHandler(
       baseFetch as unknown as typeof fetch,
       storage,

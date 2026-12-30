@@ -258,10 +258,10 @@ function buildMultiStopTrip(): Trip {
   };
 }
 
-describe('ChronoMap v3.5.0 — Tile Cache Priority Ordering & 2,200 RAM LRU', () => {
+describe('ChronoMap v3.5.0+ — Tile Cache Priority Ordering & 2,400 RAM LRU', () => {
   it('enforces priority order: Base Pyramid (z11-13, 3-tile margin) -> Start/End Destination 3-tile blocks -> Chronological Corridor', async () => {
-    expect(APP_VERSION).toBe('v3.5.0');
-    expect(MAX_RAM_TILE_ENTRIES).toBe(2200);
+    expect(APP_VERSION).toBe('v3.6.0');
+    expect(MAX_RAM_TILE_ENTRIES).toBe(2400);
     expect(BASE_PYRAMID_MARGIN_TILES).toBe(3);
     expect(DESTINATION_ANCHOR_BUFFER_TILES).toBe(3);
 
@@ -318,7 +318,7 @@ describe('ChronoMap v3.5.0 — Tile Cache Priority Ordering & 2,200 RAM LRU', ()
       },
       fetchFn: mockFetch as unknown as typeof fetch,
       cacheStorage: storage,
-      ramCache: new Map<string, ArrayBuffer>(),
+      ramCache: new Map<string, Uint8Array>(),
       concurrency: 1,
       timeoutMs: 10_000,
     });
@@ -344,43 +344,41 @@ describe('ChronoMap v3.5.0 — Tile Cache Priority Ordering & 2,200 RAM LRU', ()
   });
 });
 
-describe('ChronoMap v3.5.0 — Deterministic 3D Building Zoom Cutoff & Governor Alignment', () => {
-  it('evaluates strictly 0 below threshold - 0.15, smoothly ramps across [t-0.15, t+0.20], and reaches 1.0 above threshold + 0.20', () => {
-    expect(BUILDING_3D_SOURCE_MINZOOM).toBe(14.0);
-    expect(DEFAULT_BUILDING_3D_MIN_ZOOM).toBe(14.4);
-    expect(DEFAULT_SETTINGS.building3dMinZoom).toBe(14.4);
+describe('ChronoMap v3.5.0+ — Solid 3D Building Height Growth & Governor Alignment', () => {
+  it('evaluates strictly 0 at/below startZoom, grows smoothly across [startZoom, startZoom + 1.1], stays solid opaque >= 0.95', () => {
+    expect(BUILDING_3D_SOURCE_MINZOOM).toBe(13.0);
+    expect(DEFAULT_BUILDING_3D_MIN_ZOOM).toBe(13.4);
+    expect(DEFAULT_SETTINGS.building3dMinZoom).toBe(13.4);
     expect(DEFAULT_GRAPHICS.performanceOverlay).toBe(false);
-    expect(BUILDING_3D_FADE_BELOW).toBeCloseTo(0.15, 4);
-    expect(BUILDING_3D_FADE_ABOVE).toBeCloseTo(0.20, 4);
-    expect(BUILDING_3D_ZOOM_PRESETS.map((p) => p.zoom)).toEqual([14.8, 14.4, 14.0]);
+    expect(BUILDING_3D_FADE_BELOW).toBeCloseTo(0, 4);
+    expect(BUILDING_3D_FADE_ABOVE).toBeCloseTo(1.1, 4);
+    expect(BUILDING_3D_ZOOM_PRESETS.map((p) => p.zoom)).toEqual([13.8, 13.4, 13.0]);
 
     for (const preset of BUILDING_3D_ZOOM_PRESETS) {
-      const t = preset.zoom;
-      const fadeStart = t - 0.15;
-      const fadeEnd = t + 0.20;
+      const startZoom = preset.zoom;
+      const growthEnd = startZoom + 1.1;
 
-      // Strictly 0 below threshold - 0.15
-      expect(computeBuilding3DTransitionProgress(fadeStart - 0.5, t)).toBe(0);
-      expect(computeBuilding3DTransitionProgress(fadeStart, t)).toBe(0);
-      expect(computeBuilding3DOpacity(fadeStart, t, 0.92)).toBe(0);
-      expect(computeBuilding3DHeightScale(fadeStart, t)).toBe(0);
+      // Strictly 0 at and below startZoom (flush with 2D footprints)
+      expect(computeBuilding3DTransitionProgress(startZoom - 0.5, startZoom)).toBe(0);
+      expect(computeBuilding3DTransitionProgress(startZoom, startZoom)).toBe(0);
+      expect(computeBuilding3DHeightScale(startZoom, startZoom)).toBe(0);
+      // Strictly opaque (never translucent ghost opacity)
+      expect(computeBuilding3DOpacity(startZoom, startZoom)).toBeGreaterThanOrEqual(0.95);
 
-      // Midpoint smoothly inside (0, 1) and height scale between 0.15 and 1.0
-      const midZ = (fadeStart + fadeEnd) / 2;
-      expect(computeBuilding3DTransitionProgress(midZ, t)).toBeCloseTo(0.5, 4);
-      expect(computeBuilding3DOpacity(midZ, t, 0.92)).toBeCloseTo(0.46, 4);
-      expect(computeBuilding3DHeightScale(midZ, t)).toBeCloseTo(
+      // Midpoint smoothly inside (0, 1)
+      const midZ = (startZoom + growthEnd) / 2;
+      expect(computeBuilding3DTransitionProgress(midZ, startZoom)).toBeCloseTo(0.5, 4);
+      expect(computeBuilding3DHeightScale(midZ, startZoom)).toBeCloseTo(
         BUILDING_3D_MIN_HEIGHT_SCALE + 0.5 * (1 - BUILDING_3D_MIN_HEIGHT_SCALE),
         4
       );
 
-      // Strictly 1.0 at and above threshold + 0.20
-      expect(computeBuilding3DTransitionProgress(fadeEnd, t)).toBe(1);
-      expect(computeBuilding3DTransitionProgress(fadeEnd + 1.0, t)).toBe(1);
-      expect(computeBuilding3DOpacity(fadeEnd, t, 0.92)).toBeCloseTo(0.92, 4);
-      expect(computeBuilding3DHeightScale(fadeEnd, t)).toBe(1);
+      // Strictly 1.0 at and above startZoom + 1.1
+      expect(computeBuilding3DTransitionProgress(growthEnd, startZoom)).toBe(1);
+      expect(computeBuilding3DTransitionProgress(growthEnd + 1.0, startZoom)).toBe(1);
+      expect(computeBuilding3DHeightScale(growthEnd, startZoom)).toBe(1);
 
-      // Camera Velocity Governor stays cleanly separated from the transition edge
+      // Camera Velocity Governor stays cleanly above full growth on scenic street cruise
       const scenicCam = createSpringCameraState();
       const scenic = resolveStabilizedCameraTargets(
         scenicCam,
@@ -393,13 +391,13 @@ describe('ChronoMap v3.5.0 — Deterministic 3D Building Zoom Cutoff & Governor 
           effectiveMultiplier: 10,
           activeSegmentKind: 'ACTIVITY',
           activeSegmentDistanceM: 1200,
-          building3dMinZoom: t,
+          building3dMinZoom: startZoom,
         },
         1000
       );
       expect(scenic.zoom).toBeGreaterThanOrEqual(15.0);
       expect(scenic.zoom).toBeLessThanOrEqual(15.4);
-      expect(scenic.zoom).toBeGreaterThan(fadeEnd);
+      expect(scenic.zoom).toBeGreaterThan(growthEnd);
 
       const fastCam = createSpringCameraState();
       const fast = resolveStabilizedCameraTargets(
@@ -413,14 +411,14 @@ describe('ChronoMap v3.5.0 — Deterministic 3D Building Zoom Cutoff & Governor 
           effectiveMultiplier: 60,
           activeSegmentKind: 'ACTIVITY',
           activeSegmentDistanceM: 5000,
-          building3dMinZoom: t,
+          building3dMinZoom: startZoom,
         },
         1000
       );
       expect(fast.band).toBe('FAST_TRANSIT');
-      expect(fast.zoom).toBeGreaterThanOrEqual(13.0);
-      expect(fast.zoom).toBeLessThanOrEqual(13.7);
-      expect(fast.zoom).toBeLessThan(fadeStart);
+      expect(fast.zoom).toBeGreaterThanOrEqual(12.8);
+      expect(fast.zoom).toBeLessThanOrEqual(13.6);
+      expect(fast.zoom).toBeLessThan(startZoom);
     }
   });
 });

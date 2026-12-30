@@ -166,19 +166,36 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
   root.style.willChange = 'transform';
   root.style.backdropFilter = 'none';
 
-  // 1. Ambient Night Ground Glow Pool
+  // 1. Grounded Radial Illumination Pool (mode-tinted pool, intensifies gracefully at dusk/night)
   const groundPool = document.createElement('div');
   groundPool.style.position = 'absolute';
   groundPool.style.left = '50%';
   groundPool.style.top = '50%';
-  groundPool.style.width = '86px';
-  groundPool.style.height = '86px';
+  groundPool.style.width = '78px';
+  groundPool.style.height = '78px';
   groundPool.style.transform = 'translate3d(-50%, -50%, 0)';
   groundPool.style.borderRadius = '9999px';
   groundPool.style.pointerEvents = 'none';
+  groundPool.style.willChange = 'opacity';
   groundPool.style.background =
-    'radial-gradient(circle, rgba(254, 243, 199, 0.44) 0%, rgba(251, 191, 36, 0.16) 44%, rgba(251, 191, 36, 0) 76%)';
-  groundPool.style.opacity = '0';
+    'radial-gradient(circle, rgba(56, 189, 248, 0.34) 0%, rgba(56, 189, 248, 0.14) 44%, rgba(56, 189, 248, 0) 76%)';
+  groundPool.style.opacity = '0.24';
+
+  // 1b. Grounded Radial Contact Shadow directly beneath 3D craft silhouette (anchors craft into streetscape)
+  const contactShadow = document.createElement('div');
+  contactShadow.style.position = 'absolute';
+  contactShadow.style.left = '50%';
+  contactShadow.style.top = '50%';
+  contactShadow.style.width = '34px';
+  contactShadow.style.height = '34px';
+  contactShadow.style.marginLeft = '-17px';
+  contactShadow.style.marginTop = '-15px';
+  contactShadow.style.borderRadius = '9999px';
+  contactShadow.style.pointerEvents = 'none';
+  contactShadow.style.willChange = 'transform, opacity';
+  contactShadow.style.background =
+    'radial-gradient(circle, rgba(2, 6, 16, 0.72) 0%, rgba(2, 6, 16, 0.36) 44%, rgba(2, 6, 16, 0) 78%)';
+  contactShadow.style.opacity = '0.72';
 
   // 2. Dual Volumetric Headlight Cones (forward-projecting left & right beams)
   const headlightsWrap = document.createElement('div');
@@ -563,6 +580,7 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
   craftBody.appendChild(craftSvg);
 
   root.appendChild(groundPool);
+  root.appendChild(contactShadow);
   root.appendChild(headlightsWrap);
   root.appendChild(brakeWrap);
   root.appendChild(shadow);
@@ -640,6 +658,7 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
       sonar2.style.backgroundColor = `${modeColor}22`;
       cadenceRing.style.borderColor = modeColor;
       cadenceRing.style.backgroundColor = `${modeColor}24`;
+      groundPool.style.background = `radial-gradient(circle, ${modeColor}52 0%, ${modeColor}22 44%, ${modeColor}00 76%)`;
     }
 
     // 1. Live pitch-reactive & physical roll/bank 3D transform (pure GPU translate3d/rotate3d/scale3d)
@@ -727,18 +746,30 @@ export function createPlayerCraftRig(): PlayerCraftRigHandle {
       craftBrakeBar.setAttribute('opacity', '0.28');
     }
 
-    // 5. Solar shadow, ground glow pool, stationary sonar, and LiDAR ground scan
-    shadow.style.opacity = silhouette === 'SUBWAY_GHOST' ? '0' : String(shadowOpacity);
+    // 5. Grounded radial contact shadow, directional solar shadow, mode-tinted illumination pool, stationary sonar, and LiDAR scan
+    const isSubwayGhost = silhouette === 'SUBWAY_GHOST';
+    const isAircraft = silhouette === 'AIRCRAFT';
+    contactShadow.style.opacity = isSubwayGhost ? '0' : isAircraft ? '0.42' : '0.78';
+    const contactScale = isAircraft ? 0.85 : silhouette === 'RAIL_POD' ? 1.12 : 1.0;
+    contactShadow.style.transform = `translate3d(0, ${enable3D ? '2.5px' : '1px'}, 0) scale3d(${contactScale}, ${(contactScale * 0.92).toFixed(2)}, 1)`;
+
+    shadow.style.opacity = isSubwayGhost ? '0' : String(shadowOpacity);
     if (shadowOpacity > 0.01) {
       shadow.style.transform = `translate3d(${shadowDxPx.toFixed(1)}px, ${shadowDyPx.toFixed(
         1
       )}px, 0)`;
     }
 
-    groundPool.style.opacity =
-      silhouette === 'SUBWAY_GHOST'
-        ? '0.32'
-        : String(groundPoolOpacity);
+    const isNightish =
+      mapStyle === 'DARK' ||
+      mapStyle === 'lidar' ||
+      (mapStyle === 'DYNAMIC' && solarElevationDeg < 4);
+    const resolvedPoolOpacity = isSubwayGhost
+      ? 0.36
+      : isNightish
+        ? clamp(Math.max(groundPoolOpacity, 0.52), 0.35, 0.88)
+        : clamp(Math.max(groundPoolOpacity * 0.5, 0.18), 0.16, 0.34);
+    groundPool.style.opacity = resolvedPoolOpacity.toFixed(2);
 
     sonarWrap.style.opacity = isStationary ? '1' : '0';
     lidarScanWrap.style.opacity = mapStyle === 'lidar' ? '1' : '0';

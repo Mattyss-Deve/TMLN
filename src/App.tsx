@@ -81,6 +81,7 @@ import { exportRoutePostcard } from './utils/postcard';
 import { computeSeasonState } from './utils/seasons';
 import { loadSettings, saveSettings } from './utils/settings';
 import { computeSolarState } from './utils/solar';
+import { buildPreviewSunTimestampMs } from './engine/solarAtmosphere';
 import {
   destroySoundEngine,
   playUiFeedback,
@@ -218,6 +219,7 @@ export default function App() {
   const [yearInMotionOpen, setYearInMotionOpen] = useState(false);
   const [printStudioOpen, setPrintStudioOpen] = useState(false);
   const [visualsSheetOpen, setVisualsSheetOpen] = useState(false);
+  const [solarPreviewHour, setSolarPreviewHour] = useState<number | null>(null);
   const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
   const [controlsDimmed, setControlsDimmed] = useState(false);
 
@@ -1980,7 +1982,17 @@ export default function App() {
     liveLat,
     activeSeasonOverride
   );
-  const liveSolar = computeSolarState(liveLat, liveLng, liveTimestampMs);
+  const effectiveSolarTimestampMs =
+    effectiveSettings.mapStyle === 'DYNAMIC' && solarPreviewHour !== null
+      ? buildPreviewSunTimestampMs(liveTimestampMs, liveLng, solarPreviewHour)
+      : liveTimestampMs;
+  const liveSolar = computeSolarState(liveLat, liveLng, effectiveSolarTimestampMs);
+  const liveLocalSolarHour = useMemo(() => {
+    const d = new Date(liveTimestampMs);
+    const utcHours = d.getUTCHours() + d.getUTCMinutes() / 60;
+    const localHours = (utcHours + liveLng / 15 + 24) % 24;
+    return Number(localHours.toFixed(1));
+  }, [liveTimestampMs, liveLng]);
 
   // Sync Dynamic Ambient Soundscape with active playback, speed & solar phase
   useEffect(() => {
@@ -2087,6 +2099,9 @@ export default function App() {
         directorEnabled={directorEnabled}
         directorKeyframes={directorKeyframes}
         onDirectorManualOverride={handleDirectorManualOverride}
+        solarPreviewHour={
+          effectiveSettings.mapStyle === 'DYNAMIC' ? solarPreviewHour : null
+        }
       />
 
       {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay */}
@@ -2275,6 +2290,10 @@ export default function App() {
         corridorMatch={corridorMatch}
         ghostMode={ghostMode}
         onSelectGhostMode={handleSelectGhostMode}
+        solarPreviewHour={solarPreviewHour}
+        onChangeSolarPreviewHour={setSolarPreviewHour}
+        liveSolarHour={liveLocalSolarHour}
+        liveSolarPhase={liveSolar.phase}
       />
 
       {/* Progressive-Disclosure Studio & Tools Action Sheet */}

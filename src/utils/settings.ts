@@ -10,13 +10,16 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v3.5.0';
+export const APP_VERSION = 'v3.6.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
-export const DEFAULT_BUILDING_3D_MIN_ZOOM = 14.4;
-export const BUILDING_3D_SOURCE_MINZOOM = 14.0;
-export const BUILDING_3D_FADE_BELOW = 0.15;
-export const BUILDING_3D_FADE_ABOVE = 0.20;
-export const BUILDING_3D_MIN_HEIGHT_SCALE = 0.15;
+export const DEFAULT_BUILDING_3D_MIN_ZOOM = 13.4;
+export const BUILDING_3D_SOURCE_MINZOOM = 13.0;
+export const BUILDING_FOOTPRINTS_MINZOOM = 12.2;
+export const BUILDING_3D_GROWTH_SPAN = 1.1;
+export const BUILDING_3D_SOLID_OPACITY = 0.98;
+export const BUILDING_3D_FADE_BELOW = 0;
+export const BUILDING_3D_FADE_ABOVE = BUILDING_3D_GROWTH_SPAN;
+export const BUILDING_3D_MIN_HEIGHT_SCALE = 0;
 
 export interface Building3DZoomPreset {
   id: 'CLOSE' | 'BALANCED' | 'WIDE';
@@ -26,53 +29,71 @@ export interface Building3DZoomPreset {
 }
 
 export const BUILDING_3D_ZOOM_PRESETS: readonly Building3DZoomPreset[] = [
-  { id: 'CLOSE', label: 'Close', tag: 'z14.8', zoom: 14.8 },
-  { id: 'BALANCED', label: 'Balanced', tag: 'z14.4', zoom: 14.4 },
-  { id: 'WIDE', label: 'Wide', tag: 'z14.0', zoom: 14.0 },
+  { id: 'CLOSE', label: 'Close', tag: 'z13.8', zoom: 13.8 },
+  { id: 'BALANCED', label: 'Balanced', tag: 'z13.4', zoom: 13.4 },
+  { id: 'WIDE', label: 'Wide', tag: 'z13.0', zoom: 13.0 },
 ] as const;
 
 /**
- * Deterministic 3D Building Zoom Cutoff transition progress (`0..1`) across
- * `[threshold - 0.15, threshold + 0.20]`:
- * - Strictly `0` below `threshold - 0.15` (100% clean flat architectural map).
- * - Smooth linear ramp across `[threshold - 0.15, threshold + 0.20]`.
- * - Strictly `1.0` above `threshold + 0.20` (uniform full-height 3D extrusion).
+ * Normalizes a user-configured 3D building start zoom into `[13.0, 14.2]`,
+ * migrating legacy v3.5.0 presets (`14.8 / 14.4 / 14.0`) cleanly onto the
+ * v3.6.0 solid height-growth range (`13.8 / 13.4 / 13.0`).
+ */
+export function normalizeBuilding3DStartZoom(
+  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+): number {
+  if (!Number.isFinite(threshold)) return DEFAULT_BUILDING_3D_MIN_ZOOM;
+  if (Math.abs(threshold - 14.8) < 0.02) return 13.8;
+  if (Math.abs(threshold - 14.4) < 0.02) return 13.4;
+  if (Math.abs(threshold - 14.0) < 0.02) return 13.0;
+  return Number(Math.min(14.2, Math.max(BUILDING_3D_SOURCE_MINZOOM, threshold)).toFixed(1));
+}
+
+/**
+ * Solid 3D Building Physical Height Growth progress (`0..1`) across
+ * `[startZoom, startZoom + 1.1]`:
+ * - Strictly `0` at and below `startZoom` (flush with crisp 2D architectural footprints).
+ * - Smooth linear ramp across `[startZoom, startZoom + 1.1]`.
+ * - Strictly `1.0` at and above `startZoom + 1.1` (full physical building height).
  */
 export function computeBuilding3DTransitionProgress(
   zoom: number,
   threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
 ): number {
-  const safeThreshold =
-    Number.isFinite(threshold) ? Math.min(15.2, Math.max(14.0, threshold)) : DEFAULT_BUILDING_3D_MIN_ZOOM;
-  const fadeStart = safeThreshold - BUILDING_3D_FADE_BELOW;
-  const fadeEnd = safeThreshold + BUILDING_3D_FADE_ABOVE;
-  if (!Number.isFinite(zoom) || zoom <= fadeStart) return 0;
-  if (zoom >= fadeEnd) return 1;
-  return (zoom - fadeStart) / (fadeEnd - fadeStart);
+  const safeStart = Math.min(
+    14.2,
+    Math.max(
+      BUILDING_3D_SOURCE_MINZOOM,
+      Number.isFinite(threshold) ? threshold : DEFAULT_BUILDING_3D_MIN_ZOOM
+    )
+  );
+  const growthEnd = safeStart + BUILDING_3D_GROWTH_SPAN;
+  if (!Number.isFinite(zoom) || zoom <= safeStart) return 0;
+  if (zoom >= growthEnd) return 1;
+  return (zoom - safeStart) / (growthEnd - safeStart);
 }
 
 /**
- * Computes global 3D building opacity (`0..peakOpacity`) at a given zoom level.
+ * Solid architectural 3D building opacity (`0.98` by default).
+ * Never fades through sketchy translucent `0.1–0.7` ghost opacity.
  */
 export function computeBuilding3DOpacity(
-  zoom: number,
-  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM,
-  peakOpacity = 0.92
+  _zoom: number,
+  _threshold = DEFAULT_BUILDING_3D_MIN_ZOOM,
+  peakOpacity = BUILDING_3D_SOLID_OPACITY
 ): number {
-  return computeBuilding3DTransitionProgress(zoom, threshold) * Math.min(1, Math.max(0, peakOpacity));
+  return Math.min(1, Math.max(0.95, peakOpacity));
 }
 
 /**
- * Computes global 3D building extrusion height scale (`0` below cutoff, rising
- * smoothly `0.15 -> 1.0` across `[threshold - 0.15, threshold + 0.20]`).
+ * Computes solid 3D building extrusion height scale (`0` at `startZoom`,
+ * rising linearly `0 -> 1.0` across `[startZoom, startZoom + 1.1]`).
  */
 export function computeBuilding3DHeightScale(
   zoom: number,
   threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
 ): number {
-  const t = computeBuilding3DTransitionProgress(zoom, threshold);
-  if (t <= 0) return 0;
-  return BUILDING_3D_MIN_HEIGHT_SCALE + (1 - BUILDING_3D_MIN_HEIGHT_SCALE) * t;
+  return computeBuilding3DTransitionProgress(zoom, threshold);
 }
 
 export interface AccentThemeConfig {
@@ -536,9 +557,7 @@ export function loadSettings(): AppSettings {
     const building3dMinZoom =
       typeof parsed.building3dMinZoom === 'number' &&
       Number.isFinite(parsed.building3dMinZoom)
-        ? Number(
-            Math.min(15.2, Math.max(14.0, parsed.building3dMinZoom)).toFixed(1)
-          )
+        ? normalizeBuilding3DStartZoom(parsed.building3dMinZoom)
         : DEFAULT_SETTINGS.building3dMinZoom;
     const solarSync =
       typeof parsed.solarSync === 'boolean'

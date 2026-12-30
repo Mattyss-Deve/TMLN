@@ -7,10 +7,15 @@ import {
   Gauge,
   Ghost,
   Hand,
+  Landmark,
   Layers,
   Map as MapIcon,
   MapPin,
+  Moon,
   Navigation2,
+  Radar,
+  RotateCcw,
+  Sun,
   TrainFront,
   Video,
   X,
@@ -21,12 +26,126 @@ import type {
   CorridorMatchResult,
   GhostMode,
   MapStyleId,
+  SolarPhase,
 } from '../types/timeline';
 import {
   BUILDING_3D_ZOOM_PRESETS,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
 } from '../utils/settings';
 export { BUILDING_3D_ZOOM_PRESETS };
+
+export type SignatureLookId =
+  | 'DYNAMIC_CINEMA'
+  | 'MIDNIGHT_FLIGHT'
+  | 'MUSEUM_CLAY'
+  | 'TELEMETRY';
+
+export interface SignatureLookMeta {
+  id: SignatureLookId;
+  label: string;
+  caption: string;
+}
+
+export const CURATED_SIGNATURE_LOOKS: readonly SignatureLookMeta[] = [
+  { id: 'DYNAMIC_CINEMA', label: 'Dynamic Cinema', caption: 'Live sun · 3D' },
+  { id: 'MIDNIGHT_FLIGHT', label: 'Midnight Flight', caption: 'Night · Headlights' },
+  { id: 'MUSEUM_CLAY', label: 'Museum Clay', caption: 'Maquette · 3D' },
+  { id: 'TELEMETRY', label: 'Telemetry', caption: 'LiDAR · Cockpit' },
+] as const;
+
+export function buildSignatureLookPatch(
+  current: AppSettings,
+  lookId: SignatureLookId
+): Partial<AppSettings> {
+  switch (lookId) {
+    case 'DYNAMIC_CINEMA':
+      return {
+        mapStyle: 'DYNAMIC',
+        enable3D: true,
+        solarSync: true,
+        graphics: {
+          ...current.graphics,
+          spaceTimeCube: false,
+          scenery3D: true,
+          buildingShadows: true,
+          waterReflections: true,
+          transportCrafts3D: true,
+          cockpitHud: false,
+        },
+      };
+    case 'MIDNIGHT_FLIGHT':
+      return {
+        mapStyle: 'DARK',
+        enable3D: true,
+        graphics: {
+          ...current.graphics,
+          spaceTimeCube: false,
+          scenery3D: true,
+          transportCrafts3D: true,
+          routeGlowIntensity: Math.max(105, current.graphics.routeGlowIntensity),
+          nightIntensity: Math.max(105, current.graphics.nightIntensity),
+          cockpitHud: false,
+        },
+      };
+    case 'MUSEUM_CLAY':
+      return {
+        mapStyle: 'clay',
+        enable3D: true,
+        graphics: {
+          ...current.graphics,
+          spaceTimeCube: false,
+          scenery3D: true,
+          buildingShadows: true,
+          cockpitHud: false,
+        },
+      };
+    case 'TELEMETRY':
+    default:
+      return {
+        mapStyle: 'lidar',
+        enable3D: true,
+        graphics: {
+          ...current.graphics,
+          spaceTimeCube: false,
+          scenery3D: true,
+          transportCrafts3D: true,
+          cockpitHud: true,
+        },
+      };
+  }
+}
+
+export function isSignatureLookActive(
+  settings: AppSettings,
+  lookId: SignatureLookId
+): boolean {
+  if (!settings.enable3D || settings.graphics.spaceTimeCube) return false;
+  switch (lookId) {
+    case 'DYNAMIC_CINEMA':
+      return settings.mapStyle === 'DYNAMIC' && !settings.graphics.cockpitHud;
+    case 'MIDNIGHT_FLIGHT':
+      return (
+        settings.mapStyle === 'DARK' &&
+        settings.graphics.transportCrafts3D &&
+        !settings.graphics.cockpitHud
+      );
+    case 'MUSEUM_CLAY':
+      return settings.mapStyle === 'clay' && !settings.graphics.cockpitHud;
+    case 'TELEMETRY':
+      return settings.mapStyle === 'lidar' && settings.graphics.cockpitHud;
+    default:
+      return false;
+  }
+}
+
+function formatPreviewHour(hour: number): string {
+  const clamped = Math.min(23, Math.max(5, Number.isFinite(hour) ? hour : 12));
+  const wholeHours = Math.floor(clamped);
+  const mins = Math.round((clamped - wholeHours) * 60);
+  const hh = String(mins === 60 ? wholeHours + 1 : wholeHours).padStart(2, '0');
+  const mm = String(mins === 60 ? 0 : mins).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
 
 export type PerspectiveMode = 'CITY_3D' | 'FLAT_2D' | 'SPACE_TIME';
 
@@ -220,6 +339,10 @@ interface MapVisualsSheetProps {
   corridorMatch: CorridorMatchResult | null;
   ghostMode: GhostMode;
   onSelectGhostMode: (mode: GhostMode) => void;
+  solarPreviewHour?: number | null;
+  onChangeSolarPreviewHour?: (hour: number | null) => void;
+  liveSolarHour?: number;
+  liveSolarPhase?: SolarPhase;
 }
 
 export function MapVisualsSheet({
@@ -233,6 +356,10 @@ export function MapVisualsSheet({
   corridorMatch,
   ghostMode,
   onSelectGhostMode,
+  solarPreviewHour = null,
+  onChangeSolarPreviewHour,
+  liveSolarHour = 12,
+  liveSolarPhase = 'Daylight',
 }: MapVisualsSheetProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -300,6 +427,58 @@ export function MapVisualsSheet({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto obsidian-scroll px-5 py-4 space-y-5 safe-bottom-dock">
+          {/* 0. Curated Signature Looks (One-Tap Architectural Presets, v3.6.0) */}
+          <section className="space-y-2">
+            <div className="text-[12px] font-medium text-[#9CA3AF]">
+              Signature looks
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {CURATED_SIGNATURE_LOOKS.map((look) => {
+                const active = isSignatureLookActive(settings, look.id);
+                const Icon =
+                  look.id === 'DYNAMIC_CINEMA'
+                    ? Sun
+                    : look.id === 'MIDNIGHT_FLIGHT'
+                      ? Moon
+                      : look.id === 'MUSEUM_CLAY'
+                        ? Landmark
+                        : Radar;
+                return (
+                  <button
+                    key={look.id}
+                    type="button"
+                    onClick={() => {
+                      if (look.id !== 'DYNAMIC_CINEMA') {
+                        onChangeSolarPreviewHour?.(null);
+                      }
+                      onUpdateSettings(buildSignatureLookPatch(settings, look.id));
+                    }}
+                    className={`px-3 py-2.5 rounded-[12px] text-left flex items-center gap-2.5 transition-colors border ${
+                      active
+                        ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                        : 'bg-[#181B20] border-white/[0.08] text-[#D1D5DB] hover:border-white/[0.16]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active ? 'text-[#38BDF8]' : 'text-[#9CA3AF]'
+                      }`}
+                      strokeWidth={1.5}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium leading-tight truncate">
+                        {look.label}
+                      </div>
+                      <div className="text-[11px] text-[#6B7280] leading-tight mt-0.5 truncate">
+                        {look.caption}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* 1. Map Style 2x3 Visual Swatch Grid */}
           <section className="space-y-2.5">
             <div className="text-[12px] font-medium text-[#9CA3AF]">
@@ -312,7 +491,12 @@ export function MapVisualsSheet({
                   <button
                     key={swatch.id}
                     type="button"
-                    onClick={() => onUpdateSettings({ mapStyle: swatch.id })}
+                    onClick={() => {
+                      if (swatch.id !== 'DYNAMIC') {
+                        onChangeSolarPreviewHour?.(null);
+                      }
+                      onUpdateSettings({ mapStyle: swatch.id });
+                    }}
                     className={`group rounded-[12px] overflow-hidden text-left transition-colors border ${
                       active
                         ? 'border-[#38BDF8] bg-[#181B20]'
@@ -341,6 +525,62 @@ export function MapVisualsSheet({
                 );
               })}
             </div>
+
+            {/* Interactive Solar Time Scrubber (shown when Dynamic mode is active) */}
+            {settings.mapStyle === 'DYNAMIC' && onChangeSolarPreviewHour && (
+              <div className="mt-2.5 p-3 rounded-[12px] bg-[#181B20] border border-white/[0.08] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sun className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+                    <span className="text-[12px] font-medium text-[#F4F5F7]">
+                      Preview Sun Time
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF]">
+                      {formatPreviewHour(solarPreviewHour ?? liveSolarHour)} · {liveSolarPhase}
+                    </span>
+                  </div>
+                  {solarPreviewHour !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => onChangeSolarPreviewHour(null)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[7px] bg-[#21252C] border border-white/[0.12] text-[11px] font-medium text-[#F4F5F7] hover:bg-[#2A2F38] transition-colors shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" strokeWidth={1.5} />
+                      <span>Sync to Trip</span>
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#6B7280] shrink-0">
+                      Trip synced
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={23}
+                  step={0.1}
+                  value={Math.min(23, Math.max(5, solarPreviewHour ?? liveSolarHour))}
+                  onChange={(e) => {
+                    const nextVal = parseFloat(e.target.value);
+                    if (Number.isFinite(nextVal)) {
+                      onChangeSolarPreviewHour(Number(nextVal.toFixed(1)));
+                    }
+                  }}
+                  aria-label="Preview Sun Time"
+                  className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#38BDF8]"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #1E293B 0%, #D97742 18%, #6FA9E8 45%, #E08A4F 76%, #0F172A 100%)',
+                  }}
+                />
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#6B7280]">
+                  <span>05:00</span>
+                  <span>12:00</span>
+                  <span>18:00</span>
+                  <span>23:00</span>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* 2. Perspective Segmented Control */}
@@ -392,7 +632,7 @@ export function MapVisualsSheet({
                 3D Buildings Cutoff
               </div>
               <span className="text-[11px] font-mono tabular-nums text-[#6B7280]">
-                {settings.enable3D ? 'z14 uniform' : 'Enable 3D to apply'}
+                {settings.enable3D ? 'solid height growth' : 'Enable 3D to apply'}
               </span>
             </div>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-[12px] bg-[#181B20] border border-white/[0.08]">

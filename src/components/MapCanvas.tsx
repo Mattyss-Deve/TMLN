@@ -93,10 +93,9 @@ import {
 } from '../utils/seasons';
 import {
   ACCENT_THEMES,
-  BUILDING_3D_FADE_ABOVE,
-  BUILDING_3D_FADE_BELOW,
-  BUILDING_3D_MIN_HEIGHT_SCALE,
+  BUILDING_3D_SOLID_OPACITY,
   BUILDING_3D_SOURCE_MINZOOM,
+  BUILDING_FOOTPRINTS_MINZOOM,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
 } from '../utils/settings';
 import { playArrivalChime } from '../utils/soundEngine';
@@ -109,15 +108,34 @@ import {
   computeSolarState,
   computeValleyMistFactor,
   resolveEffectiveMapStyle,
-  type SolarAtmosphere,
 } from '../utils/solar';
 import {
+  applySolarAtmospherePaletteToMap,
+  buildHeightGradedBuildingColorExpression,
+  buildPreviewSunTimestampMs,
+  buildSolid3DBuildingBaseExpression,
+  buildSolid3DBuildingHeightExpression,
+  buildSolid3DSnowRoofHeightExpression,
+  computeSolarAtmospherePalette,
+  configureSmoothAtmosphereTransitions,
+  createSolarSchedulerState,
+  inspectUnifiedStyleLayers,
+  shouldPushSolarUpdate,
+  type SolarAtmospherePalette,
+  type UnifiedBaseLayerRegistry,
+} from '../engine/solarAtmosphere';
+import {
   CHRONOMAP_PROTOCOL_PREFIX,
+  computeLookaheadZ14Tiles,
+  enforceOpenFreeMapVectorMaxZoom,
   extractLiveStyleTileTemplates,
+  formatTileUrl,
   isCacheableTileUrl,
+  OPENFREEMAP_VECTOR_MAXZOOM,
   precacheCorridorTiles,
   registerChronomapTileProtocol,
   rewriteStyleSourcesToChronomapProtocol,
+  scheduleLookaheadTileWarmup,
   toChronomapProtocolUrl,
   waitForResolvedStyleTileTemplates,
 } from '../utils/tileCache';
@@ -140,10 +158,7 @@ if (typeof maplibregl?.setMaxParallelImageRequests === 'function') {
 // Ensure MapLibre native `chronomap://` tile cache protocol is registered before any map mounts
 registerChronomapTileProtocol();
 
-const CARTO_DARK_STYLE =
-  'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
-
-const DAYLIGHT_3D_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const UNIFIED_OPENFREEMAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
 const SATELLITE_HYBRID_STYLE: maplibregl.StyleSpecification = {
   version: 8,
@@ -200,148 +215,105 @@ const STAGING_TIMEOUT_MS = 1500;
 const GPU_PREBAKE_BBOX_WAIT_MS = 450;
 const GPU_PREBAKE_DEST_WAIT_MS = 350;
 const GPU_PREBAKE_START_WAIT_MS = 350;
+const WORLD_AWAKENING_SWEEP_MS = 850;
+const LOOKAHEAD_PREFETCH_INTERVAL_MS = 900;
 
-function resolveBuildingCutoffWindow(threshold = DEFAULT_BUILDING_3D_MIN_ZOOM): {
-  fadeStart: number;
-  fadeEnd: number;
-} {
-  const safeThreshold = clamp(
-    Number.isFinite(threshold) ? threshold : DEFAULT_BUILDING_3D_MIN_ZOOM,
-    BUILDING_3D_SOURCE_MINZOOM,
-    15.2
-  );
-  return {
-    fadeStart: Number((safeThreshold - BUILDING_3D_FADE_BELOW).toFixed(3)),
-    fadeEnd: Number((safeThreshold + BUILDING_3D_FADE_ABOVE).toFixed(3)),
-  };
+/**
+ * Thermal DPR Ceiling Guard (v3.6.0):
+ * Caps MapLibre's `pixelRatio` smartly (`<= 2.25` on High/Very High/Custom,
+ * `<= 1.75` on Medium, `<= 1.25` on Low) while respecting any tighter user cap
+ * so 1.5K/2K Android OLED displays stay razor-sharp without thermal throttling.
+ */
+export function resolveEffectivePixelRatio(
+  devicePixelRatio: number,
+  graphics: Pick<GraphicsSettings, 'preset' | 'pixelRatioCap'>
+): number {
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const presetCeiling =
+    graphics.preset === 'LOW'
+      ? 1.25
+      : graphics.preset === 'MEDIUM'
+        ? 1.75
+        : 2.25;
+  const userCap =
+    Number.isFinite(graphics.pixelRatioCap) && graphics.pixelRatioCap > 0
+      ? graphics.pixelRatioCap
+      : presetCeiling;
+  return Number(Math.min(safeDpr, Math.min(userCap, presetCeiling)).toFixed(2));
 }
 
-function build3DBuildingOpacityRamp(
-  peakOpacity: number,
-  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+function isSameBaseStyleGroup(a: MapStyleId, b: MapStyleId): boolean {
+  return (a === 'SATELLITE') === (b === 'SATELLITE');
+}
+
+function buildZoomScaledCoreWidthExpression(
+  baseWidth: number,
+  isClayRibbon: boolean
 ): maplibregl.ExpressionSpecification {
-  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
+  const scale = isClayRibbon ? 1.22 : 1.1;
   return [
     'interpolate',
     ['linear'],
     ['zoom'],
-    fadeStart,
-    0,
-    fadeEnd,
-    Number(clamp(peakOpacity, 0, 1).toFixed(3)),
+    10,
+    Number((baseWidth * 0.78 * scale).toFixed(2)),
+    14,
+    Number((baseWidth * 1.12 * scale).toFixed(2)),
+    17,
+    Number((baseWidth * 1.48 * scale).toFixed(2)),
   ] as maplibregl.ExpressionSpecification;
 }
 
-function build3DBuildingHeightRamp(
-  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
+function buildZoomScaledCasingWidthExpression(
+  baseWidth: number
 ): maplibregl.ExpressionSpecification {
-  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
-  const fullHeight = ['coalesce', ['get', 'render_height'], ['get', 'height'], 12];
   return [
     'interpolate',
     ['linear'],
     ['zoom'],
-    fadeStart,
-    ['*', fullHeight, BUILDING_3D_MIN_HEIGHT_SCALE],
-    fadeEnd,
-    fullHeight,
-  ] as maplibregl.ExpressionSpecification;
-}
-
-function build3DBuildingBaseRamp(
-  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
-): maplibregl.ExpressionSpecification {
-  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
-  const fullBase = ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0];
-  return [
-    'interpolate',
-    ['linear'],
-    ['zoom'],
-    fadeStart,
-    ['*', fullBase, BUILDING_3D_MIN_HEIGHT_SCALE],
-    fadeEnd,
-    fullBase,
-  ] as maplibregl.ExpressionSpecification;
-}
-
-function build3DSnowRoofHeightRamp(
-  threshold = DEFAULT_BUILDING_3D_MIN_ZOOM
-): maplibregl.ExpressionSpecification {
-  const { fadeStart, fadeEnd } = resolveBuildingCutoffWindow(threshold);
-  const fullRoofTop = [
-    '+',
-    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-    0.65,
-  ];
-  return [
-    'interpolate',
-    ['linear'],
-    ['zoom'],
-    fadeStart,
-    ['*', fullRoofTop, BUILDING_3D_MIN_HEIGHT_SCALE],
-    fadeEnd,
-    fullRoofTop,
+    10,
+    Number((baseWidth * 1.75).toFixed(2)),
+    14,
+    Number((baseWidth * 2.45).toFixed(2)),
+    17,
+    Number((baseWidth * 3.1).toFixed(2)),
   ] as maplibregl.ExpressionSpecification;
 }
 
 function apply3DBuildingCutoffToMap(
   map: maplibregl.Map,
   threshold: number,
-  effectiveStyle: MapStyleId
+  _effectiveStyle: MapStyleId
 ): void {
-  const isLidarMap = effectiveStyle === 'lidar';
-  const isSatMap = effectiveStyle === 'SATELLITE';
-  const isClayMap = effectiveStyle === 'clay';
-  const buildingPeakOpacity = isClayMap
-    ? 0.96
-    : isLidarMap
-      ? 0.72
-      : isSatMap
-        ? 0.62
-        : 0.92;
-  const shadowPeakOpacity = isClayMap ? 0.42 : isLidarMap ? 0.48 : 0.32;
-  const snowPeakOpacity = isSatMap ? 0.74 : 0.94;
-
   try {
     if (map.getLayer('chronomap-3d-buildings')) {
       map.setPaintProperty(
         'chronomap-3d-buildings',
         'fill-extrusion-opacity',
-        build3DBuildingOpacityRamp(buildingPeakOpacity, threshold)
+        BUILDING_3D_SOLID_OPACITY
       );
       map.setPaintProperty(
         'chronomap-3d-buildings',
         'fill-extrusion-height',
-        build3DBuildingHeightRamp(threshold)
+        buildSolid3DBuildingHeightExpression(threshold)
       );
       map.setPaintProperty(
         'chronomap-3d-buildings',
         'fill-extrusion-base',
-        build3DBuildingBaseRamp(threshold)
-      );
-    }
-    if (map.getLayer('chronomap-3d-building-shadows')) {
-      map.setPaintProperty(
-        'chronomap-3d-building-shadows',
-        'fill-opacity',
-        build3DBuildingOpacityRamp(shadowPeakOpacity, threshold)
+        buildSolid3DBuildingBaseExpression(threshold)
       );
     }
     if (map.getLayer('chronomap-3d-snow-roofs')) {
-      map.setPaintProperty(
-        'chronomap-3d-snow-roofs',
-        'fill-extrusion-opacity',
-        build3DBuildingOpacityRamp(snowPeakOpacity, threshold)
-      );
+      map.setPaintProperty('chronomap-3d-snow-roofs', 'fill-extrusion-opacity', 0.96);
       map.setPaintProperty(
         'chronomap-3d-snow-roofs',
         'fill-extrusion-base',
-        build3DBuildingHeightRamp(threshold)
+        buildSolid3DBuildingHeightExpression(threshold)
       );
       map.setPaintProperty(
         'chronomap-3d-snow-roofs',
         'fill-extrusion-height',
-        build3DSnowRoofHeightRamp(threshold)
+        buildSolid3DSnowRoofHeightExpression(threshold)
       );
     }
   } catch {
@@ -403,18 +375,12 @@ function waitForMapEventOrTimeout(
 function getMapStyleSource(
   styleId: MapStyleId
 ): string | maplibregl.StyleSpecification {
-  switch (styleId) {
-    case 'SATELLITE':
-      return SATELLITE_HYBRID_STYLE;
-    case 'DAYLIGHT':
-    case 'DYNAMIC':
-    case 'clay':
-      return DAYLIGHT_3D_STYLE;
-    case 'lidar':
-    case 'DARK':
-    default:
-      return CARTO_DARK_STYLE;
+  if (styleId === 'SATELLITE') {
+    return SATELLITE_HYBRID_STYLE;
   }
+  // Single Unified OpenFreeMap Style for Dynamic, Day, Night, Clay & LiDAR
+  // (NEVER tears down SourceCache or reloads tiles when toggling between modes)
+  return UNIFIED_OPENFREEMAP_STYLE;
 }
 
 function ensureFlatTerrain(map: maplibregl.Map): void {
@@ -496,13 +462,6 @@ function syncSpaceTimeCubeLayer(
   }
 }
 
-const SPECIAL_3D_SCENERY_IDS = new Set([
-  'chronomap-3d-parks',
-  'chronomap-3d-foliage',
-  'chronomap-3d-snow-roofs',
-  'chronomap-3d-seasonal-props',
-]);
-
 /**
  * Toggles visibility on EVERY 3D fill-extrusion, seasonal decoration, & scenery
  * layer AND every 2D Swiss cartographic layer in the current map style.
@@ -538,6 +497,10 @@ function applySceneryAndBuildingVisibility(
     const id = layer.id;
     if (id === 'chronomap-lidar-road-centerlines') {
       setVis(id, isLidar);
+    } else if (id === 'chronomap-water-bank') {
+      setVis(id, mapStyle !== 'SATELLITE');
+    } else if (id === 'chronomap-building-footprints') {
+      setVis(id, mapStyle !== 'SATELLITE');
     } else if (id === 'chronomap-3d-building-shadows') {
       setVis(id, enable3D && (graphics.buildingShadows || isClay));
     } else if (id === 'chronomap-3d-snow-roofs') {
@@ -565,188 +528,8 @@ function applySceneryAndBuildingVisibility(
 }
 
 /**
- * Transforms base map layers, 3D buildings, ground shadows, roof rims, and
- * street networks into unmistakable museum/telemetry city modes at zoom 12–17:
- * - `'clay'`: Architectural plaster model (`#EDE8DF` ground, `#DFD8CC` parks,
- *   `#CBD5E1` water, `#E2DBD0`/`#CFC6B8` roads, matte warm alabaster `#FAF7F2`
- *   3D buildings with crisp rims and deep `#1C1917` AO shadows at `0.42`)
- * - `'lidar'`: Obsidian telemetry grid (`#03060C` ground, `#06101F` water,
- *   `#0E293D` roads + `#06B6D4` centerlines, translucent dark-glass `#081826`
- *   3D buildings at `0.72` with neon `#22D3EE` `1.5px` roof-rim outlines)
- */
-function applyArchitecturalStyleTransform(
-  map: maplibregl.Map,
-  styleId: MapStyleId,
-  roads: CachedRoadLayer[],
-  water: CachedWaterLayer[],
-  labels: CachedLabelLayer[],
-  building3dMinZoom = DEFAULT_BUILDING_3D_MIN_ZOOM
-): void {
-  if (styleId !== 'clay' && styleId !== 'lidar') return;
-  const layers = map.getStyle()?.layers ?? [];
-  const isClay = styleId === 'clay';
-
-  for (const layer of layers) {
-    const id = layer.id;
-    if (
-      id.startsWith('chronomap-route-') ||
-      id.startsWith('chronomap-subway-portals') ||
-      id.startsWith('ghost-') ||
-      id.startsWith('alltime-') ||
-      id === FLIGHT_ARC_LAYER_ID ||
-      id === 'chronomap-solar-veil' ||
-      id === 'chronomap-lidar-road-centerlines'
-    ) {
-      continue;
-    }
-
-    const lower = id.toLowerCase();
-    try {
-      if (layer.type === 'background') {
-        map.setPaintProperty(id, 'background-color', isClay ? '#EDE8DF' : '#03060C');
-      } else if (layer.type === 'fill') {
-        if (id === 'chronomap-3d-building-shadows') {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
-          map.setPaintProperty(
-            id,
-            'fill-opacity',
-            build3DBuildingOpacityRamp(isClay ? 0.42 : 0.48, building3dMinZoom)
-          );
-          map.setPaintProperty(id, 'fill-translate', isClay ? [5, 6] : [3, 4]);
-        } else if (id === 'chronomap-2d-building-shadows') {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#1C1917' : '#020617');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.36 : 0.4);
-        } else if (id === 'chronomap-2d-building-footprints') {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#FAF7F2' : '#081826');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.94 : 0.72);
-        } else if (lower.includes('water') || lower.includes('ocean') || lower.includes('river')) {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#CBD5E1' : '#06101F');
-        } else if (
-          lower.includes('park') ||
-          lower.includes('wood') ||
-          lower.includes('forest') ||
-          lower.includes('grass') ||
-          lower.includes('landcover') ||
-          lower.includes('landuse') ||
-          lower.includes('green')
-        ) {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#DFD8CC' : '#050B16');
-          map.setPaintProperty(id, 'fill-opacity', isClay ? 0.9 : 0.88);
-        } else if (lower.includes('building')) {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#F4EFE6' : '#081826');
-        } else {
-          map.setPaintProperty(id, 'fill-color', isClay ? '#EDE8DF' : '#03060C');
-        }
-      } else if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(id)) {
-        map.setPaintProperty(id, 'fill-extrusion-color', isClay ? '#FAF7F2' : '#081826');
-        map.setPaintProperty(
-          id,
-          'fill-extrusion-opacity',
-          build3DBuildingOpacityRamp(isClay ? 0.96 : 0.72, building3dMinZoom)
-        );
-        map.setPaintProperty(id, 'fill-extrusion-vertical-gradient', true);
-      } else if (id === 'chronomap-2d-building-outlines') {
-        map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#22D3EE');
-        map.setPaintProperty(id, 'line-width', isClay ? 0.85 : 1.2);
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.72 : 0.78);
-      } else if (layer.type === 'line' && (lower.includes('casing') || lower.includes('outline'))) {
-        map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#0A2233');
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.78 : 0.65);
-      } else if (layer.type === 'line' && (lower.includes('waterway') || lower.includes('river'))) {
-        map.setPaintProperty(id, 'line-color', isClay ? '#CBD5E1' : '#06101F');
-      } else if (layer.type === 'line' && (lower.includes('boundary') || lower.includes('contour'))) {
-        map.setPaintProperty(id, 'line-color', isClay ? '#CFC6B8' : '#06B6D4');
-        map.setPaintProperty(id, 'line-opacity', isClay ? 0.42 : 0.45);
-      }
-    } catch {
-      // Skip incompatible paint properties
-    }
-  }
-
-  for (const w of water) {
-    if (!map.getLayer(w.id)) continue;
-    try {
-      map.setPaintProperty(w.id, 'fill-color', isClay ? '#CBD5E1' : '#06101F');
-    } catch {
-      // Ignore
-    }
-  }
-
-  for (const road of roads) {
-    if (!map.getLayer(road.id)) continue;
-    try {
-      map.setPaintProperty(
-        road.id,
-        'line-color',
-        isClay ? '#E2DBD0' : '#0E293D'
-      );
-      map.setPaintProperty(
-        road.id,
-        'line-opacity',
-        isClay ? (road.isArterial ? 0.94 : 0.78) : road.isArterial ? 0.88 : 0.68
-      );
-    } catch {
-      // Ignore
-    }
-  }
-
-  for (const lbl of labels) {
-    if (!map.getLayer(lbl.id)) continue;
-    try {
-      map.setPaintProperty(lbl.id, 'text-color', isClay ? '#78716C' : '#67E8F9');
-      map.setPaintProperty(lbl.id, 'text-halo-color', isClay ? '#F7F3EC' : '#03060C');
-    } catch {
-      // Ignore
-    }
-  }
-
-  try {
-    if (isClay) {
-      map.setLight({
-        anchor: 'map',
-        color: '#FFFDF8',
-        intensity: 0.76,
-        position: [1.4, 215, 36],
-      });
-      if (typeof map.setSky === 'function') {
-        map.setSky({
-          'sky-color': '#EDE8DF',
-          'sky-horizon-blend': 0.55,
-          'horizon-color': '#F6F2EA',
-          'horizon-fog-blend': 0.48,
-          'fog-color': '#EDE8DF',
-          'fog-ground-blend': 0.36,
-          'atmosphere-blend': 0.55,
-        });
-      }
-    } else {
-      map.setLight({
-        anchor: 'viewport',
-        color: '#22D3EE',
-        intensity: 0.48,
-        position: [1.2, 200, 32],
-      });
-      if (typeof map.setSky === 'function') {
-        map.setSky({
-          'sky-color': '#03060C',
-          'sky-horizon-blend': 0.52,
-          'horizon-color': '#083344',
-          'horizon-fog-blend': 0.48,
-          'fog-color': '#03060C',
-          'fog-ground-blend': 0.42,
-          'atmosphere-blend': 0.65,
-        });
-      }
-    }
-  } catch {
-    // Ignore transient sky/light errors
-  }
-}
-
-/**
  * Applies cohesive hemisphere-aware seasonal palette grading across 3D foliage
- * canopies, snow-capped winter roofs, buildings, ground veil, water, and window
- * glow blended cleanly with solar day/night darkness.
+ * canopies and winter snow-capped roofs blended cleanly with solar darkness.
  */
 function applySeasonalMapGrading(
   map: maplibregl.Map,
@@ -755,9 +538,7 @@ function applySeasonalMapGrading(
   enable3D: boolean,
   seasonalDecorations: boolean,
   graphics: GraphicsSettings,
-  solarDarkness: number,
-  water: CachedWaterLayer[],
-  atmo?: SolarAtmosphere
+  solarDarkness: number
 ): void {
   const { season, palette } = seasonState;
   const isSat = mapStyle === 'SATELLITE';
@@ -779,22 +560,12 @@ function applySeasonalMapGrading(
     return;
   }
 
-  // 1. Seasonal 3D Foliage Canopies (Spring sakura/chartreuse 3-6m, Summer emerald 5-9m,
-  //    Autumn amber/crimson/gold 4-8m, Winter frosted evergreen/silver 2-4m)
+  // 1. Seasonal 3D Foliage Canopies (Spring sakura/chartreuse, Summer emerald, Autumn amber, Winter frost)
   const nightShadeTarget = '#0a1622';
   const shadeAmt = clamp(darkness * 0.62, 0, 0.65);
   const c0 = blendHexColor(palette.foliageColors[0], nightShadeTarget, shadeAmt);
   const c1 = blendHexColor(palette.foliageColors[1], nightShadeTarget, shadeAmt);
   const c2 = blendHexColor(palette.foliageColors[2], nightShadeTarget, shadeAmt);
-
-  const heightProfile =
-    season === 'spring'
-      ? { wood: 5.8, forest: 6.2, grass: 3.1, park: 3.8 }
-      : season === 'summer'
-        ? { wood: 8.6, forest: 9.2, grass: 5.0, park: 5.6 }
-        : season === 'autumn'
-          ? { wood: 7.4, forest: 8.0, grass: 4.1, park: 4.8 }
-          : { wood: 3.6, forest: 4.0, grass: 2.0, park: 2.4 };
 
   if (map.getLayer('chronomap-3d-foliage')) {
     try {
@@ -806,23 +577,6 @@ function applySeasonalMapGrading(
         'forest',
         c1,
         c2,
-      ]);
-      map.setPaintProperty('chronomap-3d-foliage', 'fill-extrusion-height', [
-        'interpolate',
-        ['linear'],
-        ['zoom'],
-        13.5,
-        0,
-        14.6,
-        [
-          'match',
-          ['get', 'class'],
-          'wood',
-          heightProfile.wood,
-          'forest',
-          heightProfile.forest,
-          heightProfile.grass,
-        ],
       ]);
       map.setPaintProperty(
         'chronomap-3d-foliage',
@@ -837,15 +591,6 @@ function applySeasonalMapGrading(
   if (map.getLayer('chronomap-3d-parks')) {
     try {
       map.setPaintProperty('chronomap-3d-parks', 'fill-extrusion-color', c1);
-      map.setPaintProperty('chronomap-3d-parks', 'fill-extrusion-height', [
-        'interpolate',
-        ['linear'],
-        ['zoom'],
-        13.5,
-        0,
-        14.6,
-        heightProfile.park,
-      ]);
       map.setPaintProperty(
         'chronomap-3d-parks',
         'fill-extrusion-opacity',
@@ -861,391 +606,6 @@ function applySeasonalMapGrading(
     const snowColor = blendHexColor('#F1F5F9', '#cbd5e1', darkness * 0.55);
     try {
       map.setPaintProperty('chronomap-3d-snow-roofs', 'fill-extrusion-color', snowColor);
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-
-  // Satellite keeps clean photorealistic imagery with subtle 3D foliage/snow accents only
-  if (isSat) return;
-
-  // 2. Single-Pass Seasonal Ground Veil, Water & Building Wall/Roof Grading
-  // (Integrates winter snow-frost rooftops & night warmth into `chronomap-3d-buildings`)
-  const wallColor = blendHexColor(
-    palette.buildingWallColor,
-    palette.buildingWallColorNight,
-    darkness
-  );
-  const baseRoofColor = blendHexColor(
-    palette.buildingRoofColor,
-    palette.buildingRoofColorNight,
-    darkness
-  );
-  const roofColor =
-    season === 'winter'
-      ? blendHexColor(baseRoofColor, '#F1F5F9', 0.45 * (1 - darkness * 0.45))
-      : baseRoofColor;
-  const midColor = blendHexColor(wallColor, roofColor, 0.5);
-
-  const buildingColorExpr = [
-    'interpolate',
-    ['linear'],
-    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-    0,
-    atmo ? blendHexColor(atmo.city.buildingBaseColor, wallColor, 0.48) : wallColor,
-    24,
-    atmo ? blendHexColor(atmo.city.buildingMidColor, midColor, 0.45) : midColor,
-    60,
-    atmo ? blendHexColor(atmo.city.buildingRoofColor, roofColor, 0.48) : roofColor,
-  ] as maplibregl.ExpressionSpecification;
-
-  if (map.getLayer('chronomap-3d-buildings')) {
-    try {
-      map.setPaintProperty('chronomap-3d-buildings', 'fill-extrusion-color', buildingColorExpr);
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-
-  if (map.getLayer('chronomap-2d-building-footprints')) {
-    try {
-      map.setPaintProperty(
-        'chronomap-2d-building-footprints',
-        'fill-color',
-        atmo ? blendHexColor(atmo.city.buildingBaseColor, wallColor, 0.5) : wallColor
-      );
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-
-  // Seasonal Water Grading blended with solar reflection
-  const seasonalWater = blendHexColor(
-    palette.waterColor,
-    palette.waterColorNight,
-    darkness
-  );
-  const targetWater = atmo
-    ? blendHexColor(atmo.city.waterColor, seasonalWater, 0.42)
-    : seasonalWater;
-  for (const w of water) {
-    if (!map.getLayer(w.id)) continue;
-    try {
-      map.setPaintProperty(w.id, 'fill-color', targetWater);
-    } catch {
-      // Ignore incompatible water layers
-    }
-  }
-
-  // Seasonal Ground Veil Tint (subtle in Day/Night; blended cleanly into Dynamic solar veil)
-  if (map.getLayer('chronomap-solar-veil')) {
-    try {
-      if (isDynamic && atmo) {
-        const blendedVeilColor =
-          atmo.veil.opacity > 0.08
-            ? blendHexColor(atmo.veil.color, palette.groundTint, 0.16)
-            : palette.groundTint;
-        const blendedVeilOpacity = Math.max(
-          atmo.veil.opacity,
-          palette.groundTintOpacityDay * (1 - darkness)
-        );
-        map.setPaintProperty(
-          'chronomap-solar-veil',
-          'background-color',
-          blendedVeilColor
-        );
-        map.setPaintProperty(
-          'chronomap-solar-veil',
-          'background-opacity',
-          Number(clamp(blendedVeilOpacity, 0, 0.88).toFixed(3))
-        );
-      } else {
-        map.setPaintProperty(
-          'chronomap-solar-veil',
-          'background-color',
-          palette.groundTint
-        );
-        map.setPaintProperty(
-          'chronomap-solar-veil',
-          'background-opacity',
-          isDark ? palette.groundTintOpacityNight * 0.65 : palette.groundTintOpacityDay
-        );
-      }
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-}
-
-interface CachedRoadLayer {
-  id: string;
-  isArterial: boolean;
-  originalColor: unknown;
-}
-
-interface CachedLabelLayer {
-  id: string;
-  originalColor: unknown;
-  originalHalo: unknown;
-}
-
-interface CachedWaterLayer {
-  id: string;
-  originalColor: unknown;
-}
-
-/**
- * Inspects the loaded base style once on `style.load` to:
- * 1) Locate the first road/bridge/building/label layer so `chronomap-solar-veil`
- *    can be inserted directly beneath them (tinting 100% of land, water & parks).
- * 2) Cache base road `line` layers, `water` fill layers (for sunrise/sunset specular
- *    sheen), and `symbol` layers with their original daytime colors.
- */
-function inspectDynamicBaseLayers(map: maplibregl.Map): {
-  firstOverlayLayerId?: string;
-  roads: CachedRoadLayer[];
-  water: CachedWaterLayer[];
-  labels: CachedLabelLayer[];
-} {
-  const layers = map.getStyle()?.layers ?? [];
-  let firstOverlayLayerId: string | undefined;
-  const roads: CachedRoadLayer[] = [];
-  const water: CachedWaterLayer[] = [];
-  const labels: CachedLabelLayer[] = [];
-
-  for (const layer of layers) {
-    const id = layer.id;
-    if (
-      id.startsWith('chronomap-') ||
-      id.startsWith('ghost-') ||
-      id.startsWith('active-') ||
-      id.startsWith('alltime-')
-    ) {
-      continue;
-    }
-
-    const lower = id.toLowerCase();
-    const isRoadLike =
-      layer.type === 'line' &&
-      (lower.includes('road') ||
-        lower.includes('highway') ||
-        lower.includes('street') ||
-        lower.includes('motorway') ||
-        lower.includes('trunk') ||
-        lower.includes('primary') ||
-        lower.includes('secondary') ||
-        lower.includes('tertiary') ||
-        lower.includes('bridge') ||
-        lower.includes('tunnel') ||
-        lower.includes('link') ||
-        lower.includes('minor') ||
-        lower.includes('service'));
-
-    const isWaterFill =
-      layer.type === 'fill' &&
-      (lower.includes('water') || lower.includes('ocean') || lower.includes('river'));
-
-    const isBuildingOrLabel =
-      layer.type === 'fill-extrusion' ||
-      layer.type === 'symbol' ||
-      lower.includes('building') ||
-      lower.includes('bridge') ||
-      lower.includes('tunnel');
-
-    if (!firstOverlayLayerId && (isRoadLike || isBuildingOrLabel)) {
-      firstOverlayLayerId = id;
-    }
-
-    if (isWaterFill) {
-      let originalColor: unknown;
-      try {
-        originalColor = map.getPaintProperty(id, 'fill-color');
-      } catch {
-        originalColor = undefined;
-      }
-      water.push({ id, originalColor });
-    } else if (isRoadLike && !lower.includes('casing') && !lower.includes('outline')) {
-      const isArterial =
-        lower.includes('motorway') ||
-        lower.includes('trunk') ||
-        lower.includes('primary') ||
-        lower.includes('secondary') ||
-        lower.includes('highway') ||
-        lower.includes('major');
-      let originalColor: unknown;
-      try {
-        originalColor = map.getPaintProperty(id, 'line-color');
-      } catch {
-        originalColor = undefined;
-      }
-      roads.push({ id, isArterial, originalColor });
-    } else if (layer.type === 'symbol') {
-      let originalColor: unknown;
-      let originalHalo: unknown;
-      try {
-        originalColor = map.getPaintProperty(id, 'text-color');
-        originalHalo = map.getPaintProperty(id, 'text-halo-color');
-      } catch {
-        originalColor = undefined;
-        originalHalo = undefined;
-      }
-      labels.push({ id, originalColor, originalHalo });
-    }
-  }
-
-  return { firstOverlayLayerId, roads, water, labels };
-}
-
-/**
- * Applies full-scene Dynamic Day/Night lighting:
- * - Updates `chronomap-solar-veil` background layer beneath roads/buildings/labels
- * - Grades water fill layers with golden sunrise/sunset specular sheen -> azure -> moonlit navy
- * - Lights up cached arterial & minor city roads with golden streetlamp glow below 4°
- * - Shifts 3D building extrusions from sunlit warm stone (#E5DEC9) to dark slate (#0F172A)
- *   with subtle warm/cyan architectural accents at night
- */
-function applyDynamicCityLighting(
-  map: maplibregl.Map,
-  atmo: SolarAtmosphere,
-  roads: CachedRoadLayer[],
-  water: CachedWaterLayer[],
-  labels: CachedLabelLayer[],
-  graphics: GraphicsSettings,
-  building3dMinZoom = DEFAULT_BUILDING_3D_MIN_ZOOM
-): void {
-  const { veil, city } = atmo;
-  const nightScale = clamp((graphics.nightIntensity ?? 100) / 100, 0.5, 1.3);
-
-  // 1. Full-world atmosphere veil beneath roads, buildings, labels & routes
-  if (map.getLayer('chronomap-solar-veil')) {
-    try {
-      const scaledVeilOpacity = Number(
-        clamp(veil.opacity * nightScale, 0, 0.96).toFixed(3)
-      );
-      map.setPaintProperty('chronomap-solar-veil', 'background-color', veil.color);
-      map.setPaintProperty(
-        'chronomap-solar-veil',
-        'background-opacity',
-        scaledVeilOpacity
-      );
-    } catch {
-      // Ignore transient style errors
-    }
-  }
-
-  // 2. River & Water Specular Sheen (controlled by Water Reflections & Sun Sheen toggle)
-  for (const w of water) {
-    if (!map.getLayer(w.id)) continue;
-    try {
-      if (graphics.waterReflections) {
-        map.setPaintProperty(w.id, 'fill-color', city.waterColor);
-      } else if (w.originalColor !== undefined) {
-        map.setPaintProperty(
-          w.id,
-          'fill-color',
-          w.originalColor as maplibregl.ExpressionSpecification | string
-        );
-      }
-    } catch {
-      // Skip incompatible water layers
-    }
-  }
-
-  // 3. Lit city streets (golden streetlamp glow as elevation drops below 4°, scaled by Night Intensity)
-  const lightUpStreets = city.roadNightMix * nightScale > 0.02;
-  const boostedArterial =
-    nightScale > 1.05
-      ? blendHexColor(city.arterialRoadColor, '#fef08a', clamp((nightScale - 1) * 0.9, 0, 0.35))
-      : nightScale < 0.95
-        ? blendHexColor(city.arterialRoadColor, '#334155', clamp((1 - nightScale) * 0.85, 0, 0.45))
-        : city.arterialRoadColor;
-  for (const road of roads) {
-    if (!map.getLayer(road.id)) continue;
-    try {
-      if (lightUpStreets) {
-        map.setPaintProperty(
-          road.id,
-          'line-color',
-          road.isArterial ? boostedArterial : city.minorRoadColor
-        );
-      } else if (road.originalColor !== undefined) {
-        map.setPaintProperty(
-          road.id,
-          'line-color',
-          road.originalColor as maplibregl.ExpressionSpecification | string
-        );
-      }
-    } catch {
-      // Skip layers with incompatible paint specs
-    }
-  }
-
-  // 4. Legible labels in twilight & midnight
-  const tintLabels = atmo.darkness > 0.28;
-  for (const lbl of labels) {
-    if (!map.getLayer(lbl.id)) continue;
-    try {
-      if (tintLabels) {
-        map.setPaintProperty(lbl.id, 'text-color', city.labelColor);
-        map.setPaintProperty(lbl.id, 'text-halo-color', city.labelHaloColor);
-      } else {
-        if (lbl.originalColor !== undefined) {
-          map.setPaintProperty(
-            lbl.id,
-            'text-color',
-            lbl.originalColor as maplibregl.ExpressionSpecification | string
-          );
-        }
-        if (lbl.originalHalo !== undefined) {
-          map.setPaintProperty(
-            lbl.id,
-            'text-halo-color',
-            lbl.originalHalo as maplibregl.ExpressionSpecification | string
-          );
-        }
-      }
-    } catch {
-      // Skip symbol layers without text properties
-    }
-  }
-
-  // 5. 3D building extrusions: sunlit warm stone by day -> dark slate + architectural accents at night
-  const buildingColorExpr = [
-    'interpolate',
-    ['linear'],
-    ['coalesce', ['get', 'render_height'], ['get', 'height'], 12],
-    0,
-    city.buildingBaseColor,
-    22,
-    city.buildingMidColor,
-    60,
-    city.buildingRoofColor,
-  ] as maplibregl.ExpressionSpecification;
-
-  const layers = map.getStyle()?.layers ?? [];
-  for (const layer of layers) {
-    if (layer.type === 'fill-extrusion' && !SPECIAL_3D_SCENERY_IDS.has(layer.id)) {
-      try {
-        map.setPaintProperty(layer.id, 'fill-extrusion-color', buildingColorExpr);
-        map.setPaintProperty(
-          layer.id,
-          'fill-extrusion-opacity',
-          build3DBuildingOpacityRamp(Math.max(atmo.buildingOpacity, 0.92), building3dMinZoom)
-        );
-      } catch {
-        // Ignore transient style errors
-      }
-    }
-  }
-
-  // 6. 2D Architectural Footprints solar grading
-  if (map.getLayer('chronomap-2d-building-footprints')) {
-    try {
-      map.setPaintProperty(
-        'chronomap-2d-building-footprints',
-        'fill-color',
-        city.buildingBaseColor
-      );
     } catch {
       // Ignore transient style errors
     }
@@ -1290,6 +650,7 @@ interface MapCanvasProps {
   directorEnabled?: boolean;
   directorKeyframes?: CameraKeyframe[];
   onDirectorManualOverride?: () => void;
+  solarPreviewHour?: number | null;
 }
 
 interface VisitMarkerHandle {
@@ -1352,6 +713,7 @@ export function MapCanvas({
   directorEnabled = false,
   directorKeyframes = [],
   onDirectorManualOverride,
+  solarPreviewHour = null,
 }: MapCanvasProps) {
   // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
   // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
@@ -1436,19 +798,32 @@ export function MapCanvas({
   const lastTrailProgressRef = useRef<number>(-1);
   const lastTrailPaintTimeMsRef = useRef<number>(0);
   const lastTrailMetaRef = useRef<string>('');
+  const lastTrailGradientKeyRef = useRef<string>('');
   const lastTrailSpeedNormRef = useRef<number>(-1);
+  const lastPaletteGlowBoostRef = useRef<number>(1.0);
   const isApplyingFrameRef = useRef<boolean>(false);
-  const cachedRoadLayersRef = useRef<CachedRoadLayer[]>([]);
-  const cachedWaterLayersRef = useRef<CachedWaterLayer[]>([]);
-  const cachedLabelLayersRef = useRef<CachedLabelLayer[]>([]);
-
-  const lastSolarUpdateRef = useRef<{
-    tsMs: number;
-    elev: number;
-    az: number;
-    enabled: boolean;
-    style: MapStyleId;
-  } | null>(null);
+  const unifiedLayersRef = useRef<UnifiedBaseLayerRegistry>({
+    firstOverlayLayerId: undefined,
+    backgroundIds: [],
+    landFillIds: [],
+    parkFillIds: [],
+    waterFillIds: [],
+    waterLineIds: [],
+    arterialRoadIds: [],
+    secondaryRoadIds: [],
+    minorRoadIds: [],
+    roadCasingIds: [],
+    baseBuildingFillIds: [],
+    labelIds: [],
+    minorPoiLayerIds: [],
+  });
+  const solarSchedulerRef = useRef(createSolarSchedulerState());
+  const solarPreviewHourRef = useRef<number | null>(solarPreviewHour);
+  solarPreviewHourRef.current = solarPreviewHour;
+  const liveTileTemplatesRef = useRef<string[]>([]);
+  const lastLookaheadPrefetchMsRef = useRef<number>(0);
+  const entrySweepCancelRef = useRef<(() => void) | null>(null);
+  const entrySweepProgressRef = useRef<number | null>(null);
 
   const lastHapticRef = useRef<{
     tripId: string;
@@ -1721,6 +1096,21 @@ export function MapCanvas({
         frame.totalDistanceM,
         frame.mode === 'STILL'
       );
+      const glowBoost = lastPaletteGlowBoostRef.current;
+      // Zero-Redundancy Paint Caching: skip identical quantized gradient stop sets
+      const quantizedProgressKey = Math.round(frame.lineProgress * 600);
+      const quantizedSpanKey = Math.round(tailSpan * 200);
+      const quantizedBoostKey = Math.round(glowBoost * 20);
+      const gradientCacheKey = `${metaKey}:${quantizedProgressKey}:${quantizedSpanKey}:${quantizedBoostKey}`;
+      if (
+        !force &&
+        !isDeterministicRenderRef.current &&
+        gradientCacheKey === lastTrailGradientKeyRef.current
+      ) {
+        return;
+      }
+      lastTrailGradientKeyRef.current = gradientCacheKey;
+
       const needsScalarPaint =
         force ||
         metaChanged ||
@@ -1739,6 +1129,7 @@ export function MapCanvas({
       }
 
       try {
+        // Tier 1: Asphalt Contact Shadow (`line-blur: 3`, `line-opacity: 0.55`)
         if (map.getLayer('chronomap-route-casing')) {
           map.setPaintProperty(
             'chronomap-route-casing',
@@ -1750,12 +1141,19 @@ export function MapCanvas({
           if (needsScalarPaint) {
             map.setPaintProperty(
               'chronomap-route-casing',
+              'line-width',
+              buildZoomScaledCasingWidthExpression(curSettings.routeWidth)
+            );
+            map.setPaintProperty('chronomap-route-casing', 'line-blur', 3);
+            map.setPaintProperty(
+              'chronomap-route-casing',
               'line-opacity',
-              subwayConduitActive ? 0.42 : 0.88
+              subwayConduitActive ? 0.36 : 0.55
             );
           }
         }
 
+        // Tier 2: Ambient Light Bleed (`line-blur: 9`, boosted gently at dusk/night)
         if (map.getLayer('chronomap-route-glow')) {
           map.setPaintProperty(
             'chronomap-route-glow',
@@ -1774,29 +1172,28 @@ export function MapCanvas({
               'line-width',
               curSettings.routeWidth *
                 (subwayConduitActive
-                  ? 3.6 + speedNorm * 1.3
+                  ? 3.6 + speedNorm * 1.2
                   : isClayRibbon
-                    ? 3.2 + speedNorm * 1.4
-                    : 2.8 + speedNorm * 1.4)
+                    ? 3.1 + speedNorm * 1.2
+                    : 2.9 + speedNorm * 1.2)
             );
             map.setPaintProperty(
               'chronomap-route-glow',
               'line-blur',
-              glowScale > 0
-                ? Number(((subwayConduitActive ? 11.5 : 9) * Math.max(0.45, glowScale)).toFixed(1))
-                : 0
+              glowScale > 0 ? 9 : 0
             );
             map.setPaintProperty(
               'chronomap-route-glow',
               'line-opacity',
               glowScale > 0
                 ? Math.min(
-                    0.98,
+                    0.96,
                     Number(
                       (
-                        ((subwayConduitActive ? 0.72 : isClayRibbon ? 0.62 : 0.46) +
-                          speedNorm * 0.22) *
-                        glowScale
+                        ((subwayConduitActive ? 0.68 : isClayRibbon ? 0.54 : 0.44) +
+                          speedNorm * 0.16) *
+                        glowScale *
+                        glowBoost
                       ).toFixed(2)
                     )
                   )
@@ -1805,6 +1202,7 @@ export function MapCanvas({
           }
         }
 
+        // Tier 3: Incandescent Core (zoom-scaled high-luminance filament + white-hot leading tip)
         if (map.getLayer('chronomap-route-core')) {
           const upcomingColor = isClayRibbon
             ? isPlayingNow
@@ -1829,7 +1227,7 @@ export function MapCanvas({
             map.setPaintProperty(
               'chronomap-route-core',
               'line-width',
-              curSettings.routeWidth * (isClayRibbon ? 1.28 : 1.15)
+              buildZoomScaledCoreWidthExpression(curSettings.routeWidth, isClayRibbon)
             );
           }
         }
@@ -1898,8 +1296,16 @@ export function MapCanvas({
         visitId: curVisitId,
       };
 
-      // 3. Dedicated Dynamic Day/Night Full-Scene Lighting, 4-Season Grading & 3D Craft Lighting
-      const prevSolar = lastSolarUpdateRef.current;
+      // Cancel the 0.85s World Awakening entry sweep cleanly if user scrubs timeline
+      if (
+        entrySweepCancelRef.current &&
+        entrySweepProgressRef.current !== null &&
+        Math.abs(frame.progress - entrySweepProgressRef.current) > 0.004
+      ) {
+        entrySweepCancelRef.current();
+      }
+
+      // 3. Quantized Zero-Stall Dynamic Lighting Scheduler, GPU Sky/Sun & 4-Season Scenery
       const proActive = isProRef.current;
       const effectiveStyle = resolveEffectiveMapStyle(
         renderStyleOverrideRef.current ?? curSettings.mapStyle,
@@ -1948,16 +1354,14 @@ export function MapCanvas({
         }
       }
 
-      const effectiveGlowScale = clamp(
-        renderBloomOverrideRef.current !== null
-          ? renderBloomOverrideRef.current
-          : curSettings.graphics.routeGlowIntensity / 100,
-        0,
-        2.0
-      );
       const isDeterministic = isDeterministicRenderRef.current;
       const isDynamicMode = effectiveStyle === 'DYNAMIC';
-      const solar = computeSolarState(frame.lat, frame.lng, frame.currentTimeMs);
+      const previewHour = isDynamicMode ? solarPreviewHourRef.current : null;
+      const solarTsMs =
+        previewHour !== null
+          ? buildPreviewSunTimestampMs(frame.currentTimeMs, frame.lng, previewHour)
+          : frame.currentTimeMs;
+      const solar = computeSolarState(frame.lat, frame.lng, solarTsMs);
       const valleyMist = computeValleyMistFactor(
         solar,
         seasonState.season,
@@ -1969,7 +1373,7 @@ export function MapCanvas({
       let craftShadowDy = 0;
       let craftShadowOpacity = 0;
       let craftGroundPoolOpacity =
-        effectiveStyle === 'DARK' || effectiveStyle === 'lidar' ? 0.45 : 0;
+        effectiveStyle === 'DARK' || effectiveStyle === 'lidar' ? 0.56 : 0.22;
 
       if (isDynamicMode) {
         const atmo = computeSolarAtmosphere(solar, effectiveStyle, proActive);
@@ -1980,133 +1384,54 @@ export function MapCanvas({
           atmo.puck.shadowDxPx * Math.sin(rad) + atmo.puck.shadowDyPx * Math.cos(rad);
         craftShadowOpacity = atmo.puck.shadowOpacity;
         craftGroundPoolOpacity = atmo.puck.groundPoolOpacity;
+      }
 
-        const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}`;
-        const seasonChanged = seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current;
+      const scheduler = solarSchedulerRef.current;
+      const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}:${curSettings.graphics.waterReflections}:${curSettings.graphics.nightIntensity}`;
+      const seasonOrModeChanged = seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current;
 
-        const needsSolarUpdate =
-          isDeterministic ||
-          seasonChanged ||
-          !prevSolar ||
-          !prevSolar.enabled ||
-          prevSolar.style !== effectiveStyle ||
-          (nowPerf - prevSolar.tsMs >= 180 &&
-            (Math.abs(solar.elevationDeg - prevSolar.elev) >= 0.35 ||
-              Math.abs(solar.azimuthDeg - prevSolar.az) >= 1.1));
+      const shouldUpdateAtmosphere =
+        isDeterministic ||
+        seasonOrModeChanged ||
+        shouldPushSolarUpdate(
+          scheduler,
+          effectiveStyle,
+          solar.elevationDeg,
+          solar.azimuthDeg,
+          nowPerf,
+          false
+        );
 
-        if (needsSolarUpdate) {
+      if (shouldUpdateAtmosphere) {
+        const palette: SolarAtmospherePalette = computeSolarAtmospherePalette({
+          mapStyle: effectiveStyle,
+          solarElevationDeg: solar.elevationDeg,
+          solarAzimuthDeg: solar.azimuthDeg,
+          valleyMist,
+          nightIntensity: curSettings.graphics.nightIntensity,
+          season: seasonState.season,
+        });
+
+        const bucketChanged =
+          palette.bucketKey !== scheduler.lastBucketKey ||
+          scheduler.lastStyle !== effectiveStyle ||
+          seasonOrModeChanged;
+
+        scheduler.lastPushMs = nowPerf;
+        scheduler.lastElevDeg = solar.elevationDeg;
+        scheduler.lastAzDeg = solar.azimuthDeg;
+        scheduler.lastStyle = effectiveStyle;
+
+        if (bucketChanged) {
+          scheduler.lastBucketKey = palette.bucketKey;
           lastAppliedSeasonPaintKeyRef.current = seasonPaintKey;
-          lastSolarUpdateRef.current = {
-            tsMs: nowPerf,
-            elev: solar.elevationDeg,
-            az: solar.azimuthDeg,
-            enabled: true,
-            style: effectiveStyle,
-          };
-          try {
-            map.setLight(atmo.light);
-            if (typeof map.setSky === 'function') {
-              const baseHorizon = effectiveSeasonalDecorations
-                ? blendHexColor(
-                    atmo.sky['horizon-color'],
-                    seasonState.palette.fogHorizonColor,
-                    0.22 * (1 - atmo.darkness)
-                  )
-                : atmo.sky['horizon-color'];
-              const mistColor =
-                seasonState.season === 'autumn' ? '#E8E0D5' : '#E3ECF5';
-              const horizonColor =
-                valleyMist > 0.02
-                  ? blendHexColor(baseHorizon, mistColor, valleyMist * 0.48)
-                  : baseHorizon;
-              const fogColor =
-                valleyMist > 0.02
-                  ? blendHexColor(atmo.sky['fog-color'], mistColor, valleyMist * 0.62)
-                  : atmo.sky['fog-color'];
-              map.setSky({
-                ...atmo.sky,
-                'horizon-color': horizonColor,
-                'fog-color': fogColor,
-                'horizon-fog-blend': clamp(
-                  atmo.sky['horizon-fog-blend'] + valleyMist * 0.32,
-                  0,
-                  0.94
-                ),
-                'fog-ground-blend': clamp(
-                  atmo.sky['fog-ground-blend'] + valleyMist * 0.36,
-                  0,
-                  0.88
-                ),
-              });
-            }
-            const mapWithFog = map as unknown as {
-              setFog?: (fog: unknown) => void;
-            };
-            if (typeof mapWithFog.setFog === 'function') {
-              const mistFogColor =
-                valleyMist > 0.02
-                  ? blendHexColor(
-                      atmo.fog.color,
-                      seasonState.season === 'autumn' ? '#E8E0D5' : '#E4EEF7',
-                      valleyMist * 0.58
-                    )
-                  : atmo.fog.color;
-              mapWithFog.setFog({
-                ...atmo.fog,
-                color: mistFogColor,
-              });
-            }
+          lastPaletteGlowBoostRef.current = palette.routeGlowBoost;
 
-            applyDynamicCityLighting(
-              map,
-              atmo,
-              cachedRoadLayersRef.current,
-              cachedWaterLayersRef.current,
-              cachedLabelLayersRef.current,
-              curSettings.graphics,
-              curSettings.building3dMinZoom
-            );
+          applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
+            waterReflections: curSettings.graphics.waterReflections,
+            enable3D: effectiveEnable3D,
+          });
 
-            applySeasonalMapGrading(
-              map,
-              seasonState,
-              effectiveStyle,
-              effectiveEnable3D,
-              effectiveSeasonalDecorations,
-              curSettings.graphics,
-              atmo.darkness,
-              cachedWaterLayersRef.current,
-              atmo
-            );
-
-            if (map.getLayer('chronomap-route-glow')) {
-              map.setPaintProperty(
-                'chronomap-route-glow',
-                'line-opacity',
-                effectiveGlowScale > 0
-                  ? Math.min(
-                      0.96,
-                      Number(
-                        (0.46 * effectiveGlowScale * atmo.routeGlowOpacityBoost).toFixed(
-                          2
-                        )
-                      )
-                    )
-                  : 0
-              );
-            }
-          } catch {
-            // Ignore transient style-not-ready errors
-          }
-        }
-      } else {
-        const seasonPaintKey = `${seasonState.season}:${effectiveSeasonalDecorations}:${effectiveEnable3D}:${effectiveStyle}:${Math.round(valleyMist * 10)}`;
-        if (
-          isDeterministic ||
-          seasonPaintKey !== lastAppliedSeasonPaintKeyRef.current ||
-          prevSolar?.enabled
-        ) {
-          lastAppliedSeasonPaintKeyRef.current = seasonPaintKey;
           applySeasonalMapGrading(
             map,
             seasonState,
@@ -2114,81 +1439,40 @@ export function MapCanvas({
             effectiveEnable3D,
             effectiveSeasonalDecorations,
             curSettings.graphics,
-            effectiveStyle === 'DARK' || effectiveStyle === 'lidar' ? 0.85 : 0.08,
-            cachedWaterLayersRef.current
+            palette.darkness
           );
-
-          // Apply Dawn & Autumn Valley Mist to MapLibre sky/fog in Day/Sat/Clay 3D modes
-          if (
-            effectiveEnable3D &&
-            (effectiveStyle === 'DAYLIGHT' ||
-              effectiveStyle === 'SATELLITE' ||
-              effectiveStyle === 'clay')
-          ) {
-            const mistTint =
-              effectiveStyle === 'clay'
-                ? '#F0EAE0'
-                : seasonState.season === 'autumn'
-                  ? '#E8DFD3'
-                  : '#DCE8F5';
-            try {
-              if (typeof map.setSky === 'function' && valleyMist > 0.02) {
-                map.setSky({
-                  'sky-color': effectiveStyle === 'clay' ? '#EAE5DC' : '#85B6EC',
-                  'sky-horizon-blend': 0.58,
-                  'horizon-color': mistTint,
-                  'horizon-fog-blend': clamp(0.45 + valleyMist * 0.42, 0.45, 0.92),
-                  'fog-color': mistTint,
-                  'fog-ground-blend': clamp(0.28 + valleyMist * 0.48, 0.28, 0.84),
-                  'atmosphere-blend': 0.65,
-                });
-              }
-              const mapWithFog = map as unknown as {
-                setFog?: (fog: unknown) => void;
-              };
-              if (typeof mapWithFog.setFog === 'function' && valleyMist > 0.02) {
-                mapWithFog.setFog({
-                  color: mistTint,
-                  'high-color': effectiveStyle === 'clay' ? '#F5F1E8' : '#A9CCF2',
-                  'space-color': '#1E3A5F',
-                  'star-intensity': 0,
-                });
-              }
-            } catch {
-              // Ignore transient sky/fog errors
-            }
-          }
         }
-        if (prevSolar?.enabled) {
-          lastSolarUpdateRef.current = {
-            tsMs: nowPerf,
-            elev: 0,
-            az: 0,
-            enabled: false,
-            style: effectiveStyle,
-          };
-          try {
-            map.setLight({
-              anchor: 'viewport',
-              color: '#ffffff',
-              intensity: 0.5,
-              position: [1.15, 210, 30],
-            });
-            if (map.getLayer('chronomap-solar-veil') && !effectiveSeasonalDecorations) {
-              map.setPaintProperty('chronomap-solar-veil', 'background-opacity', 0);
+      }
+
+      // 3b. Adaptive Prefetch Lookahead While Playing (warm next 3 z=14 tiles 2–4s ahead on idle)
+      if (
+        frame.isPlaying &&
+        !isStagingRef.current &&
+        !isDeterministic &&
+        nowPerf - lastLookaheadPrefetchMsRef.current >= LOOKAHEAD_PREFETCH_INTERVAL_MS &&
+        liveTileTemplatesRef.current.length > 0
+      ) {
+        lastLookaheadPrefetchMsRef.current = nowPerf;
+        const effectiveGroundMps = Math.max(
+          8,
+          (frame.speedKmh / 3.6) * Math.max(1, frame.effectiveMultiplier)
+        );
+        const upcoming = computeLookaheadZ14Tiles(
+          frame.lat,
+          frame.lng,
+          frame.cameraBearing,
+          effectiveGroundMps,
+          3
+        );
+        if (upcoming.length > 0) {
+          const urls: string[] = [];
+          const templates = liveTileTemplatesRef.current;
+          for (let i = 0; i < upcoming.length; i++) {
+            for (let s = 0; s < templates.length; s++) {
+              urls.push(formatTileUrl(templates[s], upcoming[i]));
             }
-            if (map.getLayer('chronomap-route-glow')) {
-              map.setPaintProperty(
-                'chronomap-route-glow',
-                'line-opacity',
-                effectiveGlowScale > 0
-                  ? Math.min(0.95, Number((0.46 * effectiveGlowScale).toFixed(2)))
-                  : 0
-              );
-            }
-          } catch {
-            // Ignore transient style errors
           }
+          scheduleLookaheadTileWarmup(urls);
         }
       }
 
@@ -2511,12 +1795,9 @@ export function MapCanvas({
       const prebaked = controller.getPrebakedRoute();
       const snap = controller.getSnapshot();
 
-      // 0. Inspect base style layers once & insert full-world `chronomap-solar-veil`
-      const { firstOverlayLayerId, roads, water, labels } =
-        inspectDynamicBaseLayers(map);
-      cachedRoadLayersRef.current = roads;
-      cachedWaterLayersRef.current = water;
-      cachedLabelLayersRef.current = labels;
+      // 0. Inspect unified base style layers once & insert subtle `chronomap-solar-veil`
+      const unifiedLayers = inspectUnifiedStyleLayers(map);
+      unifiedLayersRef.current = unifiedLayers;
 
       if (!map.getLayer('chronomap-solar-veil')) {
         try {
@@ -2529,7 +1810,7 @@ export function MapCanvas({
                 'background-opacity': 0,
               },
             },
-            firstOverlayLayerId
+            unifiedLayers.firstOverlayLayerId
           );
         } catch {
           // Fallback without beforeId if style layer ordering changed
@@ -2552,14 +1833,18 @@ export function MapCanvas({
       const gfx = curSettings.graphics;
       const isLidarMap = effectiveStyle === 'lidar';
 
-      // 1. OpenFreeMap Planet vector source: 3D Canopy, Shadows, Architectural Buildings,
-      //    Rooftop Rim-Lights, LiDAR Centerlines, Dusk/Night Window Shimmer + 2D Swiss Layers
-      if (!map.getSource('openfreemap-3d')) {
+      // 1. Reuse OpenFreeMap's existing `openmaptiles` source when present (halves tile parsing & memory);
+      //    only mount fallback `openfreemap-3d` (strictly locked to `maxzoom: 14`) in Satellite mode.
+      const hasOpenMapTiles = Boolean(map.getSource('openmaptiles'));
+      const vectorSourceId = hasOpenMapTiles ? 'openmaptiles' : 'openfreemap-3d';
+      if (!hasOpenMapTiles && !map.getSource('openfreemap-3d')) {
         map.addSource('openfreemap-3d', {
           type: 'vector',
           url: 'https://tiles.openfreemap.org/planet',
+          maxzoom: OPENFREEMAP_VECTOR_MAXZOOM,
         });
       }
+      enforceOpenFreeMapVectorMaxZoom(map, OPENFREEMAP_VECTOR_MAXZOOM);
 
       const isLightMap =
         effectiveStyle === 'DAYLIGHT' ||
@@ -2567,12 +1852,61 @@ export function MapCanvas({
         effectiveStyle === 'clay';
       const isSatMap = effectiveStyle === 'SATELLITE';
 
+      // Compute initial solar/mode atmosphere palette for crisp first-frame presentation
+      const initialSolarTs =
+        effectiveStyle === 'DYNAMIC' && solarPreviewHourRef.current !== null
+          ? buildPreviewSunTimestampMs(
+              snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now(),
+              snap?.lng ?? tripRef.current?.waypoints[0]?.lng ?? 14.4,
+              solarPreviewHourRef.current
+            )
+          : snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now();
+      const initialSolar = computeSolarState(
+        snap?.lat ?? tripRef.current?.waypoints[0]?.lat ?? 50,
+        snap?.lng ?? tripRef.current?.waypoints[0]?.lng ?? 14.4,
+        initialSolarTs
+      );
+      const initialPalette = computeSolarAtmospherePalette({
+        mapStyle: effectiveStyle,
+        solarElevationDeg: initialSolar.elevationDeg,
+        solarAzimuthDeg: initialSolar.azimuthDeg,
+        nightIntensity: gfx.nightIntensity,
+      });
+
+      // 1a-00. Living Water Hairline Bank Contours (`chronomap-water-bank`)
+      if (!map.getLayer('chronomap-water-bank')) {
+        try {
+          map.addLayer(
+            {
+              id: 'chronomap-water-bank',
+              type: 'line',
+              source: vectorSourceId,
+              'source-layer': 'water',
+              minzoom: 11,
+              layout: {
+                visibility: isSatMap ? 'none' : 'visible',
+                'line-cap': 'round',
+                'line-join': 'round',
+              },
+              paint: {
+                'line-color': initialPalette.waterBankColor,
+                'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 14, 0.9, 17, 1.35],
+                'line-opacity': gfx.waterReflections ? initialPalette.waterBankOpacity : 0.18,
+              },
+            },
+            unifiedLayers.firstOverlayLayerId
+          );
+        } catch {
+          // Ignore if layer ordering changed
+        }
+      }
+
       // 1a-0. LiDAR Scan Crisp Cyan Street Centerlines (visible exclusively in `'lidar'` mode)
       if (!map.getLayer('chronomap-lidar-road-centerlines')) {
         map.addLayer({
           id: 'chronomap-lidar-road-centerlines',
           type: 'line',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'transportation',
           minzoom: 11,
           filter: [
@@ -2608,7 +1942,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-2d-road-casings',
           type: 'line',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'transportation',
           minzoom: 11,
           filter: [
@@ -2648,7 +1982,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-2d-rail-lines',
           type: 'line',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'transportation',
           minzoom: 11.5,
           filter: ['in', ['get', 'class'], ['literal', ['rail', 'transit']]],
@@ -2672,7 +2006,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-2d-building-shadows',
           type: 'fill',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'building',
           minzoom: 13.5,
           layout: {
@@ -2693,7 +2027,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-2d-building-footprints',
           type: 'fill',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'building',
           minzoom: 13.5,
           layout: {
@@ -2701,11 +2035,7 @@ export function MapCanvas({
               !curSettings.enable3D && gfx.cartographic2D ? 'visible' : 'none',
           },
           paint: {
-            'fill-color': isLightMap
-              ? '#dfd9c9'
-              : isSatMap
-                ? '#1e293b'
-                : '#152033',
+            'fill-color': initialPalette.footprintFillColor,
             'fill-opacity': isSatMap ? 0.42 : 0.72,
           },
         });
@@ -2715,7 +2045,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-2d-building-outlines',
           type: 'line',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'building',
           minzoom: 14,
           layout: {
@@ -2723,7 +2053,7 @@ export function MapCanvas({
               !curSettings.enable3D && gfx.cartographic2D ? 'visible' : 'none',
           },
           paint: {
-            'line-color': isLightMap ? '#a8a08e' : '#334866',
+            'line-color': initialPalette.footprintOutlineColor,
             'line-width': 0.75,
             'line-opacity': isSatMap ? 0.52 : 0.72,
           },
@@ -2746,7 +2076,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-3d-parks',
           type: 'fill-extrusion',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'park',
           minzoom: 13.5,
           layout: {
@@ -2777,7 +2107,7 @@ export function MapCanvas({
         map.addLayer({
           id: 'chronomap-3d-foliage',
           type: 'fill-extrusion',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'landcover',
           filter: [
             'in',
@@ -2857,13 +2187,41 @@ export function MapCanvas({
         });
       }
 
-      // 1d. Strict z14-Only Uniform 3D Building Ground-Contact Shadows + 3D Buildings + Winter Snow Roofs (v3.5.0)
+      // 1d-0. Crisp 2D Architectural Footprints Layer (`chronomap-building-footprints`, minzoom 12.2)
+      // Directly beneath `chronomap-3d-buildings` so zoomed-out cities always read as crisp architectural plans
       const buildingCutoffZoom = curSettings.building3dMinZoom ?? DEFAULT_BUILDING_3D_MIN_ZOOM;
+      if (!map.getLayer('chronomap-building-footprints')) {
+        map.addLayer({
+          id: 'chronomap-building-footprints',
+          type: 'fill',
+          source: vectorSourceId,
+          'source-layer': 'building',
+          minzoom: BUILDING_FOOTPRINTS_MINZOOM,
+          layout: {
+            visibility: isSatMap ? 'none' : 'visible',
+          },
+          paint: {
+            'fill-color': initialPalette.footprintFillColor,
+            'fill-outline-color': initialPalette.footprintOutlineColor,
+            'fill-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              BUILDING_FOOTPRINTS_MINZOOM,
+              0,
+              13.0,
+              0.88,
+            ],
+          },
+        });
+      }
+
+      // 1d. Solid Architectural 3D Building Shadows, 100% Solid Height-Growth 3D Buildings & Winter Snow Roofs (v3.6.0)
       if (!map.getLayer('chronomap-3d-building-shadows')) {
         map.addLayer({
           id: 'chronomap-3d-building-shadows',
           type: 'fill',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'building',
           minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
@@ -2873,63 +2231,41 @@ export function MapCanvas({
                 : 'none',
           },
           paint: {
-            'fill-color': effectiveStyle === 'clay' ? '#1C1917' : '#020409',
-            'fill-opacity': build3DBuildingOpacityRamp(
-              effectiveStyle === 'clay' ? 0.42 : 0.32,
-              buildingCutoffZoom
-            ),
-            'fill-translate': effectiveStyle === 'clay' ? [5, 6] : [4, 5],
+            'fill-color': initialPalette.shadowColor,
+            'fill-opacity': initialPalette.shadowOpacity,
+            'fill-translate': effectiveStyle === 'clay' ? [4.5, 5.5] : [3.5, 4.5],
           },
         });
       }
 
       if (!map.getLayer('chronomap-3d-buildings')) {
-        const buildingColor =
-          effectiveStyle === 'clay'
-            ? '#FAF7F2'
-            : isLidarMap
-              ? '#081826'
-              : isLightMap
-                ? '#E5DEC9'
-                : isSatMap
-                  ? '#1e293b'
-                  : '#162235';
-        const buildingPeakOpacity =
-          effectiveStyle === 'clay'
-            ? 0.96
-            : isLidarMap
-              ? 0.72
-              : isSatMap
-                ? 0.62
-                : 0.92;
         map.addLayer({
           id: 'chronomap-3d-buildings',
           type: 'fill-extrusion',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'building',
           minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
             visibility: effectiveEnable3D ? 'visible' : 'none',
           },
           paint: {
-            'fill-extrusion-color': buildingColor,
-            'fill-extrusion-vertical-gradient': true,
-            'fill-extrusion-height': build3DBuildingHeightRamp(buildingCutoffZoom),
-            'fill-extrusion-base': build3DBuildingBaseRamp(buildingCutoffZoom),
-            'fill-extrusion-opacity': build3DBuildingOpacityRamp(
-              buildingPeakOpacity,
-              buildingCutoffZoom
+            'fill-extrusion-color': buildHeightGradedBuildingColorExpression(
+              initialPalette.buildingColors
             ),
+            'fill-extrusion-vertical-gradient': true,
+            'fill-extrusion-height': buildSolid3DBuildingHeightExpression(buildingCutoffZoom),
+            'fill-extrusion-base': buildSolid3DBuildingBaseExpression(buildingCutoffZoom),
+            'fill-extrusion-opacity': BUILDING_3D_SOLID_OPACITY,
           },
         });
       }
 
-      // 1e. Winter-Only 3D Snow-Capped Roofs (strict z14-only, synchronized with 3D building cutoff)
+      // 1e. Winter-Only 3D Snow-Capped Roofs (synchronized with solid 3D building height growth)
       if (!map.getLayer('chronomap-3d-snow-roofs')) {
         map.addLayer({
           id: 'chronomap-3d-snow-roofs',
           type: 'fill-extrusion',
-          source: 'openfreemap-3d',
+          source: vectorSourceId,
           'source-layer': 'building',
           minzoom: BUILDING_3D_SOURCE_MINZOOM,
           layout: {
@@ -2942,12 +2278,9 @@ export function MapCanvas({
           },
           paint: {
             'fill-extrusion-color': '#F1F5F9',
-            'fill-extrusion-base': build3DBuildingHeightRamp(buildingCutoffZoom),
-            'fill-extrusion-height': build3DSnowRoofHeightRamp(buildingCutoffZoom),
-            'fill-extrusion-opacity': build3DBuildingOpacityRamp(
-              isSatMap ? 0.74 : 0.94,
-              buildingCutoffZoom
-            ),
+            'fill-extrusion-base': buildSolid3DBuildingHeightExpression(buildingCutoffZoom),
+            'fill-extrusion-height': buildSolid3DSnowRoofHeightExpression(buildingCutoffZoom),
+            'fill-extrusion-opacity': 0.96,
           },
         });
       }
@@ -3070,8 +2403,9 @@ export function MapCanvas({
             'line-gradient': buildCasingGradientExpression(
               initialProgress
             ) as maplibregl.ExpressionSpecification,
-            'line-width': 11,
-            'line-opacity': 0.88,
+            'line-width': buildZoomScaledCasingWidthExpression(curSettings.routeWidth),
+            'line-blur': 3,
+            'line-opacity': 0.55,
           },
         });
       }
@@ -3090,8 +2424,11 @@ export function MapCanvas({
               themeColor: initialThemeColor,
             }) as maplibregl.ExpressionSpecification,
             'line-width': curSettings.routeWidth * 2.9,
-            'line-blur': glowScale > 0 ? Number((9 * Math.max(0.5, glowScale)).toFixed(1)) : 0,
-            'line-opacity': glowScale > 0 ? Math.min(0.92, Number((0.46 * glowScale).toFixed(2))) : 0,
+            'line-blur': glowScale > 0 ? 9 : 0,
+            'line-opacity':
+              glowScale > 0
+                ? Math.min(0.92, Number((0.44 * glowScale * initialPalette.routeGlowBoost).toFixed(2)))
+                : 0,
           },
         });
       }
@@ -3112,8 +2449,11 @@ export function MapCanvas({
                 ? 'rgba(255, 255, 255, 0.04)'
                 : 'rgba(255, 255, 255, 0.12)',
             }) as maplibregl.ExpressionSpecification,
-            'line-width': curSettings.routeWidth * 1.15,
-            'line-opacity': 0.96,
+            'line-width': buildZoomScaledCoreWidthExpression(
+              curSettings.routeWidth,
+              effectiveStyle === 'clay'
+            ),
+            'line-opacity': 0.98,
           },
         });
       }
@@ -3188,16 +2528,19 @@ export function MapCanvas({
 
       // Rewrite every vector & raster source's tiles to `chronomap://https://` (excluding glyphs & sprite)
       rewriteStyleSourcesToChronomapProtocol(map);
+      enforceOpenFreeMapVectorMaxZoom(map, OPENFREEMAP_VECTOR_MAXZOOM);
+      const templates = extractLiveStyleTileTemplates(map);
+      if (templates.length > 0) {
+        liveTileTemplatesRef.current = templates;
+      }
 
-      // Apply curated architectural style transforms for Clay Maquette & LiDAR Scan
-      applyArchitecturalStyleTransform(
-        map,
-        effectiveStyle,
-        roads,
-        water,
-        labels,
-        curSettings.building3dMinZoom
-      );
+      // Configure smooth 450ms GPU paint transitions & apply initial quantized Solar/Mode Palette
+      configureSmoothAtmosphereTransitions(map, unifiedLayers);
+      lastPaletteGlowBoostRef.current = initialPalette.routeGlowBoost;
+      applySolarAtmospherePaletteToMap(map, initialPalette, unifiedLayers, {
+        waterReflections: gfx.waterReflections,
+        enable3D: effectiveEnable3D,
+      });
 
       // Enforce true 2D vs 3D + terrain + custom graphics + seasonal visibility across ALL layers
       applySceneryAndBuildingVisibility(
@@ -3212,6 +2555,13 @@ export function MapCanvas({
       lastAppliedSeasonPropsKeyRef.current = '';
       lastAppliedSeasonPaintKeyRef.current = '';
       lastSubwayPortalsKeyRef.current = '';
+      lastTrailGradientKeyRef.current = '';
+      solarSchedulerRef.current = createSolarSchedulerState();
+      solarSchedulerRef.current.lastStyle = effectiveStyle;
+      solarSchedulerRef.current.lastBucketKey = initialPalette.bucketKey;
+      solarSchedulerRef.current.lastElevDeg = initialSolar.elevationDeg;
+      solarSchedulerRef.current.lastAzDeg = initialSolar.azimuthDeg;
+      solarSchedulerRef.current.lastPushMs = performance.now();
 
       if (!puckRef.current) {
         const rig = createPlayerCraftRig();
@@ -3254,7 +2604,7 @@ export function MapCanvas({
       lastTrailProgressRef.current = -1;
       lastTrailPaintTimeMsRef.current = 0;
       lastTrailMetaRef.current = '';
-      lastSolarUpdateRef.current = null;
+      lastTrailGradientKeyRef.current = '';
       styleLoadedRef.current = true;
       setStyleRevision((r) => r + 1);
     },
@@ -3412,6 +2762,8 @@ export function MapCanvas({
         cancelled = true;
         stagingAbortCtrl.abort();
         isStagingRef.current = false;
+        entrySweepCancelRef.current = null;
+        entrySweepProgressRef.current = null;
         if (dismissTimerId !== null) {
           window.clearTimeout(dismissTimerId);
           dismissTimerId = null;
@@ -3460,13 +2812,17 @@ export function MapCanvas({
             label: 'Caching corridor map tiles...',
           });
 
-          // Stage 2a: 16-Worker L1 RAM + L2 CacheStorage Chronological Pre-Loader (v3.3.0)
+          // Stage 2a: 16-Worker L1 RAM + L2 CacheStorage Chronological Pre-Loader (v3.6.0)
           // Waits for resolved style TileJSON templates first so zero preload requests miss cache keys.
           const liveTemplates = await waitForResolvedStyleTileTemplates(
             map,
             1800,
             stagingAbortCtrl.signal
           );
+          if (liveTemplates.length > 0) {
+            liveTileTemplatesRef.current = liveTemplates;
+          }
+          enforceOpenFreeMapVectorMaxZoom(map, OPENFREEMAP_VECTOR_MAXZOOM);
           if (cancelled || seq !== stagingSeqRef.current) return;
 
           await precacheCorridorTiles(
@@ -3586,11 +2942,13 @@ export function MapCanvas({
                 label: '',
               });
 
-              // Stage 3: Choreographed 1.1s Ease-Out Route Intro Fly-In + Route Pulse Ahead
+              // Stage 3: 0.85s "World Awakening" Entry Sweep (v3.6.0)
+              // Eases pitch 32° -> 50° and zoom (startZoom - 0.55) -> cruiseZoom so 3D
+              // architecture rises solidly out of footprints before playback starts.
               const snap = controller.getSnapshot();
               const curSettings = settingsRef.current;
               const accentColor = ACCENT_THEMES[curSettings.accentTheme].primary;
-              const FLY_IN_MS = 1100;
+              const AWAKEN_MS = WORLD_AWAKENING_SWEEP_MS;
 
               if (snap && cameraModeRef.current !== 'OVERVIEW') {
                 const isDrone = cameraModeRef.current === 'DRONE';
@@ -3617,30 +2975,26 @@ export function MapCanvas({
                   nowPerf,
                   stabilizedTargetRef.current
                 );
-                const targetZoom = stabilized.zoom;
-                const targetPitch = stabilized.pitch;
+                const cruiseZoom = stabilized.zoom;
+                const targetPitch = curSettings.enable3D ? 50 : 0;
                 const targetBearing = snap.cameraBearing;
+                const buildingStartZoom =
+                  curSettings.building3dMinZoom ?? DEFAULT_BUILDING_3D_MIN_ZOOM;
 
-                // Elevated overview offset slightly ahead of the starting puck
-                const elevatedLead = offsetLatLngMeters(
-                  snap.lat,
-                  snap.lng,
-                  targetBearing,
-                  140
-                );
-                const introZoom = Math.max(12.6, targetZoom - 2.1);
-                const introPitch = curSettings.enable3D ? 34 : 0;
-                const introBearing = (targetBearing - 16 + 360) % 360;
+                // Start just below building growth startZoom at 32° pitch so city visibly awakens
+                const introZoom = Math.max(12.2, Number((buildingStartZoom - 0.55).toFixed(2)));
+                const introPitch = curSettings.enable3D ? 32 : 0;
+                const introBearing = (targetBearing - 8 + 360) % 360;
 
-                // Seed spring camera cleanly at final landing state and hold during glide
+                // Seed spring camera cleanly at landing state and hold during 850ms ease
                 cam.lng = { value: snap.lng, velocity: 0 };
                 cam.lat = { value: snap.lat, velocity: 0 };
-                cam.zoom = { value: targetZoom, velocity: 0 };
+                cam.zoom = { value: cruiseZoom, velocity: 0 };
                 cam.bearing = { value: targetBearing, velocity: 0 };
                 cam.pitch = { value: targetPitch, velocity: 0 };
                 cam.lastTimestampMs = nowPerf;
                 cam.initialized = true;
-                cam.transitionUntilMs = nowPerf + FLY_IN_MS + 60;
+                cam.transitionUntilMs = nowPerf + AWAKEN_MS + 40;
 
                 const vh = map.getCanvas().clientHeight || window.innerHeight || 720;
                 const pad = forwardPaddingRef.current;
@@ -3649,8 +3003,29 @@ export function MapCanvas({
                 pad.left = 0;
                 pad.right = 0;
 
+                entrySweepProgressRef.current = snap.progress;
+                entrySweepCancelRef.current = () => {
+                  entrySweepCancelRef.current = null;
+                  entrySweepProgressRef.current = null;
+                  cam.transitionUntilMs = 0;
+                  if (flyInDoneTimerId !== null) {
+                    window.clearTimeout(flyInDoneTimerId);
+                    flyInDoneTimerId = null;
+                  }
+                  if (pulseRafId !== null) {
+                    cancelAnimationFrame(pulseRafId);
+                    pulseRafId = null;
+                  }
+                  restoreGhostRoutePaint();
+                  try {
+                    map.stop();
+                  } catch {
+                    // Ignore
+                  }
+                };
+
                 map.jumpTo({
-                  center: [elevatedLead.lng, elevatedLead.lat],
+                  center: [snap.lng, snap.lat],
                   zoom: introZoom,
                   pitch: introPitch,
                   bearing: introBearing,
@@ -3659,15 +3034,15 @@ export function MapCanvas({
 
                 map.easeTo({
                   center: [snap.lng, snap.lat],
-                  zoom: targetZoom,
+                  zoom: cruiseZoom,
                   pitch: targetPitch,
                   bearing: targetBearing,
                   padding: pad,
-                  duration: FLY_IN_MS,
+                  duration: AWAKEN_MS,
                   easing: (t) => 1 - Math.pow(1 - t, 3),
                 });
 
-                // Subtle pulse on ghost route ahead during the 1.1s intro glide
+                // Subtle pulse on ghost route ahead during the 0.85s World Awakening sweep
                 const pulseStartMs = performance.now();
                 const baseWidth = Math.max(2, curSettings.routeWidth * 0.75);
                 const baseOpacity = 0.08;
@@ -3679,23 +3054,23 @@ export function MapCanvas({
                   }
                 }
                 const animatePulse = (nowTs: number) => {
-                  if (cancelled || seq !== stagingSeqRef.current) {
+                  if (cancelled || seq !== stagingSeqRef.current || !entrySweepCancelRef.current) {
                     restoreGhostRoutePaint();
                     return;
                   }
-                  const p = clamp((nowTs - pulseStartMs) / FLY_IN_MS, 0, 1);
+                  const p = clamp((nowTs - pulseStartMs) / AWAKEN_MS, 0, 1);
                   const wave = Math.sin(p * Math.PI);
                   if (map.getLayer('ghost-route-line')) {
                     try {
                       map.setPaintProperty(
                         'ghost-route-line',
                         'line-opacity',
-                        Number((baseOpacity + wave * 0.56).toFixed(2))
+                        Number((baseOpacity + wave * 0.52).toFixed(2))
                       );
                       map.setPaintProperty(
                         'ghost-route-line',
                         'line-width',
-                        Number((baseWidth * (1 + wave * 0.48)).toFixed(2))
+                        Number((baseWidth * (1 + wave * 0.42)).toFixed(2))
                       );
                     } catch {
                       // Ignore transient style errors
@@ -3712,13 +3087,15 @@ export function MapCanvas({
 
                 flyInDoneTimerId = window.setTimeout(() => {
                   flyInDoneTimerId = null;
+                  entrySweepCancelRef.current = null;
+                  entrySweepProgressRef.current = null;
                   if (cancelled || seq !== stagingSeqRef.current) return;
                   restoreGhostRoutePaint();
                   triggerSuccessPulse();
                   if (resumePlayback) {
                     controller.play();
                   }
-                }, FLY_IN_MS + 30);
+                }, AWAKEN_MS + 25);
               } else {
                 snapToActiveViewpoint(map, targetTrip, true);
                 triggerSuccessPulse();
@@ -3759,9 +3136,9 @@ export function MapCanvas({
       bearing: 0,
       maxPitch: 68,
       fadeDuration: 0,
-      pixelRatio: Math.min(
+      pixelRatio: resolveEffectivePixelRatio(
         window.devicePixelRatio || 1,
-        settingsRef.current.graphics.pixelRatioCap
+        settingsRef.current.graphics
       ),
       cancelPendingTileRequestsWhileZooming: false,
       refreshExpiredTiles: false,
@@ -3793,6 +3170,8 @@ export function MapCanvas({
 
     const unlockToFreeMode = (ev: { originalEvent?: unknown }) => {
       if (!ev.originalEvent || isStagingRef.current) return;
+      // Immediately yield the 0.85s World Awakening entry sweep if the user touches the map
+      entrySweepCancelRef.current?.();
       if (directorEnabledRef.current) {
         onDirectorManualOverrideRef.current?.();
       }
@@ -3819,10 +3198,17 @@ export function MapCanvas({
     };
     map.on('move', syncDioramasOnCameraMove);
 
-    // Rewrite vector/raster TileJSON sources to `chronomap://` immediately once their concrete tiles resolve
+    // Rewrite vector/raster TileJSON sources to `chronomap://` & lock OpenFreeMap `maxzoom: 14`
     const syncResolvedTileProtocol = () => {
       if (!styleLoadedRef.current) return;
       rewriteStyleSourcesToChronomapProtocol(map);
+      enforceOpenFreeMapVectorMaxZoom(map, OPENFREEMAP_VECTOR_MAXZOOM);
+      if (liveTileTemplatesRef.current.length === 0) {
+        const templates = extractLiveStyleTileTemplates(map);
+        if (templates.length > 0) {
+          liveTileTemplatesRef.current = templates;
+        }
+      }
     };
     map.on('sourcedata', syncResolvedTileProtocol);
 
@@ -3877,11 +3263,73 @@ export function MapCanvas({
     };
   }, [controller, syncCustomSourcesAndLayers]);
 
-  // Switch Map Style non-blockingly with bulletproof Promise.race + isStyleLoaded failsafe
+  // Switch Map Style seamlessly:
+  // - Between Day, Night, Dynamic, Clay & LiDAR: NEVER call `map.setStyle()` (zero SourceCache teardown!)
+  // - Only call `map.setStyle()` when transitioning to/from Satellite raster imagery.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || appliedStyleIdRef.current === settings.mapStyle) return;
-    appliedStyleIdRef.current = settings.mapStyle;
+    const prevStyle = appliedStyleIdRef.current;
+    const nextStyle = settings.mapStyle;
+    if (!map || prevStyle === nextStyle) return;
+    appliedStyleIdRef.current = nextStyle;
+
+    // Fast Zero-Teardown Uniform Paint Transition across unified OpenFreeMap vector modes
+    if (styleLoadedRef.current && isSameBaseStyleGroup(prevStyle, nextStyle)) {
+      solarSchedulerRef.current = createSolarSchedulerState();
+      lastAppliedSeasonPaintKeyRef.current = '';
+      lastTrailGradientKeyRef.current = '';
+
+      const snap = controller.getSnapshot();
+      const baseTs = snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now();
+      const lat = snap?.lat ?? tripRef.current?.waypoints[0]?.lat ?? 50;
+      const lng = snap?.lng ?? tripRef.current?.waypoints[0]?.lng ?? 14.4;
+      const solarTs =
+        nextStyle === 'DYNAMIC' && solarPreviewHourRef.current !== null
+          ? buildPreviewSunTimestampMs(baseTs, lng, solarPreviewHourRef.current)
+          : baseTs;
+      const solar = computeSolarState(lat, lng, solarTs);
+      const curSeason = computeSeasonState(baseTs, lat, settingsRef.current.seasonOverride);
+      const valleyMist = computeValleyMistFactor(
+        solar,
+        curSeason.season,
+        isProRef.current && settingsRef.current.graphics.volumetricMist && settingsRef.current.enable3D,
+        settingsRef.current.graphics.mistIntensity
+      );
+      const palette = computeSolarAtmospherePalette({
+        mapStyle: nextStyle,
+        solarElevationDeg: solar.elevationDeg,
+        solarAzimuthDeg: solar.azimuthDeg,
+        valleyMist,
+        nightIntensity: settingsRef.current.graphics.nightIntensity,
+        season: curSeason.season,
+      });
+
+      lastPaletteGlowBoostRef.current = palette.routeGlowBoost;
+      applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
+        waterReflections: settingsRef.current.graphics.waterReflections,
+        enable3D: settingsRef.current.enable3D,
+      });
+      applySeasonalMapGrading(
+        map,
+        curSeason,
+        nextStyle,
+        settingsRef.current.enable3D,
+        settingsRef.current.seasonalDecorations,
+        settingsRef.current.graphics,
+        palette.darkness
+      );
+      solarSchedulerRef.current.lastStyle = nextStyle;
+      solarSchedulerRef.current.lastBucketKey = palette.bucketKey;
+      solarSchedulerRef.current.lastElevDeg = solar.elevationDeg;
+      solarSchedulerRef.current.lastAzDeg = solar.azimuthDeg;
+      solarSchedulerRef.current.lastPushMs = performance.now();
+
+      if (snap) {
+        updateActiveRouteTrail(map, snap, true);
+      }
+      return;
+    }
+
     styleLoadedRef.current = false;
     const switchSeq = ++styleSwitchSeqRef.current;
 
@@ -3893,7 +3341,7 @@ export function MapCanvas({
     let cancelled = false;
     const applyStyleSwap = async () => {
       try {
-        map.setStyle(getMapStyleSource(settings.mapStyle), { diff: false });
+        map.setStyle(getMapStyleSource(nextStyle), { diff: false });
         if (map.isStyleLoaded()) {
           if (!cancelled && switchSeq === styleSwitchSeqRef.current) {
             syncCustomSourcesAndLayers(map);
@@ -3919,20 +3367,83 @@ export function MapCanvas({
     return () => {
       cancelled = true;
     };
-  }, [settings.mapStyle, syncCustomSourcesAndLayers]);
+  }, [settings.mapStyle, controller, syncCustomSourcesAndLayers, updateActiveRouteTrail]);
 
-  // Apply Render Resolution Cap (1.0x / 1.5x / 2.0x DPR) live to WebGL canvas
+  // Apply Render Resolution Cap with Thermal DPR Ceiling Guard (`<= 2.25` High, `<= 1.75` Medium)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || typeof map.setPixelRatio !== 'function') return;
-    const cap = settings.graphics.pixelRatioCap;
-    const targetDpr = Math.min(window.devicePixelRatio || 1, cap);
+    const targetDpr = resolveEffectivePixelRatio(
+      window.devicePixelRatio || 1,
+      settings.graphics
+    );
     try {
       map.setPixelRatio(targetDpr);
     } catch {
       // Ignore transient canvas resize errors
     }
-  }, [settings.graphics.pixelRatioCap]);
+  }, [settings.graphics.pixelRatioCap, settings.graphics.preset]);
+
+  // Live Interactive Solar Preview Scrubber (`Preview Sun Time` in MapVisualsSheet)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current || settings.mapStyle !== 'DYNAMIC') return;
+    const snap = controller.getSnapshot();
+    const baseTs = snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now();
+    const lat = snap?.lat ?? tripRef.current?.waypoints[0]?.lat ?? 50;
+    const lng = snap?.lng ?? tripRef.current?.waypoints[0]?.lng ?? 14.4;
+    const solarTs =
+      solarPreviewHour !== null
+        ? buildPreviewSunTimestampMs(baseTs, lng, solarPreviewHour)
+        : baseTs;
+    const solar = computeSolarState(lat, lng, solarTs);
+    const curSeason = computeSeasonState(baseTs, lat, settings.seasonOverride);
+    const valleyMist = computeValleyMistFactor(
+      solar,
+      curSeason.season,
+      isProRef.current && settings.graphics.volumetricMist && settings.enable3D,
+      settings.graphics.mistIntensity
+    );
+    const palette = computeSolarAtmospherePalette({
+      mapStyle: 'DYNAMIC',
+      solarElevationDeg: solar.elevationDeg,
+      solarAzimuthDeg: solar.azimuthDeg,
+      valleyMist,
+      nightIntensity: settings.graphics.nightIntensity,
+      season: curSeason.season,
+    });
+
+    const scheduler = solarSchedulerRef.current;
+    if (palette.bucketKey === scheduler.lastBucketKey && scheduler.lastStyle === 'DYNAMIC') {
+      return;
+    }
+
+    scheduler.lastPushMs = performance.now();
+    scheduler.lastElevDeg = solar.elevationDeg;
+    scheduler.lastAzDeg = solar.azimuthDeg;
+    scheduler.lastStyle = 'DYNAMIC';
+    scheduler.lastBucketKey = palette.bucketKey;
+    lastPaletteGlowBoostRef.current = palette.routeGlowBoost;
+
+    applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
+      waterReflections: settings.graphics.waterReflections,
+      enable3D: settings.enable3D,
+    });
+    if (snap) {
+      updateActiveRouteTrail(map, snap, true);
+    }
+  }, [
+    solarPreviewHour,
+    settings.mapStyle,
+    settings.enable3D,
+    settings.seasonOverride,
+    settings.graphics.volumetricMist,
+    settings.graphics.mistIntensity,
+    settings.graphics.nightIntensity,
+    settings.graphics.waterReflections,
+    controller,
+    updateActiveRouteTrail,
+  ]);
 
   // Toggle True Flat 2D (0° + Swiss Cartographic) vs Extruded 3D Scenery, Seasons & Buildings
   const prevEnable3DRef = useRef<boolean>(settings.enable3D);
@@ -3963,7 +3474,8 @@ export function MapCanvas({
 
     lastAppliedSeasonPropsKeyRef.current = '';
     lastAppliedSeasonPaintKeyRef.current = '';
-    lastSolarUpdateRef.current = null;
+    lastTrailGradientKeyRef.current = '';
+    solarSchedulerRef.current = createSolarSchedulerState();
 
     // Refresh trail colors & seasonal grading immediately
     if (snap) {
@@ -4074,7 +3586,14 @@ export function MapCanvas({
       map.setPaintProperty(
         'chronomap-route-core',
         'line-width',
-        settings.routeWidth * 1.15
+        buildZoomScaledCoreWidthExpression(settings.routeWidth, settings.mapStyle === 'clay')
+      );
+    }
+    if (map.getLayer('chronomap-route-casing')) {
+      map.setPaintProperty(
+        'chronomap-route-casing',
+        'line-width',
+        buildZoomScaledCasingWidthExpression(settings.routeWidth)
       );
     }
     if (map.getLayer('chronomap-route-glow')) {
@@ -4086,12 +3605,14 @@ export function MapCanvas({
       map.setPaintProperty(
         'chronomap-route-glow',
         'line-blur',
-        glowScale > 0 ? Number((9 * Math.max(0.5, glowScale)).toFixed(1)) : 0
+        glowScale > 0 ? 9 : 0
       );
       map.setPaintProperty(
         'chronomap-route-glow',
         'line-opacity',
-        glowScale > 0 ? Math.min(0.92, Number((0.46 * glowScale).toFixed(2))) : 0
+        glowScale > 0
+          ? Math.min(0.94, Number((0.44 * glowScale * lastPaletteGlowBoostRef.current).toFixed(2)))
+          : 0
       );
     }
     if (map.getLayer('ghost-route-line')) {
@@ -4105,7 +3626,8 @@ export function MapCanvas({
       map.setPaintProperty('alltime-heatmap-routes', 'line-color', accent.primary);
     }
 
-    lastSolarUpdateRef.current = null;
+    lastTrailGradientKeyRef.current = '';
+    solarSchedulerRef.current = createSolarSchedulerState();
     const snap = controller.getSnapshot();
     if (snap) {
       updateActiveRouteTrail(map, snap, true);
@@ -4318,7 +3840,8 @@ export function MapCanvas({
         | undefined;
       activeSource?.setData(routeGeoJson);
 
-      lastSolarUpdateRef.current = null;
+      lastTrailGradientKeyRef.current = '';
+      solarSchedulerRef.current = createSolarSchedulerState();
       const latestSnap = controller.getSnapshot();
       if (latestSnap) {
         updateActiveRouteTrail(map, latestSnap, true);
@@ -4619,10 +4142,18 @@ export function MapCanvas({
       map: maplibregl.Map,
       targetStyle: MapStyleId
     ): Promise<void> => {
-      if (appliedStyleIdRef.current === targetStyle && styleLoadedRef.current) {
+      const prevStyle = appliedStyleIdRef.current;
+      if (prevStyle === targetStyle && styleLoadedRef.current) {
         return;
       }
       appliedStyleIdRef.current = targetStyle;
+      // Avoid tearing down WebGL SourceCache when switching between unified OpenFreeMap modes
+      if (styleLoadedRef.current && isSameBaseStyleGroup(prevStyle, targetStyle)) {
+        solarSchedulerRef.current = createSolarSchedulerState();
+        lastAppliedSeasonPaintKeyRef.current = '';
+        lastTrailGradientKeyRef.current = '';
+        return;
+      }
       styleLoadedRef.current = false;
       map.setStyle(getMapStyleSource(targetStyle), { diff: false });
       await Promise.race([
@@ -4929,10 +4460,11 @@ export function MapCanvas({
           curSettings.mapStyle
         );
 
-        lastSolarUpdateRef.current = null;
+        solarSchedulerRef.current = createSolarSchedulerState();
         lastTrailProgressRef.current = -1;
         lastTrailPaintTimeMsRef.current = 0;
         lastTrailMetaRef.current = '';
+        lastTrailGradientKeyRef.current = '';
         controller.seekToProgress(restoreProgress);
         const restoredSnap = controller.getSnapshot();
         if (restoredSnap) {
