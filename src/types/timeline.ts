@@ -717,6 +717,53 @@ export interface TelemetryFrame {
   ghostOvertakeSeq: number; // Increments whenever player overtakes ghost (delta crosses 0)
 }
 
+export type CityVeinsModeFilter = 'all' | 'transit' | 'walk' | 'drive';
+export type CityVeinsTimeframe = 'all' | string;
+export type CityVeinsPlaybackMode = 'all_flow' | 'heartbeat_24h';
+
+export interface CityVeinsHub {
+  id: string;
+  name: string;
+  lng: number;
+  lat: number;
+  visits: number;
+  peakHour: number; // 0..23
+  hourWeights: Float32Array; // length 24, normalized 0..1
+}
+
+export interface CityVeinsEdge {
+  id: string;
+  lng0: number;
+  lat0: number;
+  lng1: number;
+  lat1: number;
+  count: number;
+  weight: number; // 0.08..1.0 logarithmic
+  dominantMode: TransportMode;
+  dominantSubtype: ActivitySubtype;
+  modeCounts: Record<TransportMode, number>;
+  hourBins: Uint16Array; // length 24
+  peakHour: number;
+}
+
+export interface CityVeinsNetworkResult {
+  cacheKey: string;
+  timeframe: CityVeinsTimeframe;
+  modeFilter: CityVeinsModeFilter;
+  availableYears: string[];
+  dayCount: number;
+  edgeCount: number;
+  maxEdgeCount: number;
+  edges: CityVeinsEdge[];
+  edgesGeoJson: GeoJSON.FeatureCollection;
+  hubsGeoJson: GeoJSON.FeatureCollection;
+  hubs: CityVeinsHub[];
+  hourlyActivity: Float32Array; // length 24, normalized 0..1
+  coreBounds: [[number, number], [number, number]];
+  pulseBuffer: Float32Array; // pulseCount * 12 floats
+  pulseCount: number;
+}
+
 export type WorkerRequest =
   | { id: number; type: 'PARSE_FILE'; file: File }
   | { id: number; type: 'PARSE_TEXT'; text: string }
@@ -737,6 +784,12 @@ export type WorkerRequest =
   | { id: number; type: 'GET_HEATMAP' }
   | {
       id: number;
+      type: 'GET_CITY_VEINS';
+      timeframe: CityVeinsTimeframe;
+      modeFilter: CityVeinsModeFilter;
+    }
+  | {
+      id: number;
       type: 'MATCH_CORRIDORS';
       tripId: string;
       viewMode: TimelineViewMode;
@@ -755,6 +808,7 @@ export type WorkerResponse =
   | { id: number; type: 'TRIP_PREVIEW_DATA'; preview: TripPreviewData | null }
   | { id: number; type: 'FUSION_INDEX_DATA'; days: TimelineFusionDay[] }
   | { id: number; type: 'HEATMAP_DATA'; geojson: GeoJSON.FeatureCollection }
+  | { id: number; type: 'CITY_VEINS_DATA'; network: CityVeinsNetworkResult }
   | { id: number; type: 'CORRIDOR_MATCHES_DATA'; result: CorridorMatchResult }
   | { id: number; type: 'ERROR'; message: string };
 

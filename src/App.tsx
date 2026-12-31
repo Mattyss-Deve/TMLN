@@ -3,6 +3,7 @@ import type * as maplibregl from 'maplibre-gl';
 import { Flame, X } from 'lucide-react';
 import { AtmosphereOverlay } from './components/AtmosphereOverlay';
 import { CinemaOverlay } from './components/CinemaOverlay';
+import { CityVeinsDock } from './components/CityVeinsDock';
 import { CockpitHUD } from './components/CockpitHUD';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
@@ -45,6 +46,10 @@ import type {
   CachedTimelineSummary,
   CameraKeyframe,
   CameraMode,
+  CityVeinsModeFilter,
+  CityVeinsNetworkResult,
+  CityVeinsPlaybackMode,
+  CityVeinsTimeframe,
   CorridorMatchResult,
   CorridorStagingState,
   GhostMode,
@@ -136,6 +141,7 @@ export default function App() {
     getTrip,
     getTripPreview,
     getHeatmap,
+    getCityVeins,
     getFusionIndex,
     matchCorridors,
     cancel: cancelParse,
@@ -213,6 +219,21 @@ export default function App() {
   const [heatmapGeoJson, setHeatmapGeoJson] =
     useState<GeoJSON.FeatureCollection | null>(null);
   const [isLoadingHeatmap, setIsLoadingHeatmap] = useState(false);
+
+  // v4.2.0 City Veins — All-Time Arterial Flow Network & 24-Hour Life Heartbeat
+  const [cityVeinsActive, setCityVeinsActive] = useState(false);
+  const [cityVeinsNetwork, setCityVeinsNetwork] =
+    useState<CityVeinsNetworkResult | null>(null);
+  const [cityVeinsLoading, setCityVeinsLoading] = useState(false);
+  const [cityVeinsTimeframe, setCityVeinsTimeframe] =
+    useState<CityVeinsTimeframe>('all');
+  const [cityVeinsModeFilter, setCityVeinsModeFilter] =
+    useState<CityVeinsModeFilter>('all');
+  const [cityVeinsPlaybackMode, setCityVeinsPlaybackMode] =
+    useState<CityVeinsPlaybackMode>('all_flow');
+  const [cityVeinsPlaying, setCityVeinsPlaying] = useState(true);
+  const [cityVeinsHeartbeatHour, setCityVeinsHeartbeatHour] = useState(8.5);
+  const cityVeinsFetchSeqRef = useRef(0);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
@@ -1769,9 +1790,126 @@ export default function App() {
 
   const handleOpenLaunchHub = useCallback(() => {
     controller.pause();
+    setCityVeinsActive(false);
     setSidebarOpen(false);
     setShowLaunchHub(true);
   }, [controller]);
+
+  // Reset City Veins cache when a different timeline dataset is loaded
+  useEffect(() => {
+    setCityVeinsActive(false);
+    setCityVeinsNetwork(null);
+    setCityVeinsTimeframe('all');
+    setCityVeinsModeFilter('all');
+  }, [summaryIndex]);
+
+  // Lazy City Veins aggregation in Web Worker ONLY while City Veins is active
+  useEffect(() => {
+    if (!cityVeinsActive || !summaryIndex) return;
+    let cancelled = false;
+    const seq = ++cityVeinsFetchSeqRef.current;
+    setCityVeinsLoading(true);
+
+    void getCityVeins(cityVeinsTimeframe, cityVeinsModeFilter)
+      .then((network) => {
+        if (cancelled || seq !== cityVeinsFetchSeqRef.current) return;
+        if (network) {
+          setCityVeinsNetwork(network);
+        }
+      })
+      .catch((err) => {
+        if (cancelled || seq !== cityVeinsFetchSeqRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to compute City Veins network.';
+        pushToast('error', 'City Veins error', msg);
+      })
+      .finally(() => {
+        if (!cancelled && seq === cityVeinsFetchSeqRef.current) {
+          setCityVeinsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    cityVeinsActive,
+    summaryIndex,
+    cityVeinsTimeframe,
+    cityVeinsModeFilter,
+    getCityVeins,
+    pushToast,
+  ]);
+
+  // Battery-smart 24-hour heartbeat clock loop (24 seconds = full 00:00 -> 24:00 cycle)
+  useEffect(() => {
+    if (
+      !cityVeinsActive ||
+      cityVeinsPlaybackMode !== 'heartbeat_24h' ||
+      !cityVeinsPlaying ||
+      showLaunchHub
+    ) {
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastPerf = performance.now();
+    let lastCommit = lastPerf;
+    let accumHours = 0;
+
+    const tick = (now: number) => {
+      if (document.visibilityState === 'visible') {
+        const dtSec = Math.min(0.1, Math.max(0, (now - lastPerf) * 0.001));
+        accumHours += dtSec; // 1.0 hour/sec => ~24s per full day cycle
+        if (now - lastCommit >= 50 && accumHours > 0) {
+          const delta = accumHours;
+          accumHours = 0;
+          lastCommit = now;
+          setCityVeinsHeartbeatHour((prev) => (prev + delta) % 24);
+        }
+      }
+      lastPerf = now;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    cityVeinsActive,
+    cityVeinsPlaybackMode,
+    cityVeinsPlaying,
+    showLaunchHub,
+  ]);
+
+  const handleEnterCityVeins = useCallback(() => {
+    if (!summaryIndex) {
+      pushToast('info', 'Load a timeline first', 'Import a Google Timeline or launch the Prague demo.');
+      return;
+    }
+    controller.pause();
+    setShowHeatmap(false);
+    setSidebarOpen(false);
+    setVisualsSheetOpen(false);
+    setToolsSheetOpen(false);
+    setCityVeinsPlaying(true);
+    setCityVeinsActive(true);
+  }, [controller, summaryIndex, pushToast]);
+
+  const handleExitCityVeins = useCallback(() => {
+    setCityVeinsActive(false);
+  }, []);
+
+  const handleToggleCityVeins = useCallback(() => {
+    if (cityVeinsActive) {
+      handleExitCityVeins();
+    } else {
+      handleEnterCityVeins();
+    }
+  }, [cityVeinsActive, handleEnterCityVeins, handleExitCityVeins]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1819,10 +1957,22 @@ export default function App() {
           exitCinemaMode(false);
           return;
         }
+        if (cityVeinsActive) {
+          e.preventDefault();
+          handleExitCityVeins();
+          return;
+        }
+      }
+
+      if (cityVeinsActive && e.code === 'Space') {
+        e.preventDefault();
+        setCityVeinsPlaying((p) => !p);
+        return;
       }
 
       if (
         !activeTrip ||
+        cityVeinsActive ||
         renderStudioOpen ||
         isPhotoModalOpen ||
         lightboxStack ||
@@ -1875,6 +2025,8 @@ export default function App() {
     cinemaMode,
     exitCinemaMode,
     handleCinemaPlayPause,
+    cityVeinsActive,
+    handleExitCityVeins,
   ]);
 
   // Subtle 3-second playback auto-dim for top-right action buttons
@@ -1934,6 +2086,9 @@ export default function App() {
   const handleToolsMenuAction = useCallback(
     (action: ToolsMenuActionId) => {
       switch (action) {
+        case 'CITY_VEINS':
+          handleEnterCityVeins();
+          break;
         case 'RENDER_STUDIO':
           handleOpenRenderStudio();
           break;
@@ -1965,6 +2120,7 @@ export default function App() {
     },
     [
       handleOpenRenderStudio,
+      handleEnterCityVeins,
       handleOpenYearInMotion,
       handleOpenPrintStudio,
       handleOpenStatsModal,
@@ -2113,6 +2269,11 @@ export default function App() {
         solarPreviewHour={
           effectiveSettings.mapStyle === 'DYNAMIC' ? solarPreviewHour : null
         }
+        cityVeinsActive={cityVeinsActive}
+        cityVeinsNetwork={cityVeinsNetwork}
+        cityVeinsPlaybackMode={cityVeinsPlaybackMode}
+        cityVeinsPlaying={cityVeinsPlaying}
+        cityVeinsHeartbeatHour={cityVeinsHeartbeatHour}
       />
 
       {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay */}
@@ -2248,7 +2409,14 @@ export default function App() {
           controlsDimmed={controlsDimmed}
           visualsOpen={visualsSheetOpen}
           toolsOpen={toolsSheetOpen}
-          onOpenDaySelector={() => setSidebarOpen(true)}
+          cityVeinsActive={cityVeinsActive}
+          onOpenDaySelector={() => {
+            if (cityVeinsActive) {
+              handleExitCityVeins();
+            } else {
+              setSidebarOpen(true);
+            }
+          }}
           onOpenVisuals={() => {
             setToolsSheetOpen(false);
             setVisualsSheetOpen(true);
@@ -2305,6 +2473,9 @@ export default function App() {
         onChangeSolarPreviewHour={setSolarPreviewHour}
         liveSolarHour={liveLocalSolarHour}
         liveSolarPhase={liveSolar.phase}
+        cityVeinsActive={cityVeinsActive}
+        onToggleCityVeins={handleToggleCityVeins}
+        hasTimelineData={Boolean(summaryIndex)}
       />
 
       {/* Progressive-Disclosure Studio & Tools Action Sheet */}
@@ -2370,13 +2541,34 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         visible={
           effectiveSettings.graphics.cockpitHud &&
+          !cityVeinsActive &&
           !hudHidden &&
           !renderStudioOpen
         }
       />
 
+      {/* Minimal, Tactile City Veins Dock (Replaces PlaybackDock ONLY while City Veins is active) */}
+      {!hudHidden && !renderStudioOpen && cityVeinsActive && (
+        <CityVeinsDock
+          network={cityVeinsNetwork}
+          isLoading={cityVeinsLoading}
+          timeframe={cityVeinsTimeframe}
+          onChangeTimeframe={setCityVeinsTimeframe}
+          modeFilter={cityVeinsModeFilter}
+          onChangeModeFilter={setCityVeinsModeFilter}
+          playbackMode={cityVeinsPlaybackMode}
+          onChangePlaybackMode={setCityVeinsPlaybackMode}
+          isPlaying={cityVeinsPlaying}
+          onTogglePlay={() => setCityVeinsPlaying((p) => !p)}
+          heartbeatHour={cityVeinsHeartbeatHour}
+          onScrubHeartbeatHour={setCityVeinsHeartbeatHour}
+          onExit={handleExitCityVeins}
+          sidebarOpen={sidebarOpen}
+        />
+      )}
+
       {/* Calm, Focused Bottom Media Playback Dock */}
-      {!hudHidden && !renderStudioOpen && (
+      {!hudHidden && !renderStudioOpen && !cityVeinsActive && (
         <PlaybackDock
           trip={activeTrip}
           frame={frame}

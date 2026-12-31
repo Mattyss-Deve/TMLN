@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import {
+  Activity,
   Box,
   Boxes,
   Compass,
@@ -343,6 +344,9 @@ interface MapVisualsSheetProps {
   onChangeSolarPreviewHour?: (hour: number | null) => void;
   liveSolarHour?: number;
   liveSolarPhase?: SolarPhase;
+  cityVeinsActive?: boolean;
+  onToggleCityVeins?: () => void;
+  hasTimelineData?: boolean;
 }
 
 export function MapVisualsSheet({
@@ -360,6 +364,9 @@ export function MapVisualsSheet({
   onChangeSolarPreviewHour,
   liveSolarHour = 12,
   liveSolarPhase = 'Daylight',
+  cityVeinsActive = false,
+  onToggleCityVeins,
+  hasTimelineData = false,
 }: MapVisualsSheetProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -711,6 +718,38 @@ export function MapVisualsSheet({
 
           {/* 4. Scene Overlays & Layers (Clean Hairline-Divided Rows, Zero Nested Boxes) */}
           <section className="pt-1 border-t border-white/[0.08] divide-y divide-white/[0.08]">
+            {/* City Veins — All-Time Arterial Flow & 24h Life Heartbeat (v4.2.0) */}
+            {onToggleCityVeins && hasTimelineData && (
+              <div className="py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <Activity
+                    className={`w-4 h-4 shrink-0 ${
+                      cityVeinsActive ? 'text-[#38BDF8]' : 'text-[#9CA3AF]'
+                    }`}
+                    strokeWidth={1.5}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-[#F4F5F7]">
+                      City Veins
+                    </div>
+                    <div className="text-[12px] text-[#6B7280] truncate">
+                      All-time arterial flow &amp; 24h life heartbeat
+                    </div>
+                  </div>
+                </div>
+                <SheetToggle
+                  checked={cityVeinsActive}
+                  onChange={() => {
+                    onToggleCityVeins();
+                    if (!cityVeinsActive) {
+                      onClose();
+                    }
+                  }}
+                  ariaLabel="Toggle City Veins"
+                />
+              </div>
+            )}
+
             {/* Stop Dioramas */}
             <div className="py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">

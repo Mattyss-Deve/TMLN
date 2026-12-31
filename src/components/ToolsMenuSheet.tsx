@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import {
+  Activity,
   BarChart3,
   Camera,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 
 export type ToolsMenuActionId =
+  | 'CITY_VEINS'
   | 'RENDER_STUDIO'
   | 'YEAR_IN_MOTION'
   | 'PRINT_STUDIO'
@@ -34,6 +36,11 @@ export interface ToolsMenuItemMeta {
 }
 
 export const PRIMARY_TOOLS_ITEMS: readonly ToolsMenuItemMeta[] = [
+  {
+    id: 'CITY_VEINS',
+    title: 'City Veins',
+    subtitle: 'All-time arterial flow & 24h life heartbeat',
+  },
   {
     id: 'RENDER_STUDIO',
     title: 'Director & Render Studio',
@@ -80,6 +87,8 @@ interface ToolsMenuSheetProps {
 function ToolRowIcon({ id }: { id: ToolsMenuActionId }) {
   const cls = 'w-4 h-4 text-[#D1D5DB] shrink-0';
   switch (id) {
+    case 'CITY_VEINS':
+      return <Activity className={cls} strokeWidth={1.5} />;
     case 'RENDER_STUDIO':
       return <Film className={cls} strokeWidth={1.5} />;
     case 'YEAR_IN_MOTION':

@@ -1,7 +1,19 @@
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { X } from 'lucide-react';
 import type { AnimationController } from '../engine/animationController';
+import {
+  buildCityVeinsLineColorExpression,
+  CITY_VEINS_CORE_LAYER_ID,
+  CITY_VEINS_EDGES_SOURCE_ID,
+  CITY_VEINS_GLOW_LAYER_ID,
+  CITY_VEINS_HUB_RINGS_LAYER_ID,
+  CITY_VEINS_HUBS_SOURCE_ID,
+  CITY_VEINS_PULSE_LAYER_ID,
+  CityVeinsPulseWebGLLayer,
+  isCityVeinsLightStyle,
+} from '../engine/cityVeinsPulseLayer';
 import {
   CRAFT_3D_LAYER_ID,
   Craft3DWebGLLayer,
@@ -54,6 +66,9 @@ import type {
   AppSettings,
   CameraKeyframe,
   CameraMode,
+  CityVeinsHub,
+  CityVeinsNetworkResult,
+  CityVeinsPlaybackMode,
   CorridorStagingState,
   DeterministicCameraConfig,
   GhostMode,
@@ -668,6 +683,11 @@ interface MapCanvasProps {
   directorKeyframes?: CameraKeyframe[];
   onDirectorManualOverride?: () => void;
   solarPreviewHour?: number | null;
+  cityVeinsActive?: boolean;
+  cityVeinsNetwork?: CityVeinsNetworkResult | null;
+  cityVeinsPlaybackMode?: CityVeinsPlaybackMode;
+  cityVeinsPlaying?: boolean;
+  cityVeinsHeartbeatHour?: number;
 }
 
 interface PhotoMarkerHandle {
@@ -720,6 +740,11 @@ export function MapCanvas({
   directorKeyframes = [],
   onDirectorManualOverride,
   solarPreviewHour = null,
+  cityVeinsActive = false,
+  cityVeinsNetwork = null,
+  cityVeinsPlaybackMode = 'all_flow',
+  cityVeinsPlaying = true,
+  cityVeinsHeartbeatHour = 8.5,
 }: MapCanvasProps) {
   // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
   // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
@@ -874,6 +899,22 @@ export function MapCanvas({
   const inspectedVisitRef = useRef<PlaceVisit | null>(null);
   inspectedVisitRef.current = inspectedVisit;
   const stopClickTimestampRef = useRef<number>(0);
+
+  // v4.2.0 City Veins Arterial Flow & 24h GPU Pulse Layer
+  const cityVeinsPulseLayerRef = useRef<CityVeinsPulseWebGLLayer>(
+    new CityVeinsPulseWebGLLayer()
+  );
+  const cityVeinsActiveRef = useRef<boolean>(cityVeinsActive);
+  cityVeinsActiveRef.current = cityVeinsActive;
+  const cityVeinsNetworkRef = useRef<CityVeinsNetworkResult | null>(cityVeinsNetwork);
+  cityVeinsNetworkRef.current = cityVeinsNetwork;
+  const wasCityVeinsActiveRef = useRef<boolean>(false);
+  const lastFittedVeinsSessionRef = useRef<string | null>(null);
+  const lastUploadedVeinsKeyRef = useRef<string | null>(null);
+  const [inspectedHub, setInspectedHub] = useState<Pick<
+    CityVeinsHub,
+    'id' | 'name' | 'visits' | 'peakHour'
+  > | null>(null);
 
   const ghostModeRef = useRef<GhostMode>(ghostMode);
   ghostModeRef.current = ghostMode;
@@ -1241,6 +1282,7 @@ export function MapCanvas({
     (frame: TelemetryFrame) => {
       const map = mapRef.current;
       if (!map || !styleLoadedRef.current) return;
+      if (cityVeinsActiveRef.current) return;
 
       const currentTrip = tripRef.current;
       if (!currentTrip || currentTrip.id !== frame.tripId) return;
@@ -2321,6 +2363,136 @@ export function MapCanvas({
         });
       }
 
+      // 2b. City Veins Static Arterial GeoJSON Layers (v4.2.0 — zero FBOs, dormant when OFF)
+      const veinsActiveNow = cityVeinsActiveRef.current;
+      const veinsVis = veinsActiveNow ? 'visible' : 'none';
+      const veinsIsLight = isCityVeinsLightStyle(effectiveStyle, initialPalette.darkness);
+      const veinsLineColor = buildCityVeinsLineColorExpression(veinsIsLight);
+      const veinsNetNow = cityVeinsNetworkRef.current;
+      const beforeBuildingsId = map.getLayer('chronomap-3d-buildings')
+        ? 'chronomap-3d-buildings'
+        : undefined;
+
+      if (!map.getSource(CITY_VEINS_EDGES_SOURCE_ID)) {
+        map.addSource(CITY_VEINS_EDGES_SOURCE_ID, {
+          type: 'geojson',
+          data: veinsNetNow?.edgesGeoJson ?? EMPTY_FC,
+        });
+      }
+
+      if (!map.getLayer(CITY_VEINS_GLOW_LAYER_ID)) {
+        map.addLayer(
+          {
+            id: CITY_VEINS_GLOW_LAYER_ID,
+            type: 'line',
+            source: CITY_VEINS_EDGES_SOURCE_ID,
+            layout: {
+              visibility: veinsVis,
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': veinsLineColor,
+              'line-blur': 4,
+              'line-width': [
+                'interpolate',
+                ['linear'],
+                ['get', 'weight'],
+                0.08,
+                2.5,
+                1.0,
+                8.0,
+              ],
+              'line-opacity': veinsIsLight ? 0.18 : 0.24,
+            },
+          },
+          beforeBuildingsId
+        );
+      }
+
+      if (!map.getLayer(CITY_VEINS_CORE_LAYER_ID)) {
+        map.addLayer(
+          {
+            id: CITY_VEINS_CORE_LAYER_ID,
+            type: 'line',
+            source: CITY_VEINS_EDGES_SOURCE_ID,
+            layout: {
+              visibility: veinsVis,
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': veinsLineColor,
+              'line-width': [
+                'interpolate',
+                ['linear'],
+                ['get', 'weight'],
+                0.08,
+                1.0,
+                1.0,
+                3.6,
+              ],
+              'line-opacity': [
+                'interpolate',
+                ['linear'],
+                ['get', 'weight'],
+                0.08,
+                0.35,
+                1.0,
+                0.92,
+              ],
+            },
+          },
+          beforeBuildingsId
+        );
+      }
+
+      if (!map.getSource(CITY_VEINS_HUBS_SOURCE_ID)) {
+        map.addSource(CITY_VEINS_HUBS_SOURCE_ID, {
+          type: 'geojson',
+          data: veinsNetNow?.hubsGeoJson ?? EMPTY_FC,
+        });
+      }
+
+      if (!map.getLayer(CITY_VEINS_HUB_RINGS_LAYER_ID)) {
+        map.addLayer({
+          id: CITY_VEINS_HUB_RINGS_LAYER_ID,
+          type: 'circle',
+          source: CITY_VEINS_HUBS_SOURCE_ID,
+          layout: {
+            visibility: veinsVis,
+          },
+          paint: {
+            'circle-radius': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.25,
+              5.5,
+              1.0,
+              11.0,
+            ],
+            'circle-color': veinsIsLight
+              ? 'rgba(194, 65, 12, 0.14)'
+              : 'rgba(253, 239, 212, 0.14)',
+            'circle-stroke-color': veinsIsLight ? '#C2410C' : '#FDEFD4',
+            'circle-stroke-width': 1.8,
+            'circle-stroke-opacity': 0.88,
+            'circle-pitch-alignment': 'map',
+          },
+        });
+      }
+
+      if (!map.getLayer(CITY_VEINS_PULSE_LAYER_ID)) {
+        try {
+          map.addLayer(cityVeinsPulseLayerRef.current);
+        } catch {
+          // Ignore headless WebGL context errors
+        }
+      }
+      cityVeinsPulseLayerRef.current.setIsLightStyle(veinsIsLight);
+      lastUploadedVeinsKeyRef.current = veinsNetNow?.cacheKey ?? null;
+
       // 3. Static Ghost Route source & layer (uploaded once per trip)
       if (!map.getSource('ghost-route')) {
         map.addSource('ghost-route', {
@@ -3175,6 +3347,34 @@ export function MapCanvas({
     map.on('rotatestart', unlockToFreeMode);
     map.on('pitchstart', unlockToFreeMode);
 
+    const setPointerCursor = () => {
+      map.getCanvas().style.cursor = 'pointer';
+    };
+    const resetPointerCursor = () => {
+      map.getCanvas().style.cursor = '';
+    };
+
+    // 1-Tap City Veins Recurring Hub Ring Inspection (`chronomap-veins-hub-rings`)
+    const handleVeinsHubClick = (e: maplibregl.MapLayerMouseEvent) => {
+      if (!cityVeinsActiveRef.current || !e.features || e.features.length === 0) return;
+      const props = e.features[0].properties as Record<string, unknown> | undefined;
+      const id = parseFeaturePropertySafe<string>(props?.id);
+      const name = parseFeaturePropertySafe<string>(props?.name);
+      const visits = Number(props?.visits ?? 0);
+      const peakHour = Number(props?.peakHour ?? 12);
+      if (!id || !name) return;
+      stopClickTimestampRef.current = performance.now();
+      setInspectedHub({
+        id,
+        name,
+        visits: Number.isFinite(visits) ? visits : 0,
+        peakHour: Number.isFinite(peakHour) ? peakHour : 12,
+      });
+    };
+    map.on('click', CITY_VEINS_HUB_RINGS_LAYER_ID, handleVeinsHubClick);
+    map.on('mouseenter', CITY_VEINS_HUB_RINGS_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', CITY_VEINS_HUB_RINGS_LAYER_ID, resetPointerCursor);
+
     // 1-Tap Native GPU Stop Label Inspection (`chronomap-stop-3d-labels` & `chronomap-stop-anchors`)
     const handleStopFeatureClick = (e: maplibregl.MapLayerMouseEvent) => {
       const activeTrip = tripRef.current;
@@ -3187,12 +3387,6 @@ export function MapCanvas({
       stopClickTimestampRef.current = performance.now();
       controller.pause();
       setInspectedVisit(matched);
-    };
-    const setPointerCursor = () => {
-      map.getCanvas().style.cursor = 'pointer';
-    };
-    const resetPointerCursor = () => {
-      map.getCanvas().style.cursor = '';
     };
     map.on('click', STOP_LABELS_LAYER_ID, handleStopFeatureClick);
     map.on('click', STOP_ANCHORS_LAYER_ID, handleStopFeatureClick);
@@ -3252,6 +3446,9 @@ export function MapCanvas({
         URL.revokeObjectURL(ph.objectUrl);
       }
       photoHandlesRef.current = [];
+      map.off('click', CITY_VEINS_HUB_RINGS_LAYER_ID, handleVeinsHubClick);
+      map.off('mouseenter', CITY_VEINS_HUB_RINGS_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', CITY_VEINS_HUB_RINGS_LAYER_ID, resetPointerCursor);
       map.off('click', STOP_LABELS_LAYER_ID, handleStopFeatureClick);
       map.off('click', STOP_ANCHORS_LAYER_ID, handleStopFeatureClick);
       map.off('click', STOP_ANCHOR_RINGS_LAYER_ID, handleStopFeatureClick);
@@ -3339,7 +3536,31 @@ export function MapCanvas({
       solarSchedulerRef.current.lastAzDeg = solar.azimuthDeg;
       solarSchedulerRef.current.lastPushMs = performance.now();
 
-      if (snap) {
+      // Harmonize City Veins colors immediately on zero-teardown style switch
+      const veinsLight = isCityVeinsLightStyle(nextStyle, palette.darkness);
+      const veinsColor = buildCityVeinsLineColorExpression(veinsLight);
+      if (map.getLayer(CITY_VEINS_GLOW_LAYER_ID)) {
+        map.setPaintProperty(CITY_VEINS_GLOW_LAYER_ID, 'line-color', veinsColor);
+        map.setPaintProperty(CITY_VEINS_GLOW_LAYER_ID, 'line-opacity', veinsLight ? 0.18 : 0.24);
+      }
+      if (map.getLayer(CITY_VEINS_CORE_LAYER_ID)) {
+        map.setPaintProperty(CITY_VEINS_CORE_LAYER_ID, 'line-color', veinsColor);
+      }
+      if (map.getLayer(CITY_VEINS_HUB_RINGS_LAYER_ID)) {
+        map.setPaintProperty(
+          CITY_VEINS_HUB_RINGS_LAYER_ID,
+          'circle-color',
+          veinsLight ? 'rgba(194, 65, 12, 0.14)' : 'rgba(253, 239, 212, 0.14)'
+        );
+        map.setPaintProperty(
+          CITY_VEINS_HUB_RINGS_LAYER_ID,
+          'circle-stroke-color',
+          veinsLight ? '#C2410C' : '#FDEFD4'
+        );
+      }
+      cityVeinsPulseLayerRef.current.setIsLightStyle(veinsLight);
+
+      if (snap && !cityVeinsActiveRef.current) {
         updateActiveRouteTrail(map, snap, true);
       }
       return;
@@ -3689,6 +3910,189 @@ export function MapCanvas({
       map.setLayoutProperty('alltime-heatmap-density', 'visibility', vis);
     }
   }, [showHeatmap, heatmapGeoJson, styleRevision]);
+
+  // Sync City Veins static arterial GeoJSON, layer visibility, single-day isolation & coreBounds framing (v4.2.0)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+
+    const veinsVis = cityVeinsActive ? 'visible' : 'none';
+    const singleDayVis = cityVeinsActive ? 'none' : 'visible';
+
+    // Update static GeoJSON & static WebGL2 pulse VBO ONLY when dataset changes (NEVER per frame)
+    if (cityVeinsNetwork && lastUploadedVeinsKeyRef.current !== cityVeinsNetwork.cacheKey) {
+      const edgesSrc = map.getSource(CITY_VEINS_EDGES_SOURCE_ID) as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      edgesSrc?.setData(cityVeinsNetwork.edgesGeoJson);
+
+      const hubsSrc = map.getSource(CITY_VEINS_HUBS_SOURCE_ID) as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      hubsSrc?.setData(cityVeinsNetwork.hubsGeoJson);
+
+      cityVeinsPulseLayerRef.current.setPulseData(
+        cityVeinsNetwork.pulseBuffer,
+        cityVeinsNetwork.pulseCount
+      );
+      lastUploadedVeinsKeyRef.current = cityVeinsNetwork.cacheKey;
+    }
+
+    // Toggle City Veins layers
+    for (const id of [
+      CITY_VEINS_GLOW_LAYER_ID,
+      CITY_VEINS_CORE_LAYER_ID,
+      CITY_VEINS_HUB_RINGS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', veinsVis);
+      }
+    }
+
+    // Cleanly hide single-day route/craft/stop layers while City Veins is active, restore on exit
+    for (const id of [
+      'ghost-route-line',
+      'chronomap-route-casing',
+      'chronomap-route-glow',
+      'chronomap-route-core',
+      'chronomap-subway-portals',
+      'chronomap-subway-portals-core',
+      STOP_ANCHORS_LAYER_ID,
+      STOP_ANCHOR_RINGS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', singleDayVis);
+      }
+    }
+    if (map.getLayer(STOP_LABELS_LAYER_ID)) {
+      const showStopLabels =
+        !cityVeinsActive &&
+        isProRef.current &&
+        settingsRef.current.graphics.stopDioramas3D &&
+        !cinemaModeRef.current &&
+        Boolean(tripRef.current);
+      map.setLayoutProperty(
+        STOP_LABELS_LAYER_ID,
+        'visibility',
+        showStopLabels ? 'visible' : 'none'
+      );
+    }
+
+    const effectiveStyle = resolveEffectiveMapStyle(
+      settingsRef.current.mapStyle,
+      isProRef.current
+    );
+    const veinsLight = isCityVeinsLightStyle(
+      effectiveStyle,
+      lastSolarDarknessRef.current
+    );
+    const veinsColor = buildCityVeinsLineColorExpression(veinsLight);
+    if (map.getLayer(CITY_VEINS_GLOW_LAYER_ID)) {
+      map.setPaintProperty(CITY_VEINS_GLOW_LAYER_ID, 'line-color', veinsColor);
+      map.setPaintProperty(
+        CITY_VEINS_GLOW_LAYER_ID,
+        'line-opacity',
+        veinsLight ? 0.18 : 0.24
+      );
+    }
+    if (map.getLayer(CITY_VEINS_CORE_LAYER_ID)) {
+      map.setPaintProperty(CITY_VEINS_CORE_LAYER_ID, 'line-color', veinsColor);
+    }
+    if (map.getLayer(CITY_VEINS_HUB_RINGS_LAYER_ID)) {
+      map.setPaintProperty(
+        CITY_VEINS_HUB_RINGS_LAYER_ID,
+        'circle-color',
+        veinsLight ? 'rgba(194, 65, 12, 0.14)' : 'rgba(253, 239, 212, 0.14)'
+      );
+      map.setPaintProperty(
+        CITY_VEINS_HUB_RINGS_LAYER_ID,
+        'circle-stroke-color',
+        veinsLight ? '#C2410C' : '#FDEFD4'
+      );
+    }
+    cityVeinsPulseLayerRef.current.setIsLightStyle(veinsLight);
+
+    if (cityVeinsActive) {
+      setInspectedVisit(null);
+      entrySweepCancelRef.current?.();
+      craftPoseScratchRef.current.visible = false;
+      craftPoseScratchRef.current.ghostVisible = false;
+      craft3dLayerRef.current.updatePose(craftPoseScratchRef.current, false);
+      if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        flightArcLayerRef.current.setProgress(0, '#38BDF8', false);
+      }
+      if (map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+        spaceTimeCubeLayerRef.current.setLiveState(0, 0, 0, 'STILL', false);
+      }
+
+      // Smooth 750ms ease onto coreBounds (pitch: 42°) on entry or timeframe change
+      if (cityVeinsNetwork) {
+        const fitKey = `${cityVeinsNetwork.timeframe}`;
+        if (
+          !wasCityVeinsActiveRef.current ||
+          lastFittedVeinsSessionRef.current !== fitKey
+        ) {
+          lastFittedVeinsSessionRef.current = fitKey;
+          map.fitBounds(cityVeinsNetwork.coreBounds, {
+            duration: 750,
+            pitch: 42,
+            bearing: 0,
+            maxZoom: 14.4,
+            padding: {
+              top: 88,
+              bottom: 205,
+              left: 32,
+              right: 32,
+            },
+          });
+        }
+      }
+      wasCityVeinsActiveRef.current = true;
+    } else {
+      setInspectedHub(null);
+      lastFittedVeinsSessionRef.current = null;
+      if (wasCityVeinsActiveRef.current) {
+        wasCityVeinsActiveRef.current = false;
+        const snap = controller.getSnapshot();
+        if (snap && tripRef.current) {
+          updateActiveRouteTrail(map, snap, true);
+          applyFrameToMap(snap);
+          snapToActiveViewpoint(map, tripRef.current, true);
+        }
+      }
+    }
+  }, [
+    cityVeinsActive,
+    cityVeinsNetwork,
+    styleRevision,
+    controller,
+    updateActiveRouteTrail,
+    applyFrameToMap,
+    snapToActiveViewpoint,
+  ]);
+
+  // Update City Veins GPU pulse layer scalar uniforms (zero GeoJSON mutations, dormant when OFF)
+  useEffect(() => {
+    const pulseLayer = cityVeinsPulseLayerRef.current;
+    const rawDpr =
+      typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+        ? window.devicePixelRatio
+        : 1.5;
+    pulseLayer.setDpr(resolveEffectivePixelRatio(rawDpr, settings.graphics));
+    pulseLayer.setHeartbeat(
+      cityVeinsPlaybackMode === 'heartbeat_24h',
+      cityVeinsHeartbeatHour,
+      true
+    );
+    pulseLayer.setPlaying(cityVeinsPlaying);
+    pulseLayer.setActive(cityVeinsActive);
+  }, [
+    cityVeinsActive,
+    cityVeinsPlaybackMode,
+    cityVeinsPlaying,
+    cityVeinsHeartbeatHour,
+    settings.graphics,
+  ]);
 
   // Subscribe directly to 60fps RAF frames (zero React state re-renders)
   useEffect(() => {
@@ -4492,6 +4896,45 @@ export function MapCanvas({
         className="w-full h-full"
         style={{ backgroundColor: '#080B12' }}
       />
+
+      {/* 1-Tap City Veins Hub Info Chip (compact, calm obsidian, zero backdrop-filter) */}
+      {cityVeinsActive && inspectedHub && (
+        <div
+          className="fixed top-[68px] left-1/2 -translate-x-1/2 z-20 pointer-events-auto max-w-[90vw] px-3.5 py-2 rounded-[12px] flex items-center gap-2.5 animate-sheet-up"
+          style={{
+            backgroundColor: 'rgba(17, 19, 23, 0.94)',
+            border: '1px solid rgba(255, 255, 255, 0.12)',
+            boxShadow: '0 12px 28px rgba(0, 0, 0, 0.52)',
+          }}
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className="w-2 h-2 rounded-full bg-[#FDEFD4] shrink-0"
+            aria-hidden="true"
+          />
+          <div className="text-[12px] text-[#F4F5F7] truncate tabular-nums">
+            <span className="font-medium">{inspectedHub.name}</span>
+            <span className="text-[#6B7280] mx-1.5">·</span>
+            <span className="text-[#D1D5DB]">
+              {inspectedHub.visits}{' '}
+              {inspectedHub.visits === 1 ? 'visit' : 'visits'}
+            </span>
+            <span className="text-[#6B7280] mx-1.5">·</span>
+            <span className="font-mono text-[#9CA3AF]">
+              Peak {String(inspectedHub.peakHour).padStart(2, '0')}:00
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setInspectedHub(null)}
+            className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
+            aria-label="Close hub details"
+          >
+            <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+          </button>
+        </div>
+      )}
 
       {/* 1-Tap Native Stop Inspector Popover (opens when tapping GPU 3D rooftop stop pill) */}
       <StopInspectorPopover

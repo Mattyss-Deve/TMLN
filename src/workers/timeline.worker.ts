@@ -16,6 +16,11 @@ import {
   MODE_INDEX_TO_MODE,
 } from '../utils/chronomapFormat';
 import { MODE_COLORS } from '../utils/geo';
+import {
+  buildCityVeinsFromBinaryArchive,
+  buildCityVeinsFromTrips,
+  clearCityVeinsCache,
+} from './cityVeinsBuilder';
 import { matchRecurringCorridors } from './corridorMatcher';
 import { parseTimelineText } from './timelineParser';
 
@@ -31,6 +36,7 @@ let cachedHeatmapGeoJson: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
 };
+let datasetRevision = 0;
 
 function getBinaryDayTrip(tripId: string): Trip | null {
   if (!activeBinaryArchive) return null;
@@ -275,6 +281,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       dayTripCache = new Map();
       journeyTripCache = new Map();
       cachedHeatmapGeoJson = { type: 'FeatureCollection', features: [] };
+      datasetRevision++;
+      clearCityVeinsCache();
 
       const index = archive.buildSummaryIndex();
       const firstDateKey = archive.toc[0]?.dateKey ?? null;
@@ -429,6 +437,28 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     return;
   }
 
+  if (req.type === 'GET_CITY_VEINS') {
+    const datasetKey = `ds-${datasetRevision}`;
+    const network = activeBinaryArchive
+      ? buildCityVeinsFromBinaryArchive(activeBinaryArchive, {
+          datasetKey,
+          timeframe: req.timeframe,
+          modeFilter: req.modeFilter,
+        })
+      : buildCityVeinsFromTrips(dayTripCache.values(), {
+          datasetKey,
+          timeframe: req.timeframe,
+          modeFilter: req.modeFilter,
+        });
+    const response: WorkerResponse = {
+      id: req.id,
+      type: 'CITY_VEINS_DATA',
+      network,
+    };
+    self.postMessage(response);
+    return;
+  }
+
   if (req.type === 'MATCH_CORRIDORS') {
     if (activeBinaryArchive) {
       const targetTrip = getBinaryDayTrip(req.tripId);
@@ -571,6 +601,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     dayTripCache = new Map(result.dayTrips.map((t) => [t.id, t]));
     journeyTripCache = new Map(result.trips.map((t) => [t.id, t]));
     cachedHeatmapGeoJson = result.heatmapGeoJson;
+    datasetRevision++;
+    clearCityVeinsCache();
 
     const initialViewMode: TimelineViewMode =
       result.dayTrips.length > 0 ? 'DAY' : 'JOURNEY';

@@ -1,4 +1,4 @@
-import { Ghost, Layers, LayoutGrid, List, Loader2 } from 'lucide-react';
+import { ArrowLeft, Ghost, Layers, LayoutGrid, List, Loader2 } from 'lucide-react';
 import type {
   CorridorStagingState,
   GhostMode,
@@ -22,6 +22,7 @@ interface TelemetryHUDProps {
   controlsDimmed: boolean;
   visualsOpen: boolean;
   toolsOpen: boolean;
+  cityVeinsActive?: boolean;
   onOpenDaySelector: () => void;
   onOpenVisuals: () => void;
   onOpenTools: () => void;
@@ -49,6 +50,7 @@ export function TelemetryHUD({
   controlsDimmed,
   visualsOpen,
   toolsOpen,
+  cityVeinsActive = false,
   onOpenDaySelector,
   onOpenVisuals,
   onOpenTools,
@@ -70,20 +72,42 @@ export function TelemetryHUD({
           backgroundColor: 'rgba(17, 19, 23, 0.88)',
           border: '1px solid rgba(255, 255, 255, 0.10)',
         }}
-        title="Open Day & Journey Selector"
-        aria-label="Open Day Selector"
+        title={
+          cityVeinsActive
+            ? 'Back to Single-Day Replay'
+            : 'Open Day & Journey Selector'
+        }
+        aria-label={
+          cityVeinsActive
+            ? 'Back to Single-Day Replay'
+            : 'Open Day Selector'
+        }
       >
-        <List className="w-4 h-4 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
+        {cityVeinsActive ? (
+          <ArrowLeft className="w-4 h-4 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+        ) : (
+          <List className="w-4 h-4 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
+        )}
         <span className="text-[13px] font-medium text-[#F4F5F7] truncate tabular-nums">
-          <span>{dateShort}</span>
-          {clockStr && (
+          {cityVeinsActive ? (
             <>
+              <span>City Veins</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
-              <span className="font-mono">{clockStr}</span>
+              <span className="text-[#9CA3AF]">{dateShort}</span>
+            </>
+          ) : (
+            <>
+              <span>{dateShort}</span>
+              {clockStr && (
+                <>
+                  <span className="text-[#6B7280] mx-1.5">·</span>
+                  <span className="font-mono">{clockStr}</span>
+                </>
+              )}
             </>
           )}
         </span>
-        {isMoving && frame && (
+        {!cityVeinsActive && isMoving && frame && (
           <span className="hidden xs:inline-flex sm:inline-flex items-baseline gap-0.5 text-[12px] text-[#9CA3AF] tabular-nums shrink-0 pl-1 border-l border-white/[0.10]">
             <span className="font-mono text-[#D1D5DB]">
               {formatSpeed(frame.speedKmh, units)}

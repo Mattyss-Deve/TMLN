@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CityVeinsModeFilter,
+  CityVeinsNetworkResult,
+  CityVeinsTimeframe,
   CorridorMatchResult,
   TimelineFusionDay,
   TimelineSummaryIndex,
@@ -29,6 +32,7 @@ interface PendingEntry {
     | 'GET_TRIP_PREVIEW'
     | 'GET_FUSION_INDEX'
     | 'GET_HEATMAP'
+    | 'GET_CITY_VEINS'
     | 'MATCH_CORRIDORS';
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -79,6 +83,8 @@ export class TimelineWorkerClient {
           entry.resolve(msg.days);
         } else if (msg.type === 'HEATMAP_DATA') {
           entry.resolve(msg.geojson);
+        } else if (msg.type === 'CITY_VEINS_DATA') {
+          entry.resolve(msg.network);
         } else if (msg.type === 'CORRIDOR_MATCHES_DATA') {
           entry.resolve(msg.result);
         } else if (msg.type === 'ERROR') {
@@ -195,6 +201,17 @@ export class TimelineWorkerClient {
     return this.dispatch<GeoJSON.FeatureCollection>(
       { id, type: 'GET_HEATMAP' },
       'GET_HEATMAP'
+    );
+  }
+
+  public getCityVeins(
+    timeframe: CityVeinsTimeframe,
+    modeFilter: CityVeinsModeFilter
+  ): Promise<CityVeinsNetworkResult> {
+    const id = this.nextRequestId++;
+    return this.dispatch<CityVeinsNetworkResult>(
+      { id, type: 'GET_CITY_VEINS', timeframe, modeFilter },
+      'GET_CITY_VEINS'
     );
   }
 
@@ -355,6 +372,17 @@ export function useTimelineWorker() {
     return clientRef.current.getHeatmap();
   }, []);
 
+  const getCityVeins = useCallback(
+    async (
+      timeframe: CityVeinsTimeframe,
+      modeFilter: CityVeinsModeFilter
+    ): Promise<CityVeinsNetworkResult | null> => {
+      if (!clientRef.current) return null;
+      return clientRef.current.getCityVeins(timeframe, modeFilter);
+    },
+    []
+  );
+
   const matchCorridors = useCallback(
     async (
       tripId: string,
@@ -389,6 +417,7 @@ export function useTimelineWorker() {
     getTripPreview,
     getFusionIndex,
     getHeatmap,
+    getCityVeins,
     matchCorridors,
     cancel,
   };
