@@ -32,9 +32,36 @@ import {
   type EvaluatedCameraPose,
 } from '../engine/keyframeSpline';
 import {
+  executeOrbitalDive,
+  type OrbitalDiveHandle,
+} from '../engine/orbitalDiveController';
+import {
+  buildSolarDateForUtcHour,
+  buildSolarTerminatorGeoJson,
+  buildTerminatorZoomOpacityExpression,
+  computeSubsolarAngularDeltaDeg,
+  computeSubsolarPoint,
+  TERMINATOR_CIVIL_VEIL_LAYER_ID,
+  TERMINATOR_MIN_SUBSOLAR_DELTA_DEG,
+  TERMINATOR_NAUTICAL_VEIL_LAYER_ID,
+  TERMINATOR_NIGHT_CORE_LAYER_ID,
+  TERMINATOR_RIM_LAYER_ID,
+  TERMINATOR_SOURCE_ID,
+  type SubsolarPoint,
+} from '../engine/solarTerminator';
+import {
   SPACE_TIME_CUBE_LAYER_ID,
   SpaceTimeCubeWebGLLayer,
 } from '../engine/spaceTimeCubeLayer';
+import {
+  GLOBE_ARCS_CORE_LAYER_ID,
+  GLOBE_ARCS_GLOW_LAYER_ID,
+  GLOBE_ARCS_SOURCE_ID,
+  GLOBE_PIN_LABELS_LAYER_ID,
+  GLOBE_PINS_CORE_LAYER_ID,
+  GLOBE_PINS_HALO_LAYER_ID,
+  GLOBE_PINS_SOURCE_ID,
+} from '../workers/globeAtlasBuilder';
 import {
   STOP_ANCHOR_RINGS_LAYER_ID,
   STOP_ANCHORS_LAYER_ID,
@@ -72,6 +99,8 @@ import type {
   CorridorStagingState,
   DeterministicCameraConfig,
   GhostMode,
+  GlobeAtlasPin,
+  GlobeAtlasResult,
   GraphicsSettings,
   MapCanvasRenderHandle,
   MapStyleId,
@@ -129,6 +158,7 @@ import {
 import {
   applyPoiDeclutterToMap,
   applySolarAtmospherePaletteToMap,
+  buildGlobeAwareSkySpec,
   buildHeightGradedBuildingColorExpression,
   buildPreviewSunTimestampMs,
   buildSolid3DBuildingBaseExpression,
@@ -137,6 +167,7 @@ import {
   computeSolarAtmospherePalette,
   configureSmoothAtmosphereTransitions,
   createSolarSchedulerState,
+  getGlobeAtmosphereSpec,
   inspectUnifiedStyleLayers,
   shouldPushSolarUpdate,
   type SolarAtmospherePalette,
@@ -151,6 +182,7 @@ import {
   isCacheableTileUrl,
   OPENFREEMAP_VECTOR_MAXZOOM,
   precacheCorridorTiles,
+  precacheGlobeOverviewTiles,
   registerChronomapTileProtocol,
   rewriteStyleSourcesToChronomapProtocol,
   scheduleLookaheadTileWarmup,
@@ -688,6 +720,17 @@ interface MapCanvasProps {
   cityVeinsPlaybackMode?: CityVeinsPlaybackMode;
   cityVeinsPlaying?: boolean;
   cityVeinsHeartbeatHour?: number;
+  globeModeActive?: boolean;
+  globeAtlas?: GlobeAtlasResult | null;
+  globeAutoSpin?: boolean;
+  onPauseGlobeAutoSpin?: () => void;
+  globeSolarUtcHour?: number | null;
+  selectedGlobePin?: GlobeAtlasPin | null;
+  onSelectGlobePin?: (pin: GlobeAtlasPin | null) => void;
+  onRequestGlobeAtlas?: () => void;
+  orbitalDiveRequest?: { seq: number; trip: Trip; autoPlay: boolean } | null;
+  onOrbitalDiveComplete?: (info: { tripId: string; autoPlay: boolean }) => void;
+  onOrbitalDiveCancel?: () => void;
 }
 
 interface PhotoMarkerHandle {
@@ -745,6 +788,17 @@ export function MapCanvas({
   cityVeinsPlaybackMode = 'all_flow',
   cityVeinsPlaying = true,
   cityVeinsHeartbeatHour = 8.5,
+  globeModeActive = false,
+  globeAtlas = null,
+  globeAutoSpin = true,
+  onPauseGlobeAutoSpin,
+  globeSolarUtcHour = null,
+  selectedGlobePin = null,
+  onSelectGlobePin,
+  onRequestGlobeAtlas,
+  orbitalDiveRequest = null,
+  onOrbitalDiveComplete,
+  onOrbitalDiveCancel,
 }: MapCanvasProps) {
   // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
   // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
@@ -915,6 +969,36 @@ export function MapCanvas({
     CityVeinsHub,
     'id' | 'name' | 'visits' | 'peakHour'
   > | null>(null);
+
+  // v4.3.0 3D Solar-Lit Earth Globe, Life Constellation Atlas & Orbital Dive refs
+  const globeModeActiveRef = useRef<boolean>(globeModeActive);
+  globeModeActiveRef.current = globeModeActive;
+  const globeAtlasRef = useRef<GlobeAtlasResult | null>(globeAtlas);
+  globeAtlasRef.current = globeAtlas;
+  const globeAutoSpinRef = useRef<boolean>(globeAutoSpin);
+  globeAutoSpinRef.current = globeAutoSpin;
+  const onPauseGlobeAutoSpinRef = useRef(onPauseGlobeAutoSpin);
+  onPauseGlobeAutoSpinRef.current = onPauseGlobeAutoSpin;
+  const globeSolarUtcHourRef = useRef<number | null>(globeSolarUtcHour);
+  globeSolarUtcHourRef.current = globeSolarUtcHour;
+  const selectedGlobePinRef = useRef<GlobeAtlasPin | null>(selectedGlobePin);
+  selectedGlobePinRef.current = selectedGlobePin;
+  const onSelectGlobePinRef = useRef(onSelectGlobePin);
+  onSelectGlobePinRef.current = onSelectGlobePin;
+  const onRequestGlobeAtlasRef = useRef(onRequestGlobeAtlas);
+  onRequestGlobeAtlasRef.current = onRequestGlobeAtlas;
+  const onOrbitalDiveCompleteRef = useRef(onOrbitalDiveComplete);
+  onOrbitalDiveCompleteRef.current = onOrbitalDiveComplete;
+  const onOrbitalDiveCancelRef = useRef(onOrbitalDiveCancel);
+  onOrbitalDiveCancelRef.current = onOrbitalDiveCancel;
+  const wasGlobeModeActiveRef = useRef<boolean>(false);
+  const lastUploadedGlobeAtlasKeyRef = useRef<string | null>(null);
+  const lastTerminatorSubsolarRef = useRef<SubsolarPoint | null>(null);
+  const activeDiveRef = useRef<OrbitalDiveHandle | null>(null);
+  const lastDiveSeqRef = useRef<number>(0);
+  const skipPreStagingForTripIdRef = useRef<string | null>(null);
+  const exitedGlobeViaDiveRef = useRef<boolean>(false);
+  const requestedZoomOutAtlasRef = useRef<boolean>(false);
 
   const ghostModeRef = useRef<GhostMode>(ghostMode);
   ghostModeRef.current = ghostMode;
@@ -1282,7 +1366,7 @@ export function MapCanvas({
     (frame: TelemetryFrame) => {
       const map = mapRef.current;
       if (!map || !styleLoadedRef.current) return;
-      if (cityVeinsActiveRef.current) return;
+      if (cityVeinsActiveRef.current || globeModeActiveRef.current || activeDiveRef.current) return;
 
       const currentTrip = tripRef.current;
       if (!currentTrip || currentTrip.id !== frame.tripId) return;
@@ -1437,6 +1521,7 @@ export function MapCanvas({
             waterReflections: curSettings.graphics.waterReflections,
             enable3D: effectiveEnable3D,
             applyPoiVisibility: false,
+            globeProjection: Boolean(curSettings.globeProjection ?? true) || globeModeActiveRef.current,
           });
 
           craft3dLayerRef.current.setSunLighting({
@@ -1844,6 +1929,17 @@ export function MapCanvas({
 
       // Always keep terrain flat (`null`) to reserve 100% of GPU & network sockets for fast tiles
       ensureFlatTerrain(map);
+
+      // Apply native MapLibre v6 3D Globe projection safely (seamless sphere z<=5.5 <-> flat Mercator z>=7.5)
+      const useGlobeProj =
+        Boolean(curSettings.globeProjection ?? true) || globeModeActiveRef.current;
+      try {
+        if (typeof map.setProjection === 'function') {
+          map.setProjection({ type: useGlobeProj ? 'globe' : 'mercator' });
+        }
+      } catch {
+        // Ignore environments without projection support
+      }
 
       const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
       const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
@@ -2493,6 +2589,329 @@ export function MapCanvas({
       cityVeinsPulseLayerRef.current.setIsLightStyle(veinsIsLight);
       lastUploadedVeinsKeyRef.current = veinsNetNow?.cacheKey ?? null;
 
+      // 2c. Antimeridian-Proof Real-Time Solar Terminator (v4.3.0 — zero FBOs, GPU zoom-faded 5.2->7.2)
+      const terminatorDate =
+        globeSolarUtcHourRef.current !== null
+          ? buildSolarDateForUtcHour(Date.now(), globeSolarUtcHourRef.current)
+          : new Date();
+      const initialTerminator = buildSolarTerminatorGeoJson(terminatorDate);
+      lastTerminatorSubsolarRef.current = initialTerminator.subsolar;
+      const showTerminator = useGlobeProj && effectiveStyle !== 'clay';
+      const terminatorVis = showTerminator ? 'visible' : 'none';
+
+      if (!map.getSource(TERMINATOR_SOURCE_ID)) {
+        map.addSource(TERMINATOR_SOURCE_ID, {
+          type: 'geojson',
+          data: initialTerminator.geojson,
+        });
+      }
+
+      if (!map.getLayer(TERMINATOR_CIVIL_VEIL_LAYER_ID)) {
+        map.addLayer({
+          id: TERMINATOR_CIVIL_VEIL_LAYER_ID,
+          type: 'fill',
+          source: TERMINATOR_SOURCE_ID,
+          filter: ['==', ['get', 'kind'], 'civil-veil'],
+          layout: { visibility: terminatorVis },
+          paint: {
+            'fill-color': '#081024',
+            'fill-opacity': buildTerminatorZoomOpacityExpression(0.16),
+          },
+        });
+      }
+
+      if (!map.getLayer(TERMINATOR_NAUTICAL_VEIL_LAYER_ID)) {
+        map.addLayer({
+          id: TERMINATOR_NAUTICAL_VEIL_LAYER_ID,
+          type: 'fill',
+          source: TERMINATOR_SOURCE_ID,
+          filter: ['==', ['get', 'kind'], 'nautical-veil'],
+          layout: { visibility: terminatorVis },
+          paint: {
+            'fill-color': '#050A18',
+            'fill-opacity': buildTerminatorZoomOpacityExpression(0.24),
+          },
+        });
+      }
+
+      if (!map.getLayer(TERMINATOR_NIGHT_CORE_LAYER_ID)) {
+        map.addLayer({
+          id: TERMINATOR_NIGHT_CORE_LAYER_ID,
+          type: 'fill',
+          source: TERMINATOR_SOURCE_ID,
+          filter: ['==', ['get', 'kind'], 'night-core'],
+          layout: { visibility: terminatorVis },
+          paint: {
+            'fill-color': '#02050C',
+            'fill-opacity': buildTerminatorZoomOpacityExpression(0.34),
+          },
+        });
+      }
+
+      if (!map.getLayer(TERMINATOR_RIM_LAYER_ID)) {
+        map.addLayer({
+          id: TERMINATOR_RIM_LAYER_ID,
+          type: 'line',
+          source: TERMINATOR_SOURCE_ID,
+          filter: ['==', ['get', 'kind'], 'terminator-rim'],
+          layout: {
+            visibility: terminatorVis,
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': '#F4A261',
+            'line-width': 3,
+            'line-blur': 4,
+            'line-opacity': buildTerminatorZoomOpacityExpression(0.34),
+          },
+        });
+      }
+
+      // 2d. Offline Life Constellation & Geodesic Arc Atlas (v4.3.0 — zero FBOs, zero DOM nodes)
+      const atlasNow = globeAtlasRef.current;
+      const showConstellation =
+        globeModeActiveRef.current || (useGlobeProj && !cityVeinsActiveRef.current);
+      const constellationVis = showConstellation ? 'visible' : 'none';
+
+      if (!map.getSource(GLOBE_ARCS_SOURCE_ID)) {
+        map.addSource(GLOBE_ARCS_SOURCE_ID, {
+          type: 'geojson',
+          data: atlasNow?.arcsGeoJson ?? EMPTY_FC,
+        });
+      }
+      if (!map.getSource(GLOBE_PINS_SOURCE_ID)) {
+        map.addSource(GLOBE_PINS_SOURCE_ID, {
+          type: 'geojson',
+          data: atlasNow?.pinsGeoJson ?? EMPTY_FC,
+        });
+      }
+      lastUploadedGlobeAtlasKeyRef.current = atlasNow?.datasetKey ?? null;
+
+      if (!map.getLayer(GLOBE_ARCS_GLOW_LAYER_ID)) {
+        map.addLayer({
+          id: GLOBE_ARCS_GLOW_LAYER_ID,
+          type: 'line',
+          source: GLOBE_ARCS_SOURCE_ID,
+          layout: {
+            visibility: constellationVis,
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': [
+              'case',
+              ['==', ['get', 'isFlight'], true],
+              '#F4A261',
+              '#38BDF8',
+            ],
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.2,
+              4.2,
+              1.0,
+              7.5,
+            ],
+            'line-blur': 5,
+            'line-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              0,
+              0.28,
+              5.6,
+              0.24,
+              6.8,
+              0,
+            ],
+          },
+        });
+      }
+
+      if (!map.getLayer(GLOBE_ARCS_CORE_LAYER_ID)) {
+        map.addLayer({
+          id: GLOBE_ARCS_CORE_LAYER_ID,
+          type: 'line',
+          source: GLOBE_ARCS_SOURCE_ID,
+          layout: {
+            visibility: constellationVis,
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': [
+              'case',
+              ['==', ['get', 'isFlight'], true],
+              '#F5C97B',
+              '#7DD3FC',
+            ],
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.2,
+              1.3,
+              1.0,
+              2.6,
+            ],
+            'line-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              0,
+              0.88,
+              5.6,
+              0.80,
+              6.8,
+              0,
+            ],
+          },
+        });
+      }
+
+      if (!map.getLayer(GLOBE_PINS_HALO_LAYER_ID)) {
+        map.addLayer({
+          id: GLOBE_PINS_HALO_LAYER_ID,
+          type: 'circle',
+          source: GLOBE_PINS_SOURCE_ID,
+          layout: { visibility: constellationVis },
+          paint: {
+            'circle-radius': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.2,
+              9.5,
+              1.0,
+              20.0,
+            ],
+            'circle-color': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.2,
+              '#7DD3FC',
+              0.7,
+              '#FDE68A',
+              1.0,
+              '#F4A261',
+            ],
+            'circle-blur': 0.85,
+            'circle-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              0,
+              0.52,
+              5.8,
+              0.45,
+              6.8,
+              0,
+            ],
+          },
+        });
+      }
+
+      if (!map.getLayer(GLOBE_PINS_CORE_LAYER_ID)) {
+        map.addLayer({
+          id: GLOBE_PINS_CORE_LAYER_ID,
+          type: 'circle',
+          source: GLOBE_PINS_SOURCE_ID,
+          layout: { visibility: constellationVis },
+          paint: {
+            'circle-radius': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.2,
+              3.2,
+              1.0,
+              6.2,
+            ],
+            'circle-color': [
+              'interpolate',
+              ['linear'],
+              ['get', 'weight'],
+              0.2,
+              '#F4F5F7',
+              0.8,
+              '#FFFBEB',
+              1.0,
+              '#FDE68A',
+            ],
+            'circle-stroke-color': '#090A0C',
+            'circle-stroke-width': 1.2,
+            'circle-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              0,
+              0.96,
+              5.8,
+              0.90,
+              6.8,
+              0,
+            ],
+            'circle-stroke-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              0,
+              0.85,
+              5.8,
+              0.75,
+              6.8,
+              0,
+            ],
+          },
+        });
+      }
+
+      if (Boolean(map.getStyle()?.glyphs) && !map.getLayer(GLOBE_PIN_LABELS_LAYER_ID)) {
+        map.addLayer({
+          id: GLOBE_PIN_LABELS_LAYER_ID,
+          type: 'symbol',
+          source: GLOBE_PINS_SOURCE_ID,
+          filter: ['==', ['get', 'isTopHub'], true],
+          layout: {
+            visibility: constellationVis,
+            'text-field': ['get', 'name'],
+            'text-size': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              1.5,
+              10.5,
+              4.5,
+              12.5,
+            ],
+            'text-offset': [0, 1.25],
+            'text-anchor': 'top',
+            'text-allow-overlap': false,
+            'text-padding': 4,
+            'symbol-sort-key': ['*', -1, ['get', 'dayCount']],
+          },
+          paint: {
+            'text-color': '#F4F5F7',
+            'text-halo-color': '#090A0C',
+            'text-halo-width': 1.5,
+            'text-opacity': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              0,
+              0.92,
+              5.6,
+              0.86,
+              6.8,
+              0,
+            ],
+          },
+        });
+      }
+
       // 3. Static Ghost Route source & layer (uploaded once per trip)
       if (!map.getSource('ghost-route')) {
         map.addSource('ghost-route', {
@@ -2721,6 +3140,7 @@ export function MapCanvas({
         waterReflections: gfx.waterReflections,
         enable3D: effectiveEnable3D,
         applyPoiVisibility: true,
+        globeProjection: useGlobeProj,
       });
       craft3dLayerRef.current.setSunLighting({
         azimuthDeg: initialPalette.azimuthDeg,
@@ -3331,6 +3751,10 @@ export function MapCanvas({
 
     const unlockToFreeMode = (ev: { originalEvent?: unknown }) => {
       if (!ev.originalEvent || isStagingRef.current) return;
+      // Pause gentle Earth rotation immediately on any user touch/drag/scroll
+      if (globeModeActiveRef.current && globeAutoSpinRef.current) {
+        onPauseGlobeAutoSpinRef.current?.();
+      }
       // Immediately yield the 0.85s World Awakening entry sweep if the user touches the map
       entrySweepCancelRef.current?.();
       if (directorEnabledRef.current) {
@@ -3346,6 +3770,42 @@ export function MapCanvas({
     map.on('zoomstart', unlockToFreeMode);
     map.on('rotatestart', unlockToFreeMode);
     map.on('pitchstart', unlockToFreeMode);
+
+    // Lazy zoom-out Life Constellation loading & zero-waste terminator refresh
+    const handleZoomEndGlobeSync = () => {
+      if (!styleLoadedRef.current) return;
+      const z = map.getZoom();
+      const projOn =
+        Boolean(settingsRef.current.globeProjection ?? true) ||
+        globeModeActiveRef.current;
+
+      if (projOn && z < 6.4 && !cityVeinsActiveRef.current) {
+        if (!globeAtlasRef.current && !requestedZoomOutAtlasRef.current) {
+          requestedZoomOutAtlasRef.current = true;
+          onRequestGlobeAtlasRef.current?.();
+        }
+      }
+
+      if (projOn && z < 7.8 && settingsRef.current.mapStyle !== 'clay') {
+        const date =
+          globeSolarUtcHourRef.current !== null
+            ? buildSolarDateForUtcHour(Date.now(), globeSolarUtcHourRef.current)
+            : new Date();
+        const nextSub = computeSubsolarPoint(date);
+        if (
+          computeSubsolarAngularDeltaDeg(lastTerminatorSubsolarRef.current, nextSub) >=
+          TERMINATOR_MIN_SUBSOLAR_DELTA_DEG
+        ) {
+          const built = buildSolarTerminatorGeoJson(date);
+          lastTerminatorSubsolarRef.current = built.subsolar;
+          const src = map.getSource(TERMINATOR_SOURCE_ID) as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          src?.setData(built.geojson);
+        }
+      }
+    };
+    map.on('zoomend', handleZoomEndGlobeSync);
 
     const setPointerCursor = () => {
       map.getCanvas().style.cursor = 'pointer';
@@ -3374,6 +3834,35 @@ export function MapCanvas({
     map.on('click', CITY_VEINS_HUB_RINGS_LAYER_ID, handleVeinsHubClick);
     map.on('mouseenter', CITY_VEINS_HUB_RINGS_LAYER_ID, setPointerCursor);
     map.on('mouseleave', CITY_VEINS_HUB_RINGS_LAYER_ID, resetPointerCursor);
+
+    // 1-Tap 3D Globe Life Constellation Star-Pin Selection
+    const handleGlobePinClick = (e: maplibregl.MapLayerMouseEvent) => {
+      if (!e.features || e.features.length === 0) return;
+      const atlas = globeAtlasRef.current;
+      if (!atlas) return;
+      const props = e.features[0].properties as Record<string, unknown> | undefined;
+      const pinId = parseFeaturePropertySafe<string>(props?.id);
+      if (!pinId) return;
+      const matched = atlas.pins.find((p) => p.id === pinId);
+      if (!matched) return;
+      stopClickTimestampRef.current = performance.now();
+      onPauseGlobeAutoSpinRef.current?.();
+      onSelectGlobePinRef.current?.(matched);
+      map.easeTo({
+        center: [matched.lng, matched.lat],
+        zoom: Math.max(map.getZoom(), 4.4),
+        duration: 550,
+      });
+    };
+    map.on('click', GLOBE_PINS_CORE_LAYER_ID, handleGlobePinClick);
+    map.on('click', GLOBE_PINS_HALO_LAYER_ID, handleGlobePinClick);
+    map.on('click', GLOBE_PIN_LABELS_LAYER_ID, handleGlobePinClick);
+    map.on('mouseenter', GLOBE_PINS_CORE_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', GLOBE_PINS_CORE_LAYER_ID, resetPointerCursor);
+    map.on('mouseenter', GLOBE_PINS_HALO_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', GLOBE_PINS_HALO_LAYER_ID, resetPointerCursor);
+    map.on('mouseenter', GLOBE_PIN_LABELS_LAYER_ID, setPointerCursor);
+    map.on('mouseleave', GLOBE_PIN_LABELS_LAYER_ID, resetPointerCursor);
 
     // 1-Tap Native GPU Stop Label Inspection (`chronomap-stop-3d-labels` & `chronomap-stop-anchors`)
     const handleStopFeatureClick = (e: maplibregl.MapLayerMouseEvent) => {
@@ -3437,6 +3926,8 @@ export function MapCanvas({
     });
 
     return () => {
+      activeDiveRef.current?.cancel();
+      activeDiveRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
       styleLoadedRef.current = false;
@@ -3446,6 +3937,16 @@ export function MapCanvas({
         URL.revokeObjectURL(ph.objectUrl);
       }
       photoHandlesRef.current = [];
+      map.off('zoomend', handleZoomEndGlobeSync);
+      map.off('click', GLOBE_PINS_CORE_LAYER_ID, handleGlobePinClick);
+      map.off('click', GLOBE_PINS_HALO_LAYER_ID, handleGlobePinClick);
+      map.off('click', GLOBE_PIN_LABELS_LAYER_ID, handleGlobePinClick);
+      map.off('mouseenter', GLOBE_PINS_CORE_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', GLOBE_PINS_CORE_LAYER_ID, resetPointerCursor);
+      map.off('mouseenter', GLOBE_PINS_HALO_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', GLOBE_PINS_HALO_LAYER_ID, resetPointerCursor);
+      map.off('mouseenter', GLOBE_PIN_LABELS_LAYER_ID, setPointerCursor);
+      map.off('mouseleave', GLOBE_PIN_LABELS_LAYER_ID, resetPointerCursor);
       map.off('click', CITY_VEINS_HUB_RINGS_LAYER_ID, handleVeinsHubClick);
       map.off('mouseenter', CITY_VEINS_HUB_RINGS_LAYER_ID, setPointerCursor);
       map.off('mouseleave', CITY_VEINS_HUB_RINGS_LAYER_ID, resetPointerCursor);
@@ -3513,7 +4014,24 @@ export function MapCanvas({
       applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
         waterReflections: settingsRef.current.graphics.waterReflections,
         enable3D: settingsRef.current.enable3D,
+        globeProjection: Boolean(settingsRef.current.globeProjection ?? true) || globeModeActiveRef.current,
       });
+      // Hide Solar Terminator automatically in Clay mode (preserve pure gallery lighting)
+      const nextTerminatorVis =
+        (Boolean(settingsRef.current.globeProjection ?? true) || globeModeActiveRef.current) &&
+        nextStyle !== 'clay'
+          ? 'visible'
+          : 'none';
+      for (const tid of [
+        TERMINATOR_CIVIL_VEIL_LAYER_ID,
+        TERMINATOR_NAUTICAL_VEIL_LAYER_ID,
+        TERMINATOR_NIGHT_CORE_LAYER_ID,
+        TERMINATOR_RIM_LAYER_ID,
+      ]) {
+        if (map.getLayer(tid)) {
+          map.setLayoutProperty(tid, 'visibility', nextTerminatorVis);
+        }
+      }
       craft3dLayerRef.current.setSunLighting({
         azimuthDeg: palette.azimuthDeg,
         elevationDeg: palette.elevationDeg,
@@ -3665,6 +4183,7 @@ export function MapCanvas({
     applySolarAtmospherePaletteToMap(map, palette, unifiedLayersRef.current, {
       waterReflections: settings.graphics.waterReflections,
       enable3D: settings.enable3D,
+      globeProjection: Boolean(settings.globeProjection ?? true) || globeModeActiveRef.current,
     });
     craft3dLayerRef.current.setSunLighting({
       azimuthDeg: palette.azimuthDeg,
@@ -3917,7 +4436,6 @@ export function MapCanvas({
     if (!map || !styleLoadedRef.current) return;
 
     const veinsVis = cityVeinsActive ? 'visible' : 'none';
-    const singleDayVis = cityVeinsActive ? 'none' : 'visible';
 
     // Update static GeoJSON & static WebGL2 pulse VBO ONLY when dataset changes (NEVER per frame)
     if (cityVeinsNetwork && lastUploadedVeinsKeyRef.current !== cityVeinsNetwork.cacheKey) {
@@ -3949,7 +4467,9 @@ export function MapCanvas({
       }
     }
 
-    // Cleanly hide single-day route/craft/stop layers while City Veins is active, restore on exit
+    // Cleanly hide single-day route/craft/stop layers while City Veins or Globe mode is active
+    const hideSingleDay = cityVeinsActive || globeModeActiveRef.current;
+    const resolvedSingleDayVis = hideSingleDay ? 'none' : 'visible';
     for (const id of [
       'ghost-route-line',
       'chronomap-route-casing',
@@ -3961,12 +4481,12 @@ export function MapCanvas({
       STOP_ANCHOR_RINGS_LAYER_ID,
     ]) {
       if (map.getLayer(id)) {
-        map.setLayoutProperty(id, 'visibility', singleDayVis);
+        map.setLayoutProperty(id, 'visibility', resolvedSingleDayVis);
       }
     }
     if (map.getLayer(STOP_LABELS_LAYER_ID)) {
       const showStopLabels =
-        !cityVeinsActive &&
+        !hideSingleDay &&
         isProRef.current &&
         settingsRef.current.graphics.stopDioramas3D &&
         !cinemaModeRef.current &&
@@ -4094,6 +4614,374 @@ export function MapCanvas({
     settings.graphics,
   ]);
 
+  // v4.3.0: Sync MapLibre v6 3D Globe Projection, Atmospheric Rim, Solar Terminator & Life Constellation
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+
+    const useGlobeProj = Boolean(settings.globeProjection ?? true) || globeModeActive;
+    try {
+      if (typeof map.setProjection === 'function') {
+        map.setProjection({ type: useGlobeProj ? 'globe' : 'mercator' });
+      }
+    } catch {
+      // Ignore projection errors in environments without globe support
+    }
+
+    // Re-apply globe-aware sky & Rayleigh atmospheric rim immediately
+    const snap = controller.getSnapshot();
+    const baseTs = snap?.currentTimeMs ?? tripRef.current?.startTimeMs ?? Date.now();
+    const lat = snap?.lat ?? tripRef.current?.waypoints[0]?.lat ?? 50;
+    const lng = snap?.lng ?? tripRef.current?.waypoints[0]?.lng ?? 14.4;
+    const solar = computeSolarState(lat, lng, baseTs);
+    const palette = computeSolarAtmospherePalette({
+      mapStyle: settings.mapStyle,
+      solarElevationDeg: solar.elevationDeg,
+      solarAzimuthDeg: solar.azimuthDeg,
+      nightIntensity: settings.graphics.nightIntensity,
+    });
+    try {
+      if (typeof map.setSky === 'function') {
+        map.setSky(buildGlobeAwareSkySpec(palette, useGlobeProj));
+      }
+    } catch {
+      // Ignore sky update errors
+    }
+
+    const terminatorVis =
+      useGlobeProj && settings.mapStyle !== 'clay' ? 'visible' : 'none';
+    for (const id of [
+      TERMINATOR_CIVIL_VEIL_LAYER_ID,
+      TERMINATOR_NAUTICAL_VEIL_LAYER_ID,
+      TERMINATOR_NIGHT_CORE_LAYER_ID,
+      TERMINATOR_RIM_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', terminatorVis);
+      }
+    }
+
+    const constellationVis =
+      globeModeActive || (useGlobeProj && !cityVeinsActive) ? 'visible' : 'none';
+    for (const id of [
+      GLOBE_ARCS_GLOW_LAYER_ID,
+      GLOBE_ARCS_CORE_LAYER_ID,
+      GLOBE_PINS_HALO_LAYER_ID,
+      GLOBE_PINS_CORE_LAYER_ID,
+      GLOBE_PIN_LABELS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', constellationVis);
+      }
+    }
+  }, [
+    settings.globeProjection,
+    settings.mapStyle,
+    settings.graphics.nightIntensity,
+    globeModeActive,
+    cityVeinsActive,
+    styleRevision,
+    controller,
+  ]);
+
+  // v4.3.0: Upload Life Constellation & Geodesic Arc Atlas GeoJSON ONCE per dataset key
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    if (!globeAtlas) {
+      requestedZoomOutAtlasRef.current = false;
+      lastUploadedGlobeAtlasKeyRef.current = null;
+      return;
+    }
+    if (lastUploadedGlobeAtlasKeyRef.current === globeAtlas.datasetKey) return;
+
+    const arcsSrc = map.getSource(GLOBE_ARCS_SOURCE_ID) as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    arcsSrc?.setData(globeAtlas.arcsGeoJson);
+
+    const pinsSrc = map.getSource(GLOBE_PINS_SOURCE_ID) as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    pinsSrc?.setData(globeAtlas.pinsGeoJson);
+
+    lastUploadedGlobeAtlasKeyRef.current = globeAtlas.datasetKey;
+  }, [globeAtlas, styleRevision]);
+
+  // v4.3.0: Zero-Waste Solar Terminator Updater (only when globeProjection ON, zoom < 7.8, delta >= 0.5°)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+    const useGlobeProj = Boolean(settings.globeProjection ?? true) || globeModeActive;
+    if (!useGlobeProj || settings.mapStyle === 'clay') return;
+
+    const pushIfNeeded = (force = false) => {
+      if (!styleLoadedRef.current) return;
+      if (!force && map.getZoom() >= 7.8) return;
+      const targetDate =
+        globeSolarUtcHour !== null
+          ? buildSolarDateForUtcHour(Date.now(), globeSolarUtcHour)
+          : new Date();
+      const nextSub = computeSubsolarPoint(targetDate);
+      if (
+        !force &&
+        computeSubsolarAngularDeltaDeg(lastTerminatorSubsolarRef.current, nextSub) <
+          TERMINATOR_MIN_SUBSOLAR_DELTA_DEG
+      ) {
+        return;
+      }
+      const built = buildSolarTerminatorGeoJson(targetDate);
+      lastTerminatorSubsolarRef.current = built.subsolar;
+      const src = map.getSource(TERMINATOR_SOURCE_ID) as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      src?.setData(built.geojson);
+    };
+
+    pushIfNeeded(globeModeActive);
+
+    // Refresh live UTC terminator lazily once per minute ONLY while in Globe mode on live UTC
+    if (!globeModeActive || globeSolarUtcHour !== null) return;
+    const intervalId = window.setInterval(() => pushIfNeeded(false), 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [
+    globeModeActive,
+    globeSolarUtcHour,
+    settings.globeProjection,
+    settings.mapStyle,
+    styleRevision,
+  ]);
+
+  // v4.3.0: Orbital Entry & Exit Choreography (21-tile z0–z2 pre-warm, z=2.45 ease, single-day isolation)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+
+    const hideSingleDay = globeModeActive || cityVeinsActiveRef.current;
+    const singleDayVis = hideSingleDay ? 'none' : 'visible';
+
+    for (const id of [
+      'ghost-route-line',
+      'chronomap-route-casing',
+      'chronomap-route-glow',
+      'chronomap-route-core',
+      'chronomap-subway-portals',
+      'chronomap-subway-portals-core',
+      STOP_ANCHORS_LAYER_ID,
+      STOP_ANCHOR_RINGS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', singleDayVis);
+      }
+    }
+    if (map.getLayer(STOP_LABELS_LAYER_ID)) {
+      const showStopLabels =
+        !hideSingleDay &&
+        isProRef.current &&
+        settingsRef.current.graphics.stopDioramas3D &&
+        !cinemaModeRef.current &&
+        Boolean(tripRef.current);
+      map.setLayoutProperty(
+        STOP_LABELS_LAYER_ID,
+        'visibility',
+        showStopLabels ? 'visible' : 'none'
+      );
+    }
+
+    if (globeModeActive) {
+      setInspectedVisit(null);
+      setInspectedHub(null);
+      entrySweepCancelRef.current?.();
+      activeDiveRef.current?.cancel();
+      activeDiveRef.current = null;
+      exitedGlobeViaDiveRef.current = false;
+
+      craftPoseScratchRef.current.visible = false;
+      craftPoseScratchRef.current.ghostVisible = false;
+      craft3dLayerRef.current.updatePose(craftPoseScratchRef.current, false);
+      if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        flightArcLayerRef.current.setProgress(0, '#38BDF8', false);
+      }
+      if (map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+        spaceTimeCubeLayerRef.current.setLiveState(0, 0, 0, 'STILL', false);
+      }
+
+      if (!wasGlobeModeActiveRef.current) {
+        wasGlobeModeActiveRef.current = true;
+
+        // Pre-warm all 21 global overview tiles (z=0, z=1, z=2) into L1 RAM + L2 CacheStorage
+        void precacheGlobeOverviewTiles(
+          map.getStyle()?.sources as Record<string, unknown> | undefined,
+          {
+            mapStyle: settingsRef.current.mapStyle,
+            map,
+            liveTemplates: liveTileTemplatesRef.current,
+          }
+        );
+
+        const home =
+          globeAtlasRef.current?.homeCentroid ??
+          (tripRef.current?.waypoints[0]
+            ? ([tripRef.current.waypoints[0].lng, tripRef.current.waypoints[0].lat] as [
+                number,
+                number,
+              ])
+            : ([14.4208, 50.0875] as [number, number]));
+
+        map.easeTo({
+          center: home,
+          zoom: 2.45,
+          pitch: 12,
+          bearing: 0,
+          padding: zeroPaddingRef.current,
+          duration: 950,
+        });
+      }
+    } else if (wasGlobeModeActiveRef.current) {
+      wasGlobeModeActiveRef.current = false;
+      const exitedViaDive = exitedGlobeViaDiveRef.current;
+      exitedGlobeViaDiveRef.current = false;
+      if (!exitedViaDive && !cityVeinsActiveRef.current) {
+        const snap = controller.getSnapshot();
+        if (snap && tripRef.current) {
+          updateActiveRouteTrail(map, snap, true);
+          applyFrameToMap(snap);
+          snapToActiveViewpoint(map, tripRef.current, true);
+        }
+      }
+    }
+  }, [
+    globeModeActive,
+    styleRevision,
+    controller,
+    updateActiveRouteTrail,
+    applyFrameToMap,
+    snapToActiveViewpoint,
+  ]);
+
+  // v4.3.0: Gentle Optional Orbital Auto-Rotation (`1.8°/sec` slow drift, pauses immediately on touch)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (
+      !map ||
+      !styleLoadedRef.current ||
+      !globeModeActive ||
+      !globeAutoSpin ||
+      selectedGlobePin !== null ||
+      activeDiveRef.current !== null
+    ) {
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastPerf = performance.now();
+    // Wait briefly for the 950ms entry easeTo before starting steady drift
+    const spinStartAt = lastPerf + 980;
+
+    const tick = (now: number) => {
+      if (
+        !globeModeActiveRef.current ||
+        !globeAutoSpinRef.current ||
+        selectedGlobePinRef.current !== null ||
+        activeDiveRef.current !== null
+      ) {
+        return;
+      }
+      if (
+        now >= spinStartAt &&
+        document.visibilityState === 'visible' &&
+        !map.isMoving()
+      ) {
+        const dtSec = Math.min(0.08, Math.max(0, (now - lastPerf) * 0.001));
+        const cur = map.getCenter();
+        let nextLng = cur.lng + 1.8 * dtSec;
+        if (nextLng > 180) nextLng -= 360;
+        if (nextLng < -180) nextLng += 360;
+        map.jumpTo({ center: [nextLng, cur.lat] });
+      }
+      lastPerf = now;
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [globeModeActive, globeAutoSpin, selectedGlobePin, styleRevision]);
+
+  // v4.3.0: Seamless 2-Phase Space-to-Street Orbital Dive (`executeOrbitalDive`)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current || !orbitalDiveRequest) return;
+    if (orbitalDiveRequest.seq === lastDiveSeqRef.current) return;
+    lastDiveSeqRef.current = orbitalDiveRequest.seq;
+
+    const { trip: diveTrip, autoPlay } = orbitalDiveRequest;
+    activeDiveRef.current?.cancel();
+    activeDiveRef.current = null;
+    entrySweepCancelRef.current?.();
+    stagingCleanupRef.current?.();
+    stagingCleanupRef.current = null;
+
+    // Stage route GeoJSON immediately so street-level geometry & 3D buildings are ready at landing
+    skipPreStagingForTripIdRef.current = diveTrip.id;
+    lastStagedTripIdRef.current = diveTrip.id;
+    exitedGlobeViaDiveRef.current = true;
+
+    const prebaked = controller.getPrebakedRoute();
+    const routeGeoJson =
+      prebaked && prebaked.tripId === diveTrip.id ? prebaked.geojson : EMPTY_FC;
+    const ghostSource = map.getSource('ghost-route') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    ghostSource?.setData(routeGeoJson);
+    const activeSource = map.getSource('active-route') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    activeSource?.setData(routeGeoJson);
+
+    for (const id of [
+      'ghost-route-line',
+      'chronomap-route-casing',
+      'chronomap-route-glow',
+      'chronomap-route-core',
+      'chronomap-subway-portals',
+      'chronomap-subway-portals-core',
+      STOP_ANCHORS_LAYER_ID,
+      STOP_ANCHOR_RINGS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', 'visible');
+      }
+    }
+
+    const diveHandle = executeOrbitalDive({
+      map,
+      trip: diveTrip,
+      mapStyle: settingsRef.current.mapStyle,
+      enable3D: settingsRef.current.enable3D,
+      autoPlay,
+      liveTemplates: liveTileTemplatesRef.current,
+      onComplete: (info) => {
+        activeDiveRef.current = null;
+        const latestSnap = controller.getSnapshot();
+        if (latestSnap) {
+          const cam = springCamRef.current;
+          cam.initialized = false;
+          cam.transitionUntilMs = 0;
+          updateActiveRouteTrail(map, latestSnap, true);
+          applyFrameToMap(latestSnap);
+        }
+        onOrbitalDiveCompleteRef.current?.(info);
+      },
+      onCancel: () => {
+        activeDiveRef.current = null;
+        onOrbitalDiveCancelRef.current?.();
+      },
+    });
+    activeDiveRef.current = diveHandle;
+  }, [orbitalDiveRequest, controller, updateActiveRouteTrail, applyFrameToMap]);
+
   // Subscribe directly to 60fps RAF frames (zero React state re-renders)
   useEffect(() => {
     return controller.subscribeFrame((frame) => {
@@ -4148,9 +5036,13 @@ export function MapCanvas({
       isProRef.current && settingsRef.current.graphics.spaceTimeCube
     );
 
-    // Only run blocking Corridor Pre-Staging when loading a genuinely NEW trip/day;
-    // style switches on the active trip re-attach sources & solar lighting instantaneously.
-    if (lastStagedTripIdRef.current !== trip.id) {
+    // Only run blocking Corridor Pre-Staging when loading a genuinely NEW trip/day
+    // (skip blocking staging when trip is actively landing via 2-phase Orbital Dive).
+    if (
+      lastStagedTripIdRef.current !== trip.id &&
+      skipPreStagingForTripIdRef.current !== trip.id &&
+      !globeModeActiveRef.current
+    ) {
       runCorridorPreStaging(
         map,
         trip,
@@ -4160,6 +5052,9 @@ export function MapCanvas({
           : 'Staging Route Corridor...'
       );
     } else {
+      if (skipPreStagingForTripIdRef.current === trip.id) {
+        skipPreStagingForTripIdRef.current = null;
+      }
       const prebaked = controller.getPrebakedRoute();
       const routeGeoJson = prebaked?.geojson ?? EMPTY_FC;
       const ghostSource = map.getSource('ghost-route') as
@@ -4175,7 +5070,7 @@ export function MapCanvas({
       lastTrailGradientKeyRef.current = '';
       solarSchedulerRef.current = createSolarSchedulerState();
       const latestSnap = controller.getSnapshot();
-      if (latestSnap) {
+      if (latestSnap && !globeModeActiveRef.current && !activeDiveRef.current) {
         updateActiveRouteTrail(map, latestSnap, true);
         applyFrameToMap(latestSnap);
       }
@@ -4889,12 +5784,17 @@ export function MapCanvas({
           }
     : undefined;
 
+  const spaceBg =
+    Boolean(settings.globeProjection ?? true) || globeModeActive
+      ? getGlobeAtmosphereSpec(settings.mapStyle).spaceColor
+      : '#080B12';
+
   return (
-    <div className="relative w-full h-full bg-[#080B12]">
+    <div className="relative w-full h-full" style={{ backgroundColor: spaceBg }}>
       <div
         ref={containerRef}
         className="w-full h-full"
-        style={{ backgroundColor: '#080B12' }}
+        style={{ backgroundColor: spaceBg }}
       />
 
       {/* 1-Tap City Veins Hub Info Chip (compact, calm obsidian, zero backdrop-filter) */}

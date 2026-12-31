@@ -5,6 +5,7 @@ import { AtmosphereOverlay } from './components/AtmosphereOverlay';
 import { CinemaOverlay } from './components/CinemaOverlay';
 import { CityVeinsDock } from './components/CityVeinsDock';
 import { CockpitHUD } from './components/CockpitHUD';
+import { GlobeAtlasDock } from './components/GlobeAtlasDock';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
 import { MapVisualsSheet } from './components/MapVisualsSheet';
@@ -53,6 +54,8 @@ import type {
   CorridorMatchResult,
   CorridorStagingState,
   GhostMode,
+  GlobeAtlasPin,
+  GlobeAtlasResult,
   MapCanvasRenderHandle,
   PhotoBurstStack,
   PhotoImportSummary,
@@ -62,6 +65,7 @@ import type {
   RenderDiagnostics,
   RenderExportResult,
   RenderStudioConfig,
+  SpatialViewMode,
   SpeedPreset,
   TelemetryFrame,
   TimelineSummaryIndex,
@@ -142,6 +146,7 @@ export default function App() {
     getTripPreview,
     getHeatmap,
     getCityVeins,
+    getGlobeAtlas,
     getFusionIndex,
     matchCorridors,
     cancel: cancelParse,
@@ -220,8 +225,12 @@ export default function App() {
     useState<GeoJSON.FeatureCollection | null>(null);
   const [isLoadingHeatmap, setIsLoadingHeatmap] = useState(false);
 
+  // Mutually exclusive spatial modes (`'day' | 'veins' | 'globe'`)
+  const [spatialMode, setSpatialMode] = useState<SpatialViewMode>('day');
+  const cityVeinsActive = spatialMode === 'veins';
+  const globeModeActive = spatialMode === 'globe';
+
   // v4.2.0 City Veins — All-Time Arterial Flow Network & 24-Hour Life Heartbeat
-  const [cityVeinsActive, setCityVeinsActive] = useState(false);
   const [cityVeinsNetwork, setCityVeinsNetwork] =
     useState<CityVeinsNetworkResult | null>(null);
   const [cityVeinsLoading, setCityVeinsLoading] = useState(false);
@@ -234,6 +243,20 @@ export default function App() {
   const [cityVeinsPlaying, setCityVeinsPlaying] = useState(true);
   const [cityVeinsHeartbeatHour, setCityVeinsHeartbeatHour] = useState(8.5);
   const cityVeinsFetchSeqRef = useRef(0);
+
+  // v4.3.0 3D Solar-Lit Earth Globe, Life Constellation Atlas & Orbital Dive
+  const [globeAtlas, setGlobeAtlas] = useState<GlobeAtlasResult | null>(null);
+  const [globeAtlasLoading, setGlobeAtlasLoading] = useState(false);
+  const [globeAutoSpin, setGlobeAutoSpin] = useState(true);
+  const [globeSolarUtcHour, setGlobeSolarUtcHour] = useState<number | null>(null);
+  const [selectedGlobePin, setSelectedGlobePin] = useState<GlobeAtlasPin | null>(null);
+  const [orbitalDiveRequest, setOrbitalDiveRequest] = useState<{
+    seq: number;
+    trip: Trip;
+    autoPlay: boolean;
+  } | null>(null);
+  const globeAtlasFetchSeqRef = useRef(0);
+  const orbitalDiveSeqRef = useRef(0);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
@@ -801,7 +824,9 @@ export default function App() {
       lightboxStack !== null ||
       visualsSheetOpen ||
       toolsSheetOpen ||
-      showLaunchHub
+      showLaunchHub ||
+      cityVeinsActive ||
+      globeModeActive
     ) {
       return;
     }
@@ -821,6 +846,8 @@ export default function App() {
     visualsSheetOpen,
     toolsSheetOpen,
     showLaunchHub,
+    cityVeinsActive,
+    globeModeActive,
     cinemaMode,
     activeTrip,
     enterCinemaMode,
@@ -1790,18 +1817,50 @@ export default function App() {
 
   const handleOpenLaunchHub = useCallback(() => {
     controller.pause();
-    setCityVeinsActive(false);
+    setSpatialMode('day');
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
     setSidebarOpen(false);
     setShowLaunchHub(true);
   }, [controller]);
 
-  // Reset City Veins cache when a different timeline dataset is loaded
+  // Reset City Veins & Globe Atlas caches when a different timeline dataset is loaded
   useEffect(() => {
-    setCityVeinsActive(false);
+    setSpatialMode('day');
     setCityVeinsNetwork(null);
     setCityVeinsTimeframe('all');
     setCityVeinsModeFilter('all');
+    setGlobeAtlas(null);
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
   }, [summaryIndex]);
+
+  // Lazy Life Constellation & Geodesic Arc Atlas builder (runs in Web Worker once per dataset)
+  const requestGlobeAtlas = useCallback(() => {
+    if (!summaryIndex) return;
+    const seq = ++globeAtlasFetchSeqRef.current;
+    setGlobeAtlasLoading(true);
+    void getGlobeAtlas(userDaysMetaRef.current.placeNicknames)
+      .then((atlas) => {
+        if (seq !== globeAtlasFetchSeqRef.current) return;
+        if (atlas) {
+          setGlobeAtlas(atlas);
+        }
+      })
+      .catch((err) => {
+        if (seq !== globeAtlasFetchSeqRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to chart Earth Globe constellation.';
+        pushToast('error', 'Globe Atlas error', msg);
+      })
+      .finally(() => {
+        if (seq === globeAtlasFetchSeqRef.current) {
+          setGlobeAtlasLoading(false);
+        }
+      });
+  }, [summaryIndex, getGlobeAtlas, pushToast]);
 
   // Lazy City Veins aggregation in Web Worker ONLY while City Veins is active
   useEffect(() => {
@@ -1895,12 +1954,14 @@ export default function App() {
     setSidebarOpen(false);
     setVisualsSheetOpen(false);
     setToolsSheetOpen(false);
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
     setCityVeinsPlaying(true);
-    setCityVeinsActive(true);
+    setSpatialMode('veins');
   }, [controller, summaryIndex, pushToast]);
 
   const handleExitCityVeins = useCallback(() => {
-    setCityVeinsActive(false);
+    setSpatialMode('day');
   }, []);
 
   const handleToggleCityVeins = useCallback(() => {
@@ -1910,6 +1971,117 @@ export default function App() {
       handleEnterCityVeins();
     }
   }, [cityVeinsActive, handleEnterCityVeins, handleExitCityVeins]);
+
+  // v4.3.0: Mutually exclusive 3D Earth Globe mode & 2-Phase Orbital Dive handlers
+  const handleEnterGlobeMode = useCallback(() => {
+    controller.pause();
+    setCinemaMode(false);
+    setShowHeatmap(false);
+    setSidebarOpen(false);
+    setVisualsSheetOpen(false);
+    setToolsSheetOpen(false);
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
+    setGlobeAutoSpin(true);
+    setSpatialMode('globe');
+    if (summaryIndex && !globeAtlas) {
+      requestGlobeAtlas();
+    }
+  }, [controller, summaryIndex, globeAtlas, requestGlobeAtlas]);
+
+  const handleExitGlobeMode = useCallback(() => {
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
+    setSpatialMode('day');
+  }, []);
+
+  const handleToggleGlobeMode = useCallback(() => {
+    if (globeModeActive) {
+      handleExitGlobeMode();
+    } else {
+      handleEnterGlobeMode();
+    }
+  }, [globeModeActive, handleEnterGlobeMode, handleExitGlobeMode]);
+
+  const handlePauseGlobeAutoSpin = useCallback(() => {
+    setGlobeAutoSpin(false);
+  }, []);
+
+  const handleDiveToCurrentDay = useCallback(() => {
+    if (!activeTrip) {
+      handleExitGlobeMode();
+      return;
+    }
+    setSelectedGlobePin(null);
+    setGlobeAutoSpin(false);
+    const seq = ++orbitalDiveSeqRef.current;
+    setOrbitalDiveRequest({ seq, trip: activeTrip, autoPlay: false });
+  }, [activeTrip, handleExitGlobeMode]);
+
+  const handleDiveToDay = useCallback(
+    async (dayId: string, autoPlay: boolean) => {
+      setSelectedGlobePin(null);
+      setGlobeAutoSpin(false);
+
+      let targetTrip: Trip | null =
+        activeTrip && activeTrip.id === dayId ? activeTrip : null;
+
+      if (!targetTrip) {
+        const reqSeq = ++tripFetchSeqRef.current;
+        setIsLoadingTrip(true);
+        try {
+          const loaded = await getTrip(dayId, 'DAY');
+          if (reqSeq !== tripFetchSeqRef.current || !loaded) return;
+          const resolvedTitle = resolveDayTitle(userDaysMetaRef.current, {
+            ...loaded,
+            viewMode: 'DAY',
+          });
+          targetTrip =
+            resolvedTitle === loaded.title
+              ? loaded
+              : { ...loaded, title: resolvedTitle };
+          setViewMode('DAY');
+          setActiveTrip(targetTrip);
+          setSelectedTripId(targetTrip.id);
+          setAutoPlayOnReady(false);
+          controller.loadTrip(targetTrip, false);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to load day for dive.';
+          pushToast('error', 'Orbital Dive failed', msg);
+          return;
+        } finally {
+          if (reqSeq === tripFetchSeqRef.current) {
+            setIsLoadingTrip(false);
+          }
+        }
+      }
+
+      if (!targetTrip) return;
+      const seq = ++orbitalDiveSeqRef.current;
+      setOrbitalDiveRequest({ seq, trip: targetTrip, autoPlay });
+    },
+    [activeTrip, getTrip, controller, pushToast]
+  );
+
+  const handleOrbitalDiveComplete = useCallback(
+    (info: { tripId: string; autoPlay: boolean }) => {
+      setOrbitalDiveRequest(null);
+      setSelectedGlobePin(null);
+      setSpatialMode('day');
+      setCameraMode('CHASE');
+      triggerSuccessPulse();
+      if (info.autoPlay) {
+        controller.play();
+      }
+    },
+    [controller]
+  );
+
+  const handleOrbitalDiveCancel = useCallback(() => {
+    setOrbitalDiveRequest(null);
+    setSpatialMode('day');
+    setCameraMode('FREE');
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1962,6 +2134,15 @@ export default function App() {
           handleExitCityVeins();
           return;
         }
+        if (globeModeActive) {
+          e.preventDefault();
+          if (selectedGlobePin) {
+            setSelectedGlobePin(null);
+          } else {
+            handleExitGlobeMode();
+          }
+          return;
+        }
       }
 
       if (cityVeinsActive && e.code === 'Space') {
@@ -1970,9 +2151,16 @@ export default function App() {
         return;
       }
 
+      if (globeModeActive && e.code === 'Space') {
+        e.preventDefault();
+        setGlobeAutoSpin((s) => !s);
+        return;
+      }
+
       if (
         !activeTrip ||
         cityVeinsActive ||
+        globeModeActive ||
         renderStudioOpen ||
         isPhotoModalOpen ||
         lightboxStack ||
@@ -2027,6 +2215,9 @@ export default function App() {
     handleCinemaPlayPause,
     cityVeinsActive,
     handleExitCityVeins,
+    globeModeActive,
+    selectedGlobePin,
+    handleExitGlobeMode,
   ]);
 
   // Subtle 3-second playback auto-dim for top-right action buttons
@@ -2086,6 +2277,9 @@ export default function App() {
   const handleToolsMenuAction = useCallback(
     (action: ToolsMenuActionId) => {
       switch (action) {
+        case 'EARTH_GLOBE':
+          handleEnterGlobeMode();
+          break;
         case 'CITY_VEINS':
           handleEnterCityVeins();
           break;
@@ -2119,6 +2313,7 @@ export default function App() {
       }
     },
     [
+      handleEnterGlobeMode,
       handleOpenRenderStudio,
       handleEnterCityVeins,
       handleOpenYearInMotion,
@@ -2160,6 +2355,21 @@ export default function App() {
     const localHours = (utcHours + liveLng / 15 + 24) % 24;
     return Number(localHours.toFixed(1));
   }, [liveTimestampMs, liveLng]);
+
+  const liveUtcHour = useMemo(() => {
+    const now = new Date();
+    return Number((now.getUTCHours() + now.getUTCMinutes() / 60).toFixed(1));
+  }, [globeModeActive, globeSolarUtcHour]);
+
+  const currentDayCompactLabel = useMemo(() => {
+    if (!activeTrip) return undefined;
+    const parts = activeTrip.dateKey.split('-');
+    if (parts.length !== 3) return activeTrip.dateKey;
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    return Number.isNaN(d.getTime())
+      ? activeTrip.dateKey
+      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }, [activeTrip]);
 
   // Sync Dynamic Ambient Soundscape with active playback, speed & solar phase
   useEffect(() => {
@@ -2274,6 +2484,17 @@ export default function App() {
         cityVeinsPlaybackMode={cityVeinsPlaybackMode}
         cityVeinsPlaying={cityVeinsPlaying}
         cityVeinsHeartbeatHour={cityVeinsHeartbeatHour}
+        globeModeActive={globeModeActive}
+        globeAtlas={globeAtlas}
+        globeAutoSpin={globeAutoSpin}
+        onPauseGlobeAutoSpin={handlePauseGlobeAutoSpin}
+        globeSolarUtcHour={globeSolarUtcHour}
+        selectedGlobePin={selectedGlobePin}
+        onSelectGlobePin={setSelectedGlobePin}
+        onRequestGlobeAtlas={requestGlobeAtlas}
+        orbitalDiveRequest={orbitalDiveRequest}
+        onOrbitalDiveComplete={handleOrbitalDiveComplete}
+        onOrbitalDiveCancel={handleOrbitalDiveCancel}
       />
 
       {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay */}
@@ -2284,6 +2505,7 @@ export default function App() {
         solar={liveSolar}
         enabled={
           Boolean(activeTrip) &&
+          !globeModeActive &&
           !showLaunchHub &&
           !isRenderActive &&
           effectiveSettings.graphics.volumetricMist
@@ -2298,6 +2520,7 @@ export default function App() {
         density={effectiveSettings.graphics.particleDensity}
         enabled={
           Boolean(activeTrip) &&
+          !globeModeActive &&
           !showLaunchHub &&
           !isRenderActive &&
           activeSeasonalEnabled
@@ -2410,8 +2633,11 @@ export default function App() {
           visualsOpen={visualsSheetOpen}
           toolsOpen={toolsSheetOpen}
           cityVeinsActive={cityVeinsActive}
+          globeModeActive={globeModeActive}
           onOpenDaySelector={() => {
-            if (cityVeinsActive) {
+            if (globeModeActive) {
+              handleExitGlobeMode();
+            } else if (cityVeinsActive) {
               handleExitCityVeins();
             } else {
               setSidebarOpen(true);
@@ -2475,6 +2701,8 @@ export default function App() {
         liveSolarPhase={liveSolar.phase}
         cityVeinsActive={cityVeinsActive}
         onToggleCityVeins={handleToggleCityVeins}
+        globeModeActive={globeModeActive}
+        onToggleGlobeMode={handleToggleGlobeMode}
         hasTimelineData={Boolean(summaryIndex)}
       />
 
@@ -2542,10 +2770,33 @@ export default function App() {
         visible={
           effectiveSettings.graphics.cockpitHud &&
           !cityVeinsActive &&
+          !globeModeActive &&
           !hudHidden &&
           !renderStudioOpen
         }
       />
+
+      {/* Minimal 3D Earth Globe & Life Constellation Dock (Replaces PlaybackDock ONLY in 'globe' mode) */}
+      {!hudHidden && !renderStudioOpen && globeModeActive && (
+        <GlobeAtlasDock
+          atlas={globeAtlas}
+          isLoading={globeAtlasLoading}
+          units={effectiveSettings.units}
+          autoSpin={globeAutoSpin}
+          onToggleAutoSpin={() => setGlobeAutoSpin((s) => !s)}
+          solarUtcHour={globeSolarUtcHour}
+          liveUtcHour={liveUtcHour}
+          onChangeSolarUtcHour={setGlobeSolarUtcHour}
+          selectedPin={selectedGlobePin}
+          onClearSelectedPin={() => setSelectedGlobePin(null)}
+          hasActiveTrip={Boolean(activeTrip)}
+          currentDayLabel={currentDayCompactLabel}
+          onDiveToCurrentDay={handleDiveToCurrentDay}
+          onDiveToDay={(dayId, autoPlay) => void handleDiveToDay(dayId, autoPlay)}
+          onExit={handleExitGlobeMode}
+          sidebarOpen={sidebarOpen}
+        />
+      )}
 
       {/* Minimal, Tactile City Veins Dock (Replaces PlaybackDock ONLY while City Veins is active) */}
       {!hudHidden && !renderStudioOpen && cityVeinsActive && (
@@ -2568,7 +2819,7 @@ export default function App() {
       )}
 
       {/* Calm, Focused Bottom Media Playback Dock */}
-      {!hudHidden && !renderStudioOpen && !cityVeinsActive && (
+      {!hudHidden && !renderStudioOpen && !cityVeinsActive && !globeModeActive && (
         <PlaybackDock
           trip={activeTrip}
           frame={frame}

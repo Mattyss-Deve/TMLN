@@ -105,6 +105,7 @@ export interface AppSettings {
   units: UnitSystem;
   mapStyle: MapStyleId;
   enable3D: boolean;
+  globeProjection: boolean; // Native MapLibre v6 3D Earth Globe projection (default ON)
   building3dMinZoom: number; // Deterministic 3D Building Zoom Cutoff (13.0 | 13.4 | 13.8)
   solarSync: boolean;
   hapticsEnabled: boolean;
@@ -764,6 +765,56 @@ export interface CityVeinsNetworkResult {
   pulseCount: number;
 }
 
+export type SpatialViewMode = 'day' | 'veins' | 'globe';
+
+export interface GlobeAtlasDayRef {
+  id: string;
+  dateKey: string;
+  title: string;
+  distanceM: number;
+  visitCount: number;
+  startLat: number;
+  startLng: number;
+}
+
+export interface GlobeAtlasPin {
+  id: string;
+  name: string;
+  lng: number;
+  lat: number;
+  dayCount: number;
+  totalKm: number;
+  lastVisitedDate: string;
+  dayIds: string[];
+  days: GlobeAtlasDayRef[];
+  weight: number; // 0.2..1.0 logarithmic weight
+}
+
+export interface GlobeAtlasArc {
+  id: string;
+  fromPinId: string;
+  toPinId: string;
+  fromName: string;
+  toName: string;
+  isFlight: boolean;
+  distanceKm: number;
+  count: number;
+  weight: number; // 0.2..1.0 logarithmic weight
+}
+
+export interface GlobeAtlasResult {
+  datasetKey: string;
+  pins: GlobeAtlasPin[];
+  arcs: GlobeAtlasArc[];
+  pinsGeoJson: GeoJSON.FeatureCollection;
+  arcsGeoJson: GeoJSON.FeatureCollection;
+  totalPlaces: number;
+  totalDays: number;
+  totalKm: number;
+  farthestKmFromHome: number;
+  homeCentroid: [number, number]; // [lng, lat]
+}
+
 export type WorkerRequest =
   | { id: number; type: 'PARSE_FILE'; file: File }
   | { id: number; type: 'PARSE_TEXT'; text: string }
@@ -790,6 +841,11 @@ export type WorkerRequest =
     }
   | {
       id: number;
+      type: 'GET_GLOBE_ATLAS';
+      placeNicknames?: Record<string, string>;
+    }
+  | {
+      id: number;
       type: 'MATCH_CORRIDORS';
       tripId: string;
       viewMode: TimelineViewMode;
@@ -809,6 +865,7 @@ export type WorkerResponse =
   | { id: number; type: 'FUSION_INDEX_DATA'; days: TimelineFusionDay[] }
   | { id: number; type: 'HEATMAP_DATA'; geojson: GeoJSON.FeatureCollection }
   | { id: number; type: 'CITY_VEINS_DATA'; network: CityVeinsNetworkResult }
+  | { id: number; type: 'GLOBE_ATLAS_DATA'; atlas: GlobeAtlasResult }
   | { id: number; type: 'CORRIDOR_MATCHES_DATA'; result: CorridorMatchResult }
   | { id: number; type: 'ERROR'; message: string };
 

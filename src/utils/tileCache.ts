@@ -1756,3 +1756,184 @@ export async function precacheCorridorTiles(
     options.signal?.removeEventListener('abort', onParentAbort);
   }
 }
+
+export const GLOBE_OVERVIEW_ZOOMS: readonly number[] = [0, 1, 2] as const;
+
+/**
+ * Computes all 21 global overview tiles (`z = 0`: 1, `z = 1`: 4, `z = 2`: 16)
+ * covering 100% of the 3D Earth sphere so orbital globe rotation never flashes
+ * blank oceans or continents.
+ */
+export function computeGlobeOverviewTileCoords(): TileCoord[] {
+  const coords: TileCoord[] = [];
+  for (const z of GLOBE_OVERVIEW_ZOOMS) {
+    const n = 1 << z;
+    for (let x = 0; x < n; x++) {
+      for (let y = 0; y < n; y++) {
+        coords.push({ z, x, y });
+      }
+    }
+  }
+  return coords;
+}
+
+const warmedGlobeOverviewKeys = new Set<string>();
+
+export function resetGlobeOverviewWarmupCache(): void {
+  warmedGlobeOverviewKeys.clear();
+}
+
+export interface PrecacheGlobeOverviewOptions {
+  mapStyle?: MapStyleId;
+  map?: StyleInspectableMap;
+  liveTemplates?: string[];
+  fetchFn?: typeof fetch;
+  cacheStorage?: CacheStorage;
+  ramCache?: RamTileCache;
+  maxRamEntries?: number;
+  concurrency?: number;
+  signal?: AbortSignal;
+  force?: boolean;
+}
+
+/**
+ * Pre-warms all `z = 0`, `z = 1`, and `z = 2` global overview tiles (`21` tiny
+ * tiles per source) into L1 `RAM_TILE_LRU` + L2 `CacheStorage` once when
+ * entering Orbital Globe mode so spinning the 3D Earth is 100% instant.
+ */
+export async function precacheGlobeOverviewTiles(
+  styleSources?: Record<string, unknown>,
+  options: PrecacheGlobeOverviewOptions = {}
+): Promise<{
+  total: number;
+  cachedHits: number;
+  downloaded: number;
+  skipped: boolean;
+}> {
+  const fetchFn =
+    options.fetchFn ??
+    (typeof window !== 'undefined' && typeof window.fetch === 'function'
+      ? window.fetch.bind(window)
+      : fetch);
+  const cacheStorage =
+    options.cacheStorage ??
+    (typeof window !== 'undefined' && 'caches' in window ? window.caches : undefined);
+  const ramCache = options.ramCache ?? RAM_TILE_LRU;
+  const maxRamEntries = options.maxRamEntries ?? MAX_RAM_TILE_ENTRIES;
+  const mapStyle = options.mapStyle ?? 'DARK';
+
+  if (options.signal?.aborted) {
+    return { total: 0, cachedHits: 0, downloaded: 0, skipped: true };
+  }
+
+  let resolvedLiveTemplates = options.liveTemplates;
+  if (options.map && (!resolvedLiveTemplates || resolvedLiveTemplates.length === 0)) {
+    resolvedLiveTemplates = extractLiveStyleTileTemplates(options.map);
+  }
+
+  const effectiveSources =
+    styleSources ??
+    (options.map?.getStyle?.()?.sources as Record<string, unknown> | undefined);
+
+  const templates = await resolveStyleTileTemplates(
+    mapStyle,
+    effectiveSources,
+    fetchFn,
+    options.signal,
+    resolvedLiveTemplates
+  );
+
+  if (templates.length === 0 || options.signal?.aborted) {
+    return { total: 0, cachedHits: 0, downloaded: 0, skipped: true };
+  }
+
+  const warmKey = templates.slice().sort().join('|');
+  const isDefaultRam = ramCache === RAM_TILE_LRU;
+  if (!options.force && isDefaultRam && warmedGlobeOverviewKeys.has(warmKey)) {
+    return {
+      total: templates.length * 21,
+      cachedHits: templates.length * 21,
+      downloaded: 0,
+      skipped: true,
+    };
+  }
+
+  const coords = computeGlobeOverviewTileCoords();
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (let t = 0; t < coords.length; t++) {
+    for (let s = 0; s < templates.length; s++) {
+      const u = formatTileUrl(templates[s], coords[t]);
+      if (!seen.has(u)) {
+        seen.add(u);
+        urls.push(u);
+      }
+    }
+  }
+
+  const cache = cacheStorage
+    ? await cacheStorage.open(TILE_CACHE_NAME).catch(() => null)
+    : null;
+
+  let cachedHits = 0;
+  let downloaded = 0;
+  let cursor = 0;
+  const workerCount = Math.min(Math.max(1, options.concurrency ?? 8), urls.length);
+
+  const worker = async () => {
+    while (!options.signal?.aborted) {
+      const idx = cursor++;
+      if (idx >= urls.length) return;
+      const url = urls[idx];
+      try {
+        if (ramCache.has(url)) {
+          getRamTile(url, ramCache);
+          cachedHits += 1;
+          continue;
+        }
+        if (cache) {
+          const hit = await cache.match(url).catch(() => undefined);
+          if (hit) {
+            const buf = await hit.arrayBuffer();
+            if (buf.byteLength > 0) {
+              setRamTile(url, buf, maxRamEntries, ramCache);
+              cachedHits += 1;
+              continue;
+            }
+          }
+        }
+        const res = await fetchFn(url, { signal: options.signal });
+        if (res && res.ok && res.status !== 204) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > 0) {
+            setRamTile(url, buf, maxRamEntries, ramCache);
+            if (cache) {
+              const headers = new Headers();
+              const cc = res.headers?.get?.('cache-control');
+              if (cc) headers.set('cache-control', cc);
+              void cache
+                .put(url, new Response(buf.slice(0), { status: res.status, headers }))
+                .catch(() => {});
+            }
+            downloaded += 1;
+          }
+        }
+      } catch {
+        // Non-critical globe tile pre-warm error
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  if (isDefaultRam && cachedHits + downloaded >= urls.length) {
+    warmedGlobeOverviewKeys.add(warmKey);
+  }
+
+  return {
+    total: urls.length,
+    cachedHits,
+    downloaded,
+    skipped: false,
+  };
+}

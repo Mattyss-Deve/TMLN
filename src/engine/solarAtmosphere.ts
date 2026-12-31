@@ -30,6 +30,111 @@ export interface SolarSkySpec {
   'atmosphere-blend': number;
 }
 
+export interface GlobeAtmosphereStyleSpec {
+  spaceColor: string;
+  limbColor: string;
+  limbOuterColor: string;
+}
+
+/**
+ * Pure GPU zoom-interpolated Rayleigh atmosphere blend for MapLibre v6 3D Globe:
+ * Full glowing planetary rim suspended in space (`z <= 5.5`), melting cleanly
+ * into street-level horizon mist (`z >= 7.5`).
+ */
+export const GLOBE_ATMOSPHERE_BLEND_EXPRESSION: maplibregl.ExpressionSpecification = [
+  'interpolate',
+  ['linear'],
+  ['zoom'],
+  0,
+  1,
+  5.5,
+  0.9,
+  7.5,
+  0,
+];
+
+/**
+ * Returns style-harmonized orbital space backdrop & Rayleigh atmospheric limb
+ * colors for MapLibre v6 3D Globe projection.
+ */
+export function getGlobeAtmosphereSpec(
+  mapStyle: MapStyleId
+): GlobeAtmosphereStyleSpec {
+  switch (mapStyle) {
+    case 'DARK':
+    case 'lidar':
+      return {
+        spaceColor: '#03050A',
+        limbColor: '#1D3C6E',
+        limbOuterColor: '#1D3C6E',
+      };
+    case 'clay':
+      return {
+        spaceColor: '#121316',
+        limbColor: '#DFD8CC',
+        limbOuterColor: '#DFD8CC',
+      };
+    case 'SATELLITE':
+      return {
+        spaceColor: '#030509',
+        limbColor: '#4B8BE0',
+        limbOuterColor: '#4B8BE0',
+      };
+    case 'DAYLIGHT':
+    case 'DYNAMIC':
+    default:
+      return {
+        spaceColor: '#04060B',
+        limbColor: '#3B82D6',
+        limbOuterColor: '#7AB8F5',
+      };
+  }
+}
+
+/**
+ * Enhances a street-level `SolarAtmospherePalette.sky` with MapLibre v6's native
+ * 3D Globe atmospheric rim & zoom-interpolated space-to-horizon transition when
+ * `globeProjection` is enabled (ZERO offscreen FBOs, `map.setSky` ONLY).
+ */
+export function buildGlobeAwareSkySpec(
+  palette: SolarAtmospherePalette,
+  globeProjection: boolean
+): maplibregl.SkySpecification {
+  if (!globeProjection) {
+    return palette.sky;
+  }
+  const atmo = getGlobeAtmosphereSpec(palette.style);
+  return {
+    'sky-color': [
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      0,
+      atmo.spaceColor,
+      5.5,
+      atmo.spaceColor,
+      7.5,
+      palette.sky['sky-color'],
+    ] as maplibregl.ExpressionSpecification,
+    'sky-horizon-blend': palette.sky['sky-horizon-blend'],
+    'horizon-color': [
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      0,
+      atmo.limbColor,
+      5.5,
+      atmo.limbOuterColor,
+      7.5,
+      palette.sky['horizon-color'],
+    ] as maplibregl.ExpressionSpecification,
+    'horizon-fog-blend': palette.sky['horizon-fog-blend'],
+    'fog-color': palette.sky['fog-color'],
+    'fog-ground-blend': palette.sky['fog-ground-blend'],
+    'atmosphere-blend': GLOBE_ATMOSPHERE_BLEND_EXPRESSION,
+  };
+}
+
 export interface SolarAtmospherePalette {
   style: MapStyleId;
   elevationDeg: number;
@@ -1042,7 +1147,12 @@ export function applySolarAtmospherePaletteToMap(
   map: maplibregl.Map,
   palette: SolarAtmospherePalette,
   reg: UnifiedBaseLayerRegistry,
-  options: { waterReflections?: boolean; enable3D?: boolean; applyPoiVisibility?: boolean } = {}
+  options: {
+    waterReflections?: boolean;
+    enable3D?: boolean;
+    applyPoiVisibility?: boolean;
+    globeProjection?: boolean;
+  } = {}
 ): void {
   const safePaint = (id: string, prop: string, val: unknown) => {
     if (!map.getLayer(id)) return;
@@ -1062,10 +1172,14 @@ export function applySolarAtmospherePaletteToMap(
     // Ignore transient light update errors
   }
 
-  // 2. Native MapLibre GPU Sky + Horizon Fog (`map.setSky` ONLY — NEVER `setFog`)
+  // 2. Native MapLibre GPU Sky + Horizon Fog / 3D Globe Atmospheric Rim (`map.setSky` ONLY — NEVER `setFog`)
   try {
     if (typeof map.setSky === 'function') {
-      map.setSky(palette.sky);
+      const skySpec =
+        options.globeProjection === true
+          ? buildGlobeAwareSkySpec(palette, true)
+          : palette.sky;
+      map.setSky(skySpec);
     }
   } catch {
     // Ignore environments without sky support

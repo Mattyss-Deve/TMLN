@@ -7,6 +7,7 @@ import {
   Eye,
   Gauge,
   Ghost,
+  Globe,
   Hand,
   Landmark,
   Layers,
@@ -346,6 +347,8 @@ interface MapVisualsSheetProps {
   liveSolarPhase?: SolarPhase;
   cityVeinsActive?: boolean;
   onToggleCityVeins?: () => void;
+  globeModeActive?: boolean;
+  onToggleGlobeMode?: () => void;
   hasTimelineData?: boolean;
 }
 
@@ -366,6 +369,8 @@ export function MapVisualsSheet({
   liveSolarPhase = 'Daylight',
   cityVeinsActive = false,
   onToggleCityVeins,
+  globeModeActive = false,
+  onToggleGlobeMode,
   hasTimelineData = false,
 }: MapVisualsSheetProps) {
   useEffect(() => {
@@ -590,10 +595,10 @@ export function MapVisualsSheet({
             )}
           </section>
 
-          {/* 2. Perspective Segmented Control */}
-          <section className="space-y-2">
+          {/* 2. Perspective & Projection */}
+          <section className="space-y-2.5">
             <div className="text-[12px] font-medium text-[#9CA3AF]">
-              Perspective
+              Perspective &amp; Projection
             </div>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-[12px] bg-[#181B20] border border-white/[0.08]">
               {PERSPECTIVE_OPTIONS.map((opt) => {
@@ -629,6 +634,59 @@ export function MapVisualsSheet({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Globe Projection Toggle + 3D Earth Globe Launch */}
+            <div className="px-3 py-2.5 rounded-[12px] bg-[#181B20] border border-white/[0.08] space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe
+                    className={`w-4 h-4 shrink-0 ${
+                      settings.globeProjection ? 'text-[#38BDF8]' : 'text-[#9CA3AF]'
+                    }`}
+                    strokeWidth={1.5}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-[#F4F5F7]">
+                      Globe Projection
+                    </div>
+                    <div className="text-[11px] text-[#6B7280] truncate">
+                      Curved 3D Earth when zoomed out past z5.5
+                    </div>
+                  </div>
+                </div>
+                <SheetToggle
+                  checked={settings.globeProjection ?? true}
+                  onChange={() =>
+                    onUpdateSettings({
+                      globeProjection: !(settings.globeProjection ?? true),
+                    })
+                  }
+                  ariaLabel="Toggle 3D Globe Projection"
+                />
+              </div>
+
+              {onToggleGlobeMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleGlobeMode();
+                    if (!globeModeActive) {
+                      onClose();
+                    }
+                  }}
+                  className={`w-full py-2 px-3 rounded-[9px] flex items-center justify-center gap-2 text-[12px] font-medium transition-colors border ${
+                    globeModeActive
+                      ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
+                      : 'bg-[#111317] hover:bg-[#21252C] border-white/[0.10] text-[#F4F5F7]'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 text-[#38BDF8]" strokeWidth={1.5} />
+                  <span>
+                    {globeModeActive ? 'Exit 3D Earth Globe' : 'Launch 3D Earth Globe'}
+                  </span>
+                </button>
+              )}
             </div>
           </section>
 

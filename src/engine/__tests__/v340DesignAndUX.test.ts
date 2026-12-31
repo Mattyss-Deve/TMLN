@@ -27,7 +27,7 @@ import { APP_VERSION, DEFAULT_SETTINGS } from '../../utils/settings';
 
 describe('ChronoMap v3.4.0 — Unconditional Feature Access & Zero Watermarks', () => {
   it('bumps APP_VERSION to v4.2.0 and unlocks 100% of features without trial lockouts or watermarks', () => {
-    expect(APP_VERSION).toBe('v4.2.0');
+    expect(APP_VERSION).toBe('v4.3.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.canExport4K).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.watermarkRequired).toBe(false);
@@ -190,6 +190,7 @@ describe('ChronoMap v3.4.0 — MapVisualsSheet & ToolsMenuSheet State Transition
 
   it('exposes clearly labeled ToolsMenuSheet capabilities and gates trip-only actions cleanly', () => {
     expect(PRIMARY_TOOLS_ITEMS.map((i) => i.id)).toEqual([
+      'EARTH_GLOBE',
       'CITY_VEINS',
       'RENDER_STUDIO',
       'YEAR_IN_MOTION',
@@ -203,13 +204,15 @@ describe('ChronoMap v3.4.0 — MapVisualsSheet & ToolsMenuSheet State Transition
     }
 
     const withTrip = getEnabledToolActions(true);
+    expect(withTrip).toContain('EARTH_GLOBE');
     expect(withTrip).toContain('CITY_VEINS');
     expect(withTrip).toContain('RENDER_STUDIO');
-    expect(withTrip).toHaveLength(6);
+    expect(withTrip).toHaveLength(7);
 
     const withoutTrip = getEnabledToolActions(false);
     expect(withoutTrip).not.toContain('RENDER_STUDIO');
     expect(withoutTrip).toEqual([
+      'EARTH_GLOBE',
       'CITY_VEINS',
       'YEAR_IN_MOTION',
       'PRINT_STUDIO',

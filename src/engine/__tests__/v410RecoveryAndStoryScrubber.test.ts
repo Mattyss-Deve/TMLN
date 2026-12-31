@@ -258,7 +258,7 @@ function buildBusyMorningPlusHomeDay(): Trip {
 
 describe('ChronoMap v4.1.0 — Story-Time Non-Linear Timeline Mapper (`timelineMapper`)', () => {
   it('trims 12h trailing home stay, gives >= 8% width to every morning leg, compresses stops <= 22%, and round-trips storyProgress <-> wallTimeMs monotonically', () => {
-    expect(APP_VERSION).toBe('v4.2.0');
+    expect(APP_VERSION).toBe('v4.3.0');
     expect(DEFAULT_SETTINGS.timelineScaleMode).toBe('story');
     expect(STORY_STOP_NODE_WIDTH).toBeCloseTo(0.035, 5);
     expect(STORY_MAX_STOPS_TOTAL_WIDTH).toBeCloseTo(0.22, 5);

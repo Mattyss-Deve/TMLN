@@ -23,6 +23,7 @@ interface TelemetryHUDProps {
   visualsOpen: boolean;
   toolsOpen: boolean;
   cityVeinsActive?: boolean;
+  globeModeActive?: boolean;
   onOpenDaySelector: () => void;
   onOpenVisuals: () => void;
   onOpenTools: () => void;
@@ -51,6 +52,7 @@ export function TelemetryHUD({
   visualsOpen,
   toolsOpen,
   cityVeinsActive = false,
+  globeModeActive = false,
   onOpenDaySelector,
   onOpenVisuals,
   onOpenTools,
@@ -60,6 +62,8 @@ export function TelemetryHUD({
   const isMoving = Boolean(frame && frame.mode !== 'STILL' && frame.speedKmh >= 1.5);
   const showGhostPill = Boolean(ghostMode !== 'OFF' && frame?.ghostActive);
   const showStagingPill = Boolean(staging.active);
+
+  const isSpecialMode = cityVeinsActive || globeModeActive;
 
   return (
     <div className="pt-2.5 flex items-center justify-between gap-2 min-w-0 select-none">
@@ -73,23 +77,29 @@ export function TelemetryHUD({
           border: '1px solid rgba(255, 255, 255, 0.10)',
         }}
         title={
-          cityVeinsActive
+          isSpecialMode
             ? 'Back to Single-Day Replay'
             : 'Open Day & Journey Selector'
         }
         aria-label={
-          cityVeinsActive
+          isSpecialMode
             ? 'Back to Single-Day Replay'
             : 'Open Day Selector'
         }
       >
-        {cityVeinsActive ? (
+        {isSpecialMode ? (
           <ArrowLeft className="w-4 h-4 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
         ) : (
           <List className="w-4 h-4 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
         )}
         <span className="text-[13px] font-medium text-[#F4F5F7] truncate tabular-nums">
-          {cityVeinsActive ? (
+          {globeModeActive ? (
+            <>
+              <span>Earth Globe</span>
+              <span className="text-[#6B7280] mx-1.5">·</span>
+              <span className="text-[#9CA3AF]">Atlas</span>
+            </>
+          ) : cityVeinsActive ? (
             <>
               <span>City Veins</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
@@ -107,7 +117,7 @@ export function TelemetryHUD({
             </>
           )}
         </span>
-        {!cityVeinsActive && isMoving && frame && (
+        {!isSpecialMode && isMoving && frame && (
           <span className="hidden xs:inline-flex sm:inline-flex items-baseline gap-0.5 text-[12px] text-[#9CA3AF] tabular-nums shrink-0 pl-1 border-l border-white/[0.10]">
             <span className="font-mono text-[#D1D5DB]">
               {formatSpeed(frame.speedKmh, units)}

@@ -96,7 +96,7 @@ function createMockCacheStorage() {
 
 describe('ChronoMap v3.6.0 — Bulletproof Zero-Neuter Tile Cache & Retry Stability', () => {
   it('stores immutable Uint8Array copies (capacity 2400) and keeps cached buffer intact after transferring returned ArrayBuffer', async () => {
-    expect(APP_VERSION).toBe('v4.2.0');
+    expect(APP_VERSION).toBe('v4.3.0');
     expect(MAX_RAM_TILE_ENTRIES).toBe(2400);
     expect(PROTOCOL_RETRY_BACKOFF_MS).toBe(180);
     expect(OPENFREEMAP_VECTOR_MAXZOOM).toBe(14);

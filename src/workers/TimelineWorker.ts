@@ -4,6 +4,7 @@ import type {
   CityVeinsNetworkResult,
   CityVeinsTimeframe,
   CorridorMatchResult,
+  GlobeAtlasResult,
   TimelineFusionDay,
   TimelineSummaryIndex,
   TimelineViewMode,
@@ -33,6 +34,7 @@ interface PendingEntry {
     | 'GET_FUSION_INDEX'
     | 'GET_HEATMAP'
     | 'GET_CITY_VEINS'
+    | 'GET_GLOBE_ATLAS'
     | 'MATCH_CORRIDORS';
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -85,6 +87,8 @@ export class TimelineWorkerClient {
           entry.resolve(msg.geojson);
         } else if (msg.type === 'CITY_VEINS_DATA') {
           entry.resolve(msg.network);
+        } else if (msg.type === 'GLOBE_ATLAS_DATA') {
+          entry.resolve(msg.atlas);
         } else if (msg.type === 'CORRIDOR_MATCHES_DATA') {
           entry.resolve(msg.result);
         } else if (msg.type === 'ERROR') {
@@ -212,6 +216,16 @@ export class TimelineWorkerClient {
     return this.dispatch<CityVeinsNetworkResult>(
       { id, type: 'GET_CITY_VEINS', timeframe, modeFilter },
       'GET_CITY_VEINS'
+    );
+  }
+
+  public getGlobeAtlas(
+    placeNicknames?: Record<string, string>
+  ): Promise<GlobeAtlasResult> {
+    const id = this.nextRequestId++;
+    return this.dispatch<GlobeAtlasResult>(
+      { id, type: 'GET_GLOBE_ATLAS', placeNicknames },
+      'GET_GLOBE_ATLAS'
     );
   }
 
@@ -383,6 +397,16 @@ export function useTimelineWorker() {
     []
   );
 
+  const getGlobeAtlas = useCallback(
+    async (
+      placeNicknames?: Record<string, string>
+    ): Promise<GlobeAtlasResult | null> => {
+      if (!clientRef.current) return null;
+      return clientRef.current.getGlobeAtlas(placeNicknames);
+    },
+    []
+  );
+
   const matchCorridors = useCallback(
     async (
       tripId: string,
@@ -418,6 +442,7 @@ export function useTimelineWorker() {
     getFusionIndex,
     getHeatmap,
     getCityVeins,
+    getGlobeAtlas,
     matchCorridors,
     cancel,
   };

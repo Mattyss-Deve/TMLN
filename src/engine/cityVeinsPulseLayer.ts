@@ -461,6 +461,10 @@ export class CityVeinsPulseWebGLLayer implements maplibregl.CustomLayerInterface
     if (!this.active || this.contextLost || !this.program || this.pulseCount <= 0) {
       return;
     }
+    // Street-level Mercator custom WebGL guard: never draw distorted artifacts on curved 3D Earth
+    if (this.map && typeof this.map.getZoom === 'function' && this.map.getZoom() < 7.2) {
+      return;
+    }
 
     const mainMatrix =
       options &&

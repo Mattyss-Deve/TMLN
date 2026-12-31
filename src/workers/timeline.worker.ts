@@ -21,6 +21,11 @@ import {
   buildCityVeinsFromTrips,
   clearCityVeinsCache,
 } from './cityVeinsBuilder';
+import {
+  buildGlobeAtlasFromBinaryArchive,
+  buildGlobeAtlasFromTrips,
+  clearGlobeAtlasCache,
+} from './globeAtlasBuilder';
 import { matchRecurringCorridors } from './corridorMatcher';
 import { parseTimelineText } from './timelineParser';
 
@@ -283,6 +288,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       cachedHeatmapGeoJson = { type: 'FeatureCollection', features: [] };
       datasetRevision++;
       clearCityVeinsCache();
+      clearGlobeAtlasCache();
 
       const index = archive.buildSummaryIndex();
       const firstDateKey = archive.toc[0]?.dateKey ?? null;
@@ -459,6 +465,26 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     return;
   }
 
+  if (req.type === 'GET_GLOBE_ATLAS') {
+    const datasetKey = `ds-${datasetRevision}`;
+    const atlas = activeBinaryArchive
+      ? buildGlobeAtlasFromBinaryArchive(activeBinaryArchive, {
+          datasetKey,
+          placeNicknames: req.placeNicknames,
+        })
+      : buildGlobeAtlasFromTrips(dayTripCache.values(), {
+          datasetKey,
+          placeNicknames: req.placeNicknames,
+        });
+    const response: WorkerResponse = {
+      id: req.id,
+      type: 'GLOBE_ATLAS_DATA',
+      atlas,
+    };
+    self.postMessage(response);
+    return;
+  }
+
   if (req.type === 'MATCH_CORRIDORS') {
     if (activeBinaryArchive) {
       const targetTrip = getBinaryDayTrip(req.tripId);
@@ -569,6 +595,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           dayTripCache = new Map();
           journeyTripCache = new Map();
           cachedHeatmapGeoJson = { type: 'FeatureCollection', features: [] };
+          datasetRevision++;
+          clearCityVeinsCache();
+          clearGlobeAtlasCache();
 
           const index = archive.buildSummaryIndex();
           const firstDateKey = archive.toc[0]?.dateKey ?? null;
@@ -603,6 +632,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     cachedHeatmapGeoJson = result.heatmapGeoJson;
     datasetRevision++;
     clearCityVeinsCache();
+    clearGlobeAtlasCache();
 
     const initialViewMode: TimelineViewMode =
       result.dayTrips.length > 0 ? 'DAY' : 'JOURNEY';

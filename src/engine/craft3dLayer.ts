@@ -1107,6 +1107,10 @@ export class Craft3DWebGLLayer implements maplibregl.CustomLayerInterface {
 
     const zoom =
       this.map && typeof this.map.getZoom === 'function' ? this.map.getZoom() : 15.0;
+    // Street-level Mercator custom WebGL guard: never draw distorted artifacts on curved 3D Earth
+    if (this.map && typeof this.map.getZoom === 'function' && zoom < 7.2) {
+      return;
+    }
     const isNightHeadlights =
       p.mapStyle === 'DARK' ||
       p.mapStyle === 'lidar' ||

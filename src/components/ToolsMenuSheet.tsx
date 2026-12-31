@@ -7,6 +7,7 @@ import {
   Clapperboard,
   Film,
   Frame,
+  Globe,
   Home,
   Image as ImageIcon,
   LayoutGrid,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 
 export type ToolsMenuActionId =
+  | 'EARTH_GLOBE'
   | 'CITY_VEINS'
   | 'RENDER_STUDIO'
   | 'YEAR_IN_MOTION'
@@ -36,6 +38,11 @@ export interface ToolsMenuItemMeta {
 }
 
 export const PRIMARY_TOOLS_ITEMS: readonly ToolsMenuItemMeta[] = [
+  {
+    id: 'EARTH_GLOBE',
+    title: 'Earth Globe & Atlas',
+    subtitle: '3D solar-lit planet, visited constellation & orbital dive',
+  },
   {
     id: 'CITY_VEINS',
     title: 'City Veins',
@@ -87,6 +94,8 @@ interface ToolsMenuSheetProps {
 function ToolRowIcon({ id }: { id: ToolsMenuActionId }) {
   const cls = 'w-4 h-4 text-[#D1D5DB] shrink-0';
   switch (id) {
+    case 'EARTH_GLOBE':
+      return <Globe className={cls} strokeWidth={1.5} />;
     case 'CITY_VEINS':
       return <Activity className={cls} strokeWidth={1.5} />;
     case 'RENDER_STUDIO':

@@ -112,7 +112,7 @@ function buildLinearTrip(params: {
 describe('ChronoMap v4.2.0 — City Veins Arterial Network Builder (`cityVeinsBuilder`)', () => {
   it('merges repeated trips over the same street into 1 weighted edge with accurate count, dominantMode & 24h hourBins', () => {
     clearCityVeinsCache();
-    expect(APP_VERSION).toBe('v4.2.0');
+    expect(APP_VERSION).toBe('v4.3.0');
 
     // 4 trips over the exact same ~160m Prague street (3 TRANSIT at 08:00, 1 WALKING at 18:00)
     // Plus small ~4m GPS jitter that still hashes into the same ~45m directional bucket
