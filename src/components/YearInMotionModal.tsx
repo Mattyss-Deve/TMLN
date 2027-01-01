@@ -21,9 +21,11 @@ import type {
   Trip,
   UnitSystem,
 } from '../types/timeline';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { formatDistance, formatHours } from '../utils/format';
 import { clamp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
 import { ACCENT_THEMES } from '../utils/settings';
+import { SegmentedControl } from './ui/SurfacePrimitives';
 import {
   getAudioStream,
   spatialFoleyEngine,
@@ -658,6 +660,29 @@ export function YearInMotionModal({
     [days, selectedTimeframe, favoriteSet]
   );
 
+  // Sync selectedTimeframe cleanly whenever loaded timeline years/months change
+  useEffect(() => {
+    if (
+      selectedTimeframe.kind === 'YEAR' &&
+      !timeframes.years.includes(selectedTimeframe.year)
+    ) {
+      setSelectedTimeframe(
+        timeframes.years[0]
+          ? { kind: 'YEAR', year: timeframes.years[0] }
+          : { kind: 'ALL_TIME' }
+      );
+    } else if (
+      selectedTimeframe.kind === 'MONTH' &&
+      !timeframes.months.includes(selectedTimeframe.yearMonth)
+    ) {
+      setSelectedTimeframe(
+        timeframes.years[0]
+          ? { kind: 'YEAR', year: timeframes.years[0] }
+          : { kind: 'ALL_TIME' }
+      );
+    }
+  }, [timeframes, selectedTimeframe]);
+
   // Cleanup tiles & audio when modal closes
   useEffect(() => {
     if (!isOpen) {
@@ -891,6 +916,44 @@ export function YearInMotionModal({
     audioMuted,
   ]);
 
+  // Instant canvas redraw when user scrubs slider or clicks a chapter while paused
+  useEffect(() => {
+    if (!isOpen || isPlaying || isExporting) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const previewW = aspect === '9:16' ? 540 : 960;
+    const previewH = aspect === '9:16' ? 960 : 540;
+    if (canvas.width !== previewW || canvas.height !== previewH) {
+      canvas.width = previewW;
+      canvas.height = previewH;
+    }
+    renderMontageCanvasFrame(
+      ctx,
+      previewW,
+      previewH,
+      plan,
+      loadedChapters,
+      combinedBounds,
+      tileBitmapsRef.current,
+      elapsedSec,
+      units,
+      accent.primary
+    );
+  }, [
+    isOpen,
+    isPlaying,
+    isExporting,
+    elapsedSec,
+    aspect,
+    plan,
+    loadedChapters,
+    combinedBounds,
+    units,
+    accent.primary,
+  ]);
+
   // Export 9:16 or 16:9 60s Montage Reel (with synchronized Spatial Foley audio bus)
   const handleExportMontage = useCallback(async () => {
     if (isExporting || loadedChapters.length === 0) return;
@@ -956,7 +1019,11 @@ export function YearInMotionModal({
       recorder = new MediaRecorder(stream, recOptions);
     } catch {
       stream = canvasStream;
-      recorder = new MediaRecorder(stream, recOptions);
+      try {
+        recorder = new MediaRecorder(stream, recOptions);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
     }
 
     const chunks: BlobPart[] = [];
@@ -964,9 +1031,22 @@ export function YearInMotionModal({
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
     };
     const stoppedPromise = new Promise<Blob>((resolve, reject) => {
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        fn();
+      };
       recorder.onstop = () =>
-        resolve(new Blob(chunks, { type: mimeType || (isMp4 ? 'video/mp4' : 'video/webm') }));
-      recorder.onerror = () => reject(new Error('Montage video encoder failed.'));
+        done(() =>
+          resolve(
+            new Blob(chunks, {
+              type: recorder.mimeType || mimeType || (isMp4 ? 'video/mp4' : 'video/webm'),
+            })
+          )
+        );
+      recorder.onerror = () =>
+        done(() => reject(new Error('Montage video encoder failed.')));
     });
 
     recorder.start(250);
@@ -1008,11 +1088,23 @@ export function YearInMotionModal({
       }
 
       if (recorder.state !== 'inactive') recorder.stop();
-      const blob = await stoppedPromise;
+      const blob = await Promise.race([
+        stoppedPromise,
+        new Promise<never>((_, reject) =>
+          window.setTimeout(
+            () => reject(new Error('Montage encoder timed out while finalizing.')),
+            8000
+          )
+        ),
+      ]);
 
       if (abort.signal.aborted) {
         onNotify('info', 'Export cancelled', 'Year-in-Motion export was stopped.');
         return;
+      }
+
+      if (!blob || blob.size === 0) {
+        throw new Error('Encoded montage was empty (0 bytes). Try again or switch aspect ratio.');
       }
 
       const ext = isMp4 ? 'mp4' : 'webm';
@@ -1102,48 +1194,56 @@ export function YearInMotionModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Film className="w-4 h-4 shrink-0" style={{ color: accent.primary }} />
+        <div
+          className={`px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 ${
+            isFullscreen ? 'safe-top-hud' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Film className="w-4 h-4 text-[#8B92A0] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-white truncate">
-                Year-in-Motion 60s Montage
+              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-[#F4F5F7] truncate">
+                Year in Motion
               </h2>
-              <p className="text-[11px] text-slate-400 truncate">
-                {plan.chapters.length} signature chapters · {plan.dateRangeLabel} ·{' '}
+              <p className="text-[11px] font-mono tabular-nums text-[#8B92A0] truncate">
+                {plan.chapters.length} chapters · {plan.dateRangeLabel} ·{' '}
                 {formatDistance(plan.totalTimeframeDistanceM, units)}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setIsFullscreen((v) => !v)}
-              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.08]"
+              className="w-9 h-9 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
               title={isFullscreen ? 'Exit fullscreen' : 'Play fullscreen'}
               aria-label={isFullscreen ? 'Exit fullscreen' : 'Play fullscreen'}
             >
               {isFullscreen ? (
-                <Minimize2 className="w-4 h-4" />
+                <Minimize2 className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
               ) : (
-                <Maximize2 className="w-4 h-4" />
+                <Maximize2 className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
               )}
             </button>
             <button
               type="button"
               disabled={isExporting}
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] disabled:opacity-40"
+              className="w-9 h-9 -mr-1 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors disabled:opacity-40"
               aria-label="Close Year-in-Motion modal"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             </button>
           </div>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto obsidian-scroll p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-4">
+        <div
+          className={`flex-1 overflow-y-auto obsidian-scroll p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-4 ${
+            isFullscreen ? 'safe-bottom-dock' : ''
+          }`}
+        >
           {/* Left: Live Kinetic Montage Player */}
           <div className="flex flex-col gap-3 min-w-0">
             <div className="relative rounded-xl overflow-hidden border border-white/[0.1] bg-[#050810] flex items-center justify-center min-h-[300px] max-h-[60vh]">
@@ -1366,51 +1466,34 @@ export function YearInMotionModal({
             </div>
 
             {/* Export Aspect & Action */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2.5">
+            <div className="p-3 rounded-[14px] bg-[#181B20] border border-white/[0.07] space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-[#9CA3AF]">
+                <span className="text-[11px] font-medium text-[#8B92A0]">
                   Export Reel
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
-                {(['9:16', '16:9'] as const).map((ar) => (
-                  <button
-                    key={ar}
-                    type="button"
-                    disabled={isExporting}
-                    onClick={() => setAspect(ar)}
-                    className="py-1.5 rounded-lg text-xs font-mono font-semibold border transition-all"
-                    style={
-                      aspect === ar
-                        ? {
-                            backgroundColor: accent.softBg,
-                            borderColor: accent.border,
-                            color: accent.text,
-                          }
-                        : {
-                            backgroundColor: 'rgba(255,255,255,0.03)',
-                            borderColor: 'rgba(255,255,255,0.08)',
-                            color: '#94a3b8',
-                          }
-                    }
-                  >
-                    {ar} {ar === '9:16' ? 'Reel' : 'Film'}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl<MontageAspect>
+                fullWidth
+                size="sm"
+                value={aspect}
+                onChange={(ar) => {
+                  if (!isExporting) setAspect(ar);
+                }}
+                ariaLabel="Montage aspect ratio"
+                options={[
+                  { id: '9:16', label: '9:16 Reel', mono: true },
+                  { id: '16:9', label: '16:9 Film', mono: true },
+                ]}
+              />
 
               <button
                 type="button"
                 disabled={isPreparing || isExporting || loadedChapters.length === 0}
                 onClick={() => void handleExportMontage()}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
-                style={{
-                  backgroundColor: accent.buttonBg,
-                  color: accent.buttonText,
-                }}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[10px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
                 <span>Export {aspect} Montage</span>
               </button>
             </div>

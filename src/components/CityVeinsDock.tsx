@@ -50,6 +50,25 @@ const MODE_FILTER_OPTIONS: ReadonlyArray<{
   { id: 'drive', label: 'Drive', shortLabel: 'Drive' },
 ];
 
+export function formatCityVeinsEmptyHint(
+  modeFilter: CityVeinsModeFilter,
+  timeframe: CityVeinsTimeframe
+): string {
+  const modeLabel =
+    modeFilter === 'transit'
+      ? 'transit'
+      : modeFilter === 'walk'
+        ? 'walking'
+        : modeFilter === 'drive'
+          ? 'driving'
+          : '';
+  const scope = timeframe === 'all' ? 'this timeline' : timeframe;
+  if (modeLabel) {
+    return `No ${modeLabel} routes in ${scope}`;
+  }
+  return `No recorded routes in ${scope}`;
+}
+
 export function formatHeartbeatHour(hour: number): string {
   const norm = ((Number.isFinite(hour) ? hour : 0) % 24 + 24) % 24;
   const totalMinutes = Math.floor(norm * 60);
@@ -214,6 +233,8 @@ export function CityVeinsDock({
     MODE_FILTER_OPTIONS.find((m) => m.id === modeFilter) ?? MODE_FILTER_OPTIONS[0];
   const dayCount = network?.dayCount ?? 0;
   const hubCount = network?.hubs.length ?? 0;
+  const hasZeroEdges = !isLoading && network !== null && network.edgeCount === 0;
+  const hasActiveFilter = modeFilter !== 'all' || timeframe !== 'all';
 
   return (
     <DockShell
@@ -235,7 +256,7 @@ export function CityVeinsDock({
                     triggerCrownTick(0.4);
                     onChangeTimeframe(tf);
                   }}
-                  className={`px-2.5 py-1.5 rounded-[8px] text-[11px] font-medium tabular-nums whitespace-nowrap transition-all duration-100 active:scale-[0.97] ${
+                  className={`min-h-[32px] px-2.5 py-1.5 rounded-[8px] text-[11px] font-medium tabular-nums whitespace-nowrap transition-all duration-100 active:scale-[0.97] ${
                     active
                       ? 'bg-[#272B33] text-[#F4F5F7]'
                       : 'text-[#8B92A0] hover:text-[#F4F5F7]'
@@ -271,7 +292,7 @@ export function CityVeinsDock({
               <button
                 type="button"
                 onClick={() => setModeMenuOpen((v) => !v)}
-                className="h-8 px-2.5 rounded-[9px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[11px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-all duration-100 active:scale-[0.97]"
+                className="h-9 px-2.5 rounded-[9px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[11px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-all duration-100 active:scale-[0.97]"
                 aria-expanded={modeMenuOpen}
                 aria-label="Filter transport mode"
               >
@@ -282,7 +303,7 @@ export function CityVeinsDock({
 
               {modeMenuOpen && (
                 <div
-                  className="absolute right-0 bottom-full mb-1.5 p-1 rounded-[12px] min-w-[128px] z-30 animate-sheet-up"
+                  className="absolute right-0 bottom-full mb-1.5 p-1 rounded-[12px] min-w-[136px] z-30 animate-sheet-up"
                   style={{
                     backgroundColor: '#111317',
                     border: '1px solid rgba(255, 255, 255, 0.10)',
@@ -300,7 +321,7 @@ export function CityVeinsDock({
                           onChangeModeFilter(opt.id);
                           setModeMenuOpen(false);
                         }}
-                        className={`w-full px-2.5 py-2 rounded-[8px] flex items-center gap-2 text-[12px] font-medium transition-colors ${
+                        className={`w-full min-h-[38px] px-2.5 py-2 rounded-[8px] flex items-center gap-2 text-[12px] font-medium transition-colors ${
                           active
                             ? 'bg-[#272B33] text-[#F4F5F7]'
                             : 'text-[#8B92A0] hover:text-[#F4F5F7] hover:bg-[#181B20]'
@@ -316,6 +337,32 @@ export function CityVeinsDock({
             </div>
           </div>
         </div>
+
+        {/* Calm Empty-State Chip when a filter yields 0 matching arterial edges */}
+        {hasZeroEdges && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-2 px-3 py-2 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-between gap-2"
+          >
+            <span className="text-[11.5px] text-[#9CA3AF] truncate">
+              {formatCityVeinsEmptyHint(modeFilter, timeframe)}
+            </span>
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerCrownTick(0.4);
+                  onChangeModeFilter('all');
+                  onChangeTimeframe('all');
+                }}
+                className="px-2.5 py-1 rounded-[7px] bg-[#21252C] hover:bg-[#272B33] border border-white/[0.10] text-[11px] font-medium text-[#F4F5F7] shrink-0 transition-colors"
+              >
+                Reset filter
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 2. 24-Hour Heartbeat Scrubber (`px-5` gesture-safe `44px` hit area + SVG Sparkline) */}
         <div className="mt-2">

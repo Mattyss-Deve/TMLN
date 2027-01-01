@@ -18,6 +18,7 @@ import type {
 import {
   formatSwarmClock,
   formatSwarmDayChip,
+  resolveSwarmPresetMeta,
   SWARM_MAX_DAYS,
   SWARM_MIN_DAYS,
   SWARM_SPEED_PRESETS,
@@ -99,6 +100,23 @@ export function TimeSwarmDock({
     window.addEventListener('pointerdown', onDown);
     return () => window.removeEventListener('pointerdown', onDown);
   }, [speedMenuOpen]);
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setEditorOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editorOpen]);
+
+  const presetMeta = useMemo(
+    () => resolveSwarmPresetMeta(allDays, selectedDayIds[0], preset),
+    [allDays, selectedDayIds, preset]
+  );
 
   const openEditor = () => {
     setDraftCustomIds(selectedDayIds.slice(0, SWARM_MAX_DAYS));
@@ -209,32 +227,39 @@ export function TimeSwarmDock({
           </div>
 
           {/* Smart 1-Tap Presets */}
-          <div className="px-4 py-2.5 border-b border-white/[0.07] grid grid-cols-3 gap-1.5">
-            {PRESET_TABS.map((tab) => {
-              const active = preset === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    triggerCrownTick(0.5);
-                    onSelectPreset(tab.id);
-                    setEditorOpen(false);
-                  }}
-                  className={`py-2 px-2 rounded-[9px] text-[12px] font-medium transition-all duration-100 active:scale-[0.97] border ${
-                    active
-                      ? 'bg-[#272B33] border-[#38BDF8]/60 text-[#F4F5F7]'
-                      : 'bg-[#181B20] border-white/[0.07] text-[#D1D5DB] hover:bg-[#21252C]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="px-4 py-2.5 border-b border-white/[0.07] space-y-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              {PRESET_TABS.map((tab) => {
+                const active = presetMeta.effectivePreset === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      triggerCrownTick(0.5);
+                      onSelectPreset(tab.id);
+                      setEditorOpen(false);
+                    }}
+                    className={`min-h-[38px] py-2 px-2 rounded-[9px] text-[12px] font-medium transition-all duration-100 active:scale-[0.97] border ${
+                      active
+                        ? 'bg-[#272B33] border-[#38BDF8]/60 text-[#F4F5F7]'
+                        : 'bg-[#181B20] border-white/[0.07] text-[#D1D5DB] hover:bg-[#21252C]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            {presetMeta.usedWeekFallback && (
+              <p className="text-[11px] text-[#8B92A0]">
+                Active week has fewer than 2 days — showing recent active days instead.
+              </p>
+            )}
           </div>
 
           {/* Manual 2-7 Day Checklist */}
-          <div className="max-h-[210px] overflow-y-auto obsidian-scroll divide-y divide-white/[0.06] px-4">
+          <div className="max-h-[38vh] min-h-[150px] overflow-y-auto obsidian-scroll divide-y divide-white/[0.06] px-4">
             {sortedPickerDays.slice(0, 60).map((day) => {
               const checked = draftCustomIds.includes(day.id);
               const atLimit = !checked && draftCustomIds.length >= SWARM_MAX_DAYS;
@@ -244,7 +269,7 @@ export function TimeSwarmDock({
                   type="button"
                   disabled={atLimit}
                   onClick={() => toggleDraftDay(day.id)}
-                  className="w-full py-2.5 flex items-center justify-between gap-2 text-left transition-opacity disabled:opacity-40"
+                  className="w-full min-h-[44px] py-2.5 flex items-center justify-between gap-2 text-left transition-opacity disabled:opacity-40"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
@@ -273,9 +298,20 @@ export function TimeSwarmDock({
 
           {/* Apply Custom Selection Footer */}
           <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2">
-            <span className="text-[11px] text-[#8B92A0]">
-              Select {SWARM_MIN_DAYS}–{SWARM_MAX_DAYS} days
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] text-[#8B92A0] truncate">
+                Select {SWARM_MIN_DAYS}–{SWARM_MAX_DAYS} days
+              </span>
+              {draftCustomIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDraftCustomIds([])}
+                  className="text-[11px] font-medium text-[#9CA3AF] hover:text-[#F4F5F7] underline-offset-2 hover:underline shrink-0"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
             <button
               type="button"
               disabled={draftCustomIds.length < SWARM_MIN_DAYS}
@@ -284,7 +320,7 @@ export function TimeSwarmDock({
                 onApplyCustomDays(draftCustomIds);
                 setEditorOpen(false);
               }}
-              className="px-3.5 py-2 rounded-[9px] btn-primary-alabaster text-[12px] font-medium disabled:opacity-40 transition-all duration-100 active:scale-[0.97]"
+              className="min-h-[38px] px-3.5 py-2 rounded-[9px] btn-primary-alabaster text-[12px] font-semibold disabled:opacity-40 transition-all duration-100 active:scale-[0.97]"
             >
               Apply ({draftCustomIds.length})
             </button>
@@ -309,7 +345,7 @@ export function TimeSwarmDock({
                 key={m.dayId}
                 type="button"
                 onClick={() => onToggleFocusDay(m.dayId)}
-                className="h-7 px-2.5 rounded-[9px] flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums"
+                className="h-9 px-2.5 rounded-[9px] flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums"
                 style={{
                   backgroundColor: isFocused ? '#21252C' : '#181B20',
                   border: isFocused
@@ -346,7 +382,7 @@ export function TimeSwarmDock({
           <button
             type="button"
             onClick={() => (editorOpen ? setEditorOpen(false) : openEditor())}
-            className={`ml-auto h-7 px-2.5 rounded-[9px] flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
+            className={`ml-auto h-9 px-2.5 rounded-[9px] flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
               editorOpen
                 ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
                 : 'bg-[#181B20] hover:bg-[#21252C] border-white/[0.10] text-[#D1D5DB]'
@@ -355,7 +391,7 @@ export function TimeSwarmDock({
             aria-label="Edit Time Swarm days"
           >
             <SlidersHorizontal className="w-3 h-3 text-[#9CA3AF]" strokeWidth={1.5} />
-            <span>Edit</span>
+            <span>{presetMeta.usedWeekFallback ? `${presetMeta.displayLabel}` : 'Edit'}</span>
           </button>
         </div>
 

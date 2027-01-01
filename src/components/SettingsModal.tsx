@@ -303,41 +303,17 @@ export function SettingsModal({
               <>
                 {/* Measurement Units */}
                 <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-300">Units</div>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                    {(
-                      [
-                        { id: 'METRIC', label: 'Metric', sub: 'km • km/h' },
-                        { id: 'IMPERIAL', label: 'Imperial', sub: 'mi • mph' },
-                      ] as { id: UnitSystem; label: string; sub: string }[]
-                    ).map((opt) => {
-                      const active = settings.units === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ units: opt.id })}
-                          className="px-3 py-2.5 rounded-lg text-center active:scale-[0.98] transition-all border"
-                          style={{
-                            backgroundColor: active
-                              ? activeAccent.softBg
-                              : 'transparent',
-                            borderColor: active
-                              ? activeAccent.border
-                              : 'transparent',
-                            color: active ? activeAccent.text : '#94a3b8',
-                          }}
-                        >
-                          <div className="text-xs font-semibold">
-                            {opt.label}
-                          </div>
-                          <div className="text-[11px] opacity-80 font-mono mt-0.5">
-                            {opt.sub}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <div className="text-[12px] font-medium text-[#8B92A0]">Units</div>
+                  <SegmentedControl<UnitSystem>
+                    fullWidth
+                    value={settings.units}
+                    onChange={(u) => onUpdateSettings({ units: u })}
+                    ariaLabel="Measurement units"
+                    options={[
+                      { id: 'METRIC', label: 'Metric (km)' },
+                      { id: 'IMPERIAL', label: 'Imperial (mi)' },
+                    ]}
+                  />
                 </div>
 
                 {/* Data & Storage — ChronoBake Timeline Optimizer Studio */}
@@ -485,7 +461,7 @@ export function SettingsModal({
                       </span>
                     )}
                   </div>
-                  <div className="grid grid-cols-4 gap-1 p-1 rounded-xl instrument-inset">
+                  <div className="grid grid-cols-4 gap-1 p-1 rounded-[11px] bg-[#181B20] border border-white/[0.07]">
                     {QUALITY_LIST.map((qualityId) => {
                       const meta = GRAPHICS_PRESETS[qualityId];
                       const active = gfx.preset === qualityId;
@@ -494,16 +470,11 @@ export function SettingsModal({
                           key={qualityId}
                           type="button"
                           onClick={() => applyQuality(qualityId)}
-                          className="py-2 px-1 rounded-lg text-center border active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-0.5"
-                          style={{
-                            backgroundColor: active
-                              ? activeAccent.softBg
-                              : 'transparent',
-                            borderColor: active
-                              ? activeAccent.border
-                              : 'transparent',
-                            color: active ? activeAccent.text : '#9CA3AF',
-                          }}
+                          className={`min-h-[36px] py-2 px-1 rounded-[8px] text-center border active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-0.5 ${
+                            active
+                              ? 'bg-[#272B33] border-white/[0.12] text-[#F4F5F7]'
+                              : 'bg-transparent border-transparent text-[#8B92A0] hover:text-[#F4F5F7]'
+                          }`}
                         >
                           <span className="text-[11px] font-semibold leading-tight">
                             {meta.label}
@@ -517,16 +488,16 @@ export function SettingsModal({
                 {/* Frame Rate: 30 fps | 60 fps | Unlimited */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-300">
+                    <span className="text-[12px] font-medium text-[#8B92A0]">
                       Frame Rate
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[10px] font-mono text-[#8B92A0]">
                       {gfx.frameRate === 'UNLIMITED'
                         ? 'Native max (120Hz/144Hz)'
                         : `Capped at ${gfx.frameRate} fps`}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl instrument-inset">
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-[11px] bg-[#181B20] border border-white/[0.07]">
                     {FPS_OPTIONS.map((opt) => {
                       const active = gfx.frameRate === opt.value;
                       return (
@@ -536,16 +507,11 @@ export function SettingsModal({
                           onClick={() =>
                             updateGraphics({ frameRate: opt.value })
                           }
-                          className="py-2 px-2 rounded-lg text-center border active:scale-[0.97] transition-all text-xs font-semibold tabular-nums"
-                          style={{
-                            backgroundColor: active
-                              ? activeAccent.softBg
-                              : 'transparent',
-                            borderColor: active
-                              ? activeAccent.border
-                              : 'transparent',
-                            color: active ? activeAccent.text : '#94a3b8',
-                          }}
+                          className={`min-h-[36px] py-2 px-2 rounded-[8px] text-center border active:scale-[0.97] transition-all text-xs font-semibold tabular-nums ${
+                            active
+                              ? 'bg-[#272B33] border-white/[0.12] text-[#F4F5F7]'
+                              : 'bg-transparent border-transparent text-[#8B92A0] hover:text-[#F4F5F7]'
+                          }`}
                         >
                           {opt.label}
                         </button>

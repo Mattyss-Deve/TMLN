@@ -122,10 +122,10 @@ export function GlobeAtlasDock({
               <button
                 type="button"
                 onClick={onClearSelectedPin}
-                className="w-7 h-7 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] transition-colors shrink-0"
+                className="w-9 h-9 -mr-1 -mt-1 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] transition-colors shrink-0"
                 aria-label="Close location details"
               >
-                <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <X className="w-4 h-4" strokeWidth={1.5} />
               </button>
             </div>
 
@@ -217,7 +217,7 @@ export function GlobeAtlasDock({
               <button
                 type="button"
                 onClick={onToggleAutoSpin}
-                className={`h-7 px-2.5 rounded-[8px] border flex items-center gap-1.5 text-[11px] font-medium transition-colors shrink-0 ${
+                className={`h-9 px-3 rounded-[9px] border flex items-center gap-1.5 text-[11px] font-medium transition-colors shrink-0 ${
                   autoSpin
                     ? 'bg-[#21252C] border-[#38BDF8]/60 text-[#F4F5F7]'
                     : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
@@ -262,25 +262,30 @@ export function GlobeAtlasDock({
                   </span>
                 )}
               </div>
-              <input
-                type="range"
-                min={0}
-                max={24}
-                step={0.1}
-                value={effectiveUtcHour}
-                onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  if (Number.isFinite(val)) {
-                    onChangeSolarUtcHour(Number(val.toFixed(1)));
-                  }
-                }}
-                aria-label="Solar Terminator UTC Hour"
-                className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#F4A261]"
-                style={{
-                  background:
-                    'linear-gradient(90deg, #0A1328 0%, #1F3B6D 22%, #F4A261 48%, #7AB8F5 68%, #0A1328 100%)',
-                }}
-              />
+              <div
+                className="min-h-[36px] flex items-center touch-none"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <input
+                  type="range"
+                  min={0}
+                  max={24}
+                  step={0.1}
+                  value={effectiveUtcHour}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    if (Number.isFinite(val)) {
+                      onChangeSolarUtcHour(Number(val.toFixed(1)));
+                    }
+                  }}
+                  aria-label="Solar Terminator UTC Hour"
+                  className="w-full h-2 rounded-full appearance-none cursor-pointer accent-[#F4A261]"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #0A1328 0%, #1F3B6D 22%, #F4A261 48%, #7AB8F5 68%, #0A1328 100%)',
+                  }}
+                />
+              </div>
               <div className="mt-0.5 flex items-center justify-between text-[9px] font-mono tabular-nums text-[#6B7280]">
                 <span>00:00</span>
                 <span>06:00</span>

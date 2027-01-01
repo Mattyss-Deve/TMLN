@@ -44,9 +44,11 @@ import type {
   SeasonOverride,
   Trip,
 } from '../types/timeline';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { SEASON_PALETTES } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
 import { SeasonIcon } from './SeasonBadge';
+import { SegmentedControl } from './ui/SurfacePrimitives';
 
 export type RenderStudioStage = 'CONFIG' | 'RENDERING' | 'EXPORT';
 
@@ -431,10 +433,10 @@ export function RenderStudioModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07]"
+              className="w-9 h-9 -mr-1 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
               aria-label="Close Render Studio"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             </button>
           </div>
 
@@ -485,23 +487,18 @@ export function RenderStudioModal({
               <button
                 type="button"
                 onClick={onSaveVideo}
-                className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] hover:brightness-110 transition-all"
-                style={{
-                  backgroundColor: accent.buttonBg,
-                  color: accent.buttonText,
-                  boxShadow: `0 6px 20px ${accent.glow}`,
-                }}
+                className="min-h-[44px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-[11px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all"
               >
-                <Download className="w-4 h-4" />
+                <Download className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                 <span>Save to Device</span>
               </button>
 
               <button
                 type="button"
                 onClick={onShareVideo}
-                className="flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl instrument-inset hover:bg-white/[0.08] text-xs font-semibold text-slate-100 active:scale-[0.98] transition-all"
+                className="min-h-[44px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] text-xs font-semibold text-[#F4F5F7] active:scale-[0.98] transition-all"
               >
-                <Share2 className="w-4 h-4" style={{ color: accent.primary }} />
+                <Share2 className="w-4 h-4 text-[#38BDF8]" strokeWidth={ICON_STROKE_WIDTH} />
                 <span>Share Video</span>
               </button>
             </div>
@@ -570,36 +567,27 @@ export function RenderStudioModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.96] transition-all shrink-0"
+            className="w-9 h-9 -mr-1 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] active:scale-[0.96] transition-all shrink-0"
             aria-label="Close Render Studio"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
           </button>
         </div>
 
-        {/* 4-Section Tab Bar */}
+        {/* 4-Section Unified Segmented Tab Bar */}
         <div className="px-4 pt-3 pb-1 shrink-0">
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-            {tabs.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg text-[11px] font-semibold transition-all border whitespace-nowrap"
-                  style={{
-                    backgroundColor: active ? accent.softBg : 'transparent',
-                    borderColor: active ? accent.border : 'transparent',
-                    color: active ? accent.text : '#94a3b8',
-                  }}
-                >
-                  {tab.icon}
-                  <span className="truncate">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedControl<ConfigTab>
+            fullWidth
+            size="sm"
+            value={activeTab}
+            onChange={setActiveTab}
+            ariaLabel="Reel Studio settings tabs"
+            options={tabs.map((tab) => ({
+              id: tab.id,
+              label: tab.label,
+              icon: tab.icon,
+            }))}
+          />
         </div>
 
         {/* Scrollable Active Section Controls — Open Hairline-Divided Hierarchy */}
@@ -823,10 +811,10 @@ export function RenderStudioModal({
 
               {/* Map Style Override */}
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-slate-400">
+                <div className="text-[11px] font-medium text-[#8B92A0]">
                   Map Style
                 </div>
-                <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
+                <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#181B20] border border-white/[0.07]">
                   {STYLE_OPTIONS.map((opt) => {
                     const active = config.mapStyle === opt.id;
                     return (
@@ -834,12 +822,11 @@ export function RenderStudioModal({
                         key={opt.id}
                         type="button"
                         onClick={() => onUpdateConfig({ mapStyle: opt.id })}
-                        className="py-1.5 px-1 rounded-lg text-[11px] font-medium border active:scale-[0.97] transition-all truncate"
-                        style={{
-                          backgroundColor: active ? accent.softBg : 'transparent',
-                          borderColor: active ? accent.border : 'transparent',
-                          color: active ? accent.text : '#94a3b8',
-                        }}
+                        className={`min-h-[34px] py-1.5 px-1.5 rounded-[8px] text-[11px] font-medium border active:scale-[0.97] transition-all truncate ${
+                          active
+                            ? 'bg-[#272B33] border-white/[0.12] text-[#F4F5F7]'
+                            : 'bg-transparent border-transparent text-[#8B92A0] hover:text-[#F4F5F7]'
+                        }`}
                       >
                         {opt.label}
                       </button>
@@ -1082,9 +1069,8 @@ export function RenderStudioModal({
                         <span
                           className="block w-2.5 h-2.5 rotate-45 group-hover:scale-125 transition-transform"
                           style={{
-                            backgroundColor: kf.orbitDegPerSec ? '#fde047' : '#fbbf24',
-                            border: '1px solid #04070f',
-                            boxShadow: '0 0 8px rgba(251, 191, 36, 0.85)',
+                            backgroundColor: kf.orbitDegPerSec ? '#FDE68A' : '#F59E0B',
+                            border: '1px solid #090A0C',
                           }}
                         />
                       </button>
@@ -1348,14 +1334,9 @@ export function RenderStudioModal({
           <button
             type="button"
             onClick={onStartRender}
-            className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] hover:brightness-110 transition-all shrink-0"
-            style={{
-              backgroundColor: accent.buttonBg,
-              color: accent.buttonText,
-              boxShadow: `0 6px 22px ${accent.glow}`,
-            }}
+            className="w-full sm:w-auto min-h-[42px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-[11px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all shrink-0"
           >
-            <Play className="w-3.5 h-3.5 fill-current" />
+            <Play className="w-3.5 h-3.5 fill-current" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Start Render</span>
           </button>
         </div>

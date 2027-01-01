@@ -549,25 +549,27 @@ export function MapVisualsSheet({
                     </span>
                   )}
                 </div>
-                <input
-                  type="range"
-                  min={5}
-                  max={23}
-                  step={0.1}
-                  value={Math.min(23, Math.max(5, solarPreviewHour ?? liveSolarHour))}
-                  onChange={(e) => {
-                    const nextVal = parseFloat(e.target.value);
-                    if (Number.isFinite(nextVal)) {
-                      onChangeSolarPreviewHour(Number(nextVal.toFixed(1)));
-                    }
-                  }}
-                  aria-label="Preview Sun Time"
-                  className="w-full h-1.5 rounded-full appearance-none cursor-pointer accent-[#38BDF8]"
-                  style={{
-                    background:
-                      'linear-gradient(90deg, #1E293B 0%, #D97742 18%, #6FA9E8 45%, #E08A4F 76%, #0F172A 100%)',
-                  }}
-                />
+                <div className="min-h-[36px] flex items-center touch-none">
+                  <input
+                    type="range"
+                    min={5}
+                    max={23}
+                    step={0.1}
+                    value={Math.min(23, Math.max(5, solarPreviewHour ?? liveSolarHour))}
+                    onChange={(e) => {
+                      const nextVal = parseFloat(e.target.value);
+                      if (Number.isFinite(nextVal)) {
+                        onChangeSolarPreviewHour(Number(nextVal.toFixed(1)));
+                      }
+                    }}
+                    aria-label="Preview Sun Time"
+                    className="w-full h-2 rounded-full appearance-none cursor-pointer accent-[#38BDF8]"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #1E293B 0%, #D97742 18%, #6FA9E8 45%, #E08A4F 76%, #0F172A 100%)',
+                    }}
+                  />
+                </div>
                 <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#6B7280]">
                   <span>05:00</span>
                   <span>12:00</span>

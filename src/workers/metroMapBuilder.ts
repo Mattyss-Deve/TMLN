@@ -1031,9 +1031,22 @@ function placeCollisionAwareLabels(
       }
     }
 
+    const alignRight =
+      bestAnchor.id === 'top-left' || bestAnchor.id === 'bottom-left';
+    const minLx = alignRight ? estWidth + 16 : 16;
+    const maxLx = alignRight
+      ? METRO_VIEWBOX_WIDTH - 16
+      : METRO_VIEWBOX_WIDTH - estWidth - 16;
+    const clampedLx = clamp(
+      s.x + bestAnchor.dx,
+      minLx,
+      Math.max(minLx, maxLx)
+    );
+    const clampedLy = clamp(s.y + bestAnchor.dy, 24, METRO_VIEWBOX_HEIGHT - 16);
+
     s.labelAnchor = bestAnchor.id;
-    s.labelX = roundCoord(s.x + bestAnchor.dx);
-    s.labelY = roundCoord(s.y + bestAnchor.dy);
+    s.labelX = roundCoord(clampedLx);
+    s.labelY = roundCoord(clampedLy);
     placedBoxes.push(bestBox);
   }
 }

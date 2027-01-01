@@ -27,7 +27,7 @@ import { APP_VERSION, DEFAULT_SETTINGS } from '../../utils/settings';
 
 describe('ChronoMap v3.4.0 — Unconditional Feature Access & Zero Watermarks', () => {
   it('bumps APP_VERSION to v4.2.0 and unlocks 100% of features without trial lockouts or watermarks', () => {
-    expect(APP_VERSION).toBe('v5.0.0');
+    expect(APP_VERSION).toBe('v5.1.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.canExport4K).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.watermarkRequired).toBe(false);

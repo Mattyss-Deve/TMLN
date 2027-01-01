@@ -93,8 +93,18 @@ export function SplitWipeDock({
         setOpenMenu(null);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpenMenu(null);
+      }
+    };
     window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [openMenu]);
 
   useEffect(() => {
@@ -215,10 +225,10 @@ export function SplitWipeDock({
               <button
                 type="button"
                 onClick={() => setOpenMenu(null)}
-                className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7]"
+                className="w-9 h-9 -mr-1.5 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
                 aria-label="Close day picker"
               >
-                <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <X className="w-4 h-4" strokeWidth={1.5} />
               </button>
             </div>
             <div className="max-h-[210px] overflow-y-auto obsidian-scroll divide-y divide-white/[0.06] px-3.5">
@@ -310,68 +320,79 @@ export function SplitWipeDock({
         )}
 
         {compareMode === 'eras' && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!canPickYears}
-              onClick={() =>
-                canPickYears &&
-                setOpenMenu((m) => (m === 'leftYear' ? null : 'leftYear'))
-              }
-              className="flex-1 h-10 px-3 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-between gap-2 text-left disabled:opacity-90"
-            >
-              <div className="min-w-0">
-                <div className="text-[12px] font-medium text-[#F4F5F7] tabular-nums truncate">
-                  {eraResolution?.leftEra.label ?? 'Era A'}
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!canPickYears}
+                onClick={() =>
+                  canPickYears &&
+                  setOpenMenu((m) => (m === 'leftYear' ? null : 'leftYear'))
+                }
+                className="flex-1 min-h-[42px] px-3 py-1 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-between gap-2 text-left disabled:opacity-90"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[#F4F5F7] tabular-nums truncate">
+                    {eraResolution?.leftEra.rangeLabel
+                      ? `${eraResolution.leftEra.label} (${eraResolution.leftEra.rangeLabel})`
+                      : eraResolution?.leftEra.label ?? 'Era A'}
+                  </div>
+                  <div className="text-[10px] font-mono tabular-nums text-[#9CA3AF] truncate">
+                    {eraResolution
+                      ? `${eraResolution.leftEra.dayCount}d · ${formatDistance(
+                          eraResolution.leftEra.totalDistanceM,
+                          units
+                        )}`
+                      : '—'}
+                  </div>
                 </div>
-                <div className="text-[10px] font-mono tabular-nums text-[#9CA3AF] truncate">
-                  {eraResolution
-                    ? `${eraResolution.leftEra.dayCount}d · ${formatDistance(
-                        eraResolution.leftEra.totalDistanceM,
-                        units
-                      )}`
-                    : '—'}
-                </div>
-              </div>
-              {canPickYears && (
-                <ChevronDown className="w-3.5 h-3.5 text-[#6B7280] shrink-0" strokeWidth={1.5} />
-              )}
-            </button>
+                {canPickYears && (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#6B7280] shrink-0" strokeWidth={1.5} />
+                )}
+              </button>
 
-            {erasLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
-            ) : (
-              <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
-                vs
-              </span>
+              {erasLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
+              ) : (
+                <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
+                  vs
+                </span>
+              )}
+
+              <button
+                type="button"
+                disabled={!canPickYears}
+                onClick={() =>
+                  canPickYears &&
+                  setOpenMenu((m) => (m === 'rightYear' ? null : 'rightYear'))
+                }
+                className="flex-1 min-h-[42px] px-3 py-1 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-between gap-2 text-left disabled:opacity-90"
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[#F4F5F7] tabular-nums truncate">
+                    {eraResolution?.rightEra.rangeLabel
+                      ? `${eraResolution.rightEra.label} (${eraResolution.rightEra.rangeLabel})`
+                      : eraResolution?.rightEra.label ?? 'Era B'}
+                  </div>
+                  <div className="text-[10px] font-mono tabular-nums text-[#9CA3AF] truncate">
+                    {eraResolution
+                      ? `${eraResolution.rightEra.dayCount}d · ${formatDistance(
+                          eraResolution.rightEra.totalDistanceM,
+                          units
+                        )}`
+                      : '—'}
+                  </div>
+                </div>
+                {canPickYears && (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#6B7280] shrink-0" strokeWidth={1.5} />
+                )}
+              </button>
+            </div>
+            {eraResolution?.kind === 'halves' && (
+              <div className="px-0.5 text-[10.5px] text-[#8B92A0] truncate">
+                Single-year archive · comparing chronological halves
+              </div>
             )}
-
-            <button
-              type="button"
-              disabled={!canPickYears}
-              onClick={() =>
-                canPickYears &&
-                setOpenMenu((m) => (m === 'rightYear' ? null : 'rightYear'))
-              }
-              className="flex-1 h-10 px-3 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-between gap-2 text-left disabled:opacity-90"
-            >
-              <div className="min-w-0">
-                <div className="text-[12px] font-medium text-[#F4F5F7] tabular-nums truncate">
-                  {eraResolution?.rightEra.label ?? 'Era B'}
-                </div>
-                <div className="text-[10px] font-mono tabular-nums text-[#9CA3AF] truncate">
-                  {eraResolution
-                    ? `${eraResolution.rightEra.dayCount}d · ${formatDistance(
-                        eraResolution.rightEra.totalDistanceM,
-                        units
-                      )}`
-                    : '—'}
-                </div>
-              </div>
-              {canPickYears && (
-                <ChevronDown className="w-3.5 h-3.5 text-[#6B7280] shrink-0" strokeWidth={1.5} />
-              )}
-            </button>
           </div>
         )}
 

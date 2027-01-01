@@ -977,12 +977,14 @@ export async function renderCartographicPoster(
     ctx.font = `500 ${Math.round(13 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.fillStyle = edition.metaColor;
     ctx.textBaseline = 'bottom';
+    const latHemi = bounds.north >= 0 ? 'N' : 'S';
+    const lngHemi = bounds.east >= 0 ? 'E' : 'W';
     ctx.fillText(
-      `${bounds.north.toFixed(3)}°N`,
+      `${Math.abs(bounds.north).toFixed(3)}°${latHemi}`,
       mapX,
       mapY - 10 * s
     );
-    const eastLabel = `${bounds.east.toFixed(3)}°E`;
+    const eastLabel = `${Math.abs(bounds.east).toFixed(3)}°${lngHemi}`;
     const eastW = ctx.measureText(eastLabel).width;
     ctx.fillText(eastLabel, mapX + mapW - eastW, mapY - 10 * s);
   }

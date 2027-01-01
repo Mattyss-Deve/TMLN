@@ -4,7 +4,7 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from 'react';
-import { X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { ICON_STROKE_WIDTH, SURFACE_TOKENS } from '../../theme/designTokens';
 import { triggerCrownTick } from '../../utils/haptics';
 
@@ -273,6 +273,82 @@ export function DelayedChunkFallback({ delayMs = 150 }: { delayMs?: number }) {
       aria-label="Loading module"
     >
       <div className="h-full w-1/3 bg-[#38BDF8] animate-hairline-slide" />
+    </div>
+  );
+}
+
+export interface StatusToastPillProps {
+  kind: 'success' | 'info' | 'error';
+  title: string;
+  description?: string;
+  onDismiss?: () => void;
+}
+
+/**
+ * Lightweight, non-intrusive obsidian confirmation/status pill (`#181B20`,
+ * `1px solid rgba(255,255,255,0.10)`, zero `backdrop-filter`) for export,
+ * save, share, and copy feedback across all ChronoMap studios.
+ */
+export function StatusToastPill({
+  kind,
+  title,
+  description,
+  onDismiss,
+}: StatusToastPillProps) {
+  const isError = kind === 'error';
+  const isSuccess = kind === 'success';
+
+  return (
+    <div
+      className="pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-[14px] animate-dock-in"
+      style={{
+        backgroundColor: SURFACE_TOKENS.card,
+        border: isError
+          ? '1px solid rgba(244, 63, 94, 0.35)'
+          : isSuccess
+            ? '1px solid rgba(52, 211, 153, 0.28)'
+            : '1px solid rgba(255, 255, 255, 0.10)',
+        boxShadow: '0 14px 32px rgba(0, 0, 0, 0.52)',
+      }}
+    >
+      <div className="mt-0.5 shrink-0">
+        {isError ? (
+          <AlertTriangle
+            className="w-4 h-4 text-rose-400"
+            strokeWidth={ICON_STROKE_WIDTH}
+          />
+        ) : isSuccess ? (
+          <CheckCircle2
+            className="w-4 h-4 text-emerald-400"
+            strokeWidth={ICON_STROKE_WIDTH}
+          />
+        ) : (
+          <Info
+            className="w-4 h-4 text-[#38BDF8]"
+            strokeWidth={ICON_STROKE_WIDTH}
+          />
+        )}
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className="text-[12px] font-medium text-[#F4F5F7] leading-snug">
+          {title}
+        </p>
+        {description && (
+          <p className="mt-0.5 text-[11px] leading-relaxed text-[#8B92A0] break-words tabular-nums">
+            {description}
+          </p>
+        )}
+      </div>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss notification"
+          className="shrink-0 w-7 h-7 -mr-1 -mt-0.5 rounded-[8px] flex items-center justify-center text-[#8B92A0] hover:text-[#F4F5F7] hover:bg-[#21252C] active:scale-[0.97] transition-all"
+        >
+          <X className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+        </button>
+      )}
     </div>
   );
 }

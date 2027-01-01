@@ -610,7 +610,7 @@ export function MetroMapModal({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
+            className="w-10 h-10 -mr-1.5 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
             aria-label="Close Life Metro Map"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
@@ -733,7 +733,8 @@ export function MetroMapModal({
                 className="w-full h-full flex items-center justify-center will-change-transform origin-center"
               >
                 <svg
-                  viewBox={`0 0 ${metroMap.viewBoxWidth} ${metroMap.viewBoxHeight}`}
+                  viewBox={`-16 -16 ${metroMap.viewBoxWidth + 32} ${metroMap.viewBoxHeight + 32}`}
+                  preserveAspectRatio="xMidYMid meet"
                   className="w-full h-full max-w-[1160px] max-h-[820px]"
                   role="img"
                   aria-label="Personal octilinear transit map"
@@ -1114,7 +1115,7 @@ export function MetroMapModal({
                   <button
                     type="button"
                     onClick={() => setSelection(null)}
-                    className="w-7 h-7 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
+                    className="w-9 h-9 -mr-1.5 -mt-1 rounded-[9px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
                     aria-label="Close station details"
                   >
                     <X className="w-4 h-4" strokeWidth={1.5} />
@@ -1178,7 +1179,7 @@ export function MetroMapModal({
                   <button
                     type="button"
                     onClick={() => setSelection(null)}
-                    className="w-7 h-7 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
+                    className="w-9 h-9 -mr-1.5 -mt-1 rounded-[9px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
                     aria-label="Close corridor details"
                   >
                     <X className="w-4 h-4" strokeWidth={1.5} />

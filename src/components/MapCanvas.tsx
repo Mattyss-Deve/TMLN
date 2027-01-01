@@ -4056,14 +4056,14 @@ export function MapCanvas({
     };
 
     // 1-Tap City Veins Recurring Hub Ring Inspection (`chronomap-veins-hub-rings`)
-    const handleVeinsHubClick = (e: maplibregl.MapLayerMouseEvent) => {
-      if (!cityVeinsActiveRef.current || !e.features || e.features.length === 0) return;
-      const props = e.features[0].properties as Record<string, unknown> | undefined;
+    const selectVeinsHubFeature = (feature: maplibregl.MapGeoJSONFeature | undefined): boolean => {
+      if (!cityVeinsActiveRef.current || !feature) return false;
+      const props = feature.properties as Record<string, unknown> | undefined;
       const id = parseFeaturePropertySafe<string>(props?.id);
       const name = parseFeaturePropertySafe<string>(props?.name);
       const visits = Number(props?.visits ?? 0);
       const peakHour = Number(props?.peakHour ?? 12);
-      if (!id || !name) return;
+      if (!id || !name) return false;
       stopClickTimestampRef.current = performance.now();
       setInspectedHub({
         id,
@@ -4071,21 +4071,25 @@ export function MapCanvas({
         visits: Number.isFinite(visits) ? visits : 0,
         peakHour: Number.isFinite(peakHour) ? peakHour : 12,
       });
+      return true;
+    };
+    const handleVeinsHubClick = (e: maplibregl.MapLayerMouseEvent) => {
+      selectVeinsHubFeature(e.features?.[0]);
     };
     map.on('click', CITY_VEINS_HUB_RINGS_LAYER_ID, handleVeinsHubClick);
     map.on('mouseenter', CITY_VEINS_HUB_RINGS_LAYER_ID, setPointerCursor);
     map.on('mouseleave', CITY_VEINS_HUB_RINGS_LAYER_ID, resetPointerCursor);
 
     // 1-Tap 3D Globe Life Constellation Star-Pin Selection
-    const handleGlobePinClick = (e: maplibregl.MapLayerMouseEvent) => {
-      if (!e.features || e.features.length === 0) return;
+    const selectGlobePinFeature = (feature: maplibregl.MapGeoJSONFeature | undefined): boolean => {
+      if (!feature) return false;
       const atlas = globeAtlasRef.current;
-      if (!atlas) return;
-      const props = e.features[0].properties as Record<string, unknown> | undefined;
+      if (!atlas) return false;
+      const props = feature.properties as Record<string, unknown> | undefined;
       const pinId = parseFeaturePropertySafe<string>(props?.id);
-      if (!pinId) return;
+      if (!pinId) return false;
       const matched = atlas.pins.find((p) => p.id === pinId);
-      if (!matched) return;
+      if (!matched) return false;
       stopClickTimestampRef.current = performance.now();
       onPauseGlobeAutoSpinRef.current?.();
       onSelectGlobePinRef.current?.(matched);
@@ -4094,6 +4098,10 @@ export function MapCanvas({
         zoom: Math.max(map.getZoom(), 4.4),
         duration: 550,
       });
+      return true;
+    };
+    const handleGlobePinClick = (e: maplibregl.MapLayerMouseEvent) => {
+      selectGlobePinFeature(e.features?.[0]);
     };
     map.on('click', GLOBE_PINS_CORE_LAYER_ID, handleGlobePinClick);
     map.on('click', GLOBE_PINS_HALO_LAYER_ID, handleGlobePinClick);
@@ -4104,6 +4112,53 @@ export function MapCanvas({
     map.on('mouseleave', GLOBE_PINS_HALO_LAYER_ID, resetPointerCursor);
     map.on('mouseenter', GLOBE_PIN_LABELS_LAYER_ID, setPointerCursor);
     map.on('mouseleave', GLOBE_PIN_LABELS_LAYER_ID, resetPointerCursor);
+
+    // Generous mobile finger-tolerance fallback (±16px City Veins hubs, ±18px Globe pins)
+    const handleSpatialTouchToleranceClick = (e: maplibregl.MapMouseEvent) => {
+      if (performance.now() - stopClickTimestampRef.current < 120) return;
+      const pt = e.point;
+      if (!pt) return;
+
+      if (cityVeinsActiveRef.current && map.getLayer(CITY_VEINS_HUB_RINGS_LAYER_ID)) {
+        const pad = 16;
+        const hits = map.queryRenderedFeatures(
+          [
+            [pt.x - pad, pt.y - pad],
+            [pt.x + pad, pt.y + pad],
+          ],
+          { layers: [CITY_VEINS_HUB_RINGS_LAYER_ID] }
+        );
+        if (hits.length > 0 && selectVeinsHubFeature(hits[0])) {
+          return;
+        }
+      }
+
+      const globeLayers = [
+        GLOBE_PINS_CORE_LAYER_ID,
+        GLOBE_PINS_HALO_LAYER_ID,
+        GLOBE_PIN_LABELS_LAYER_ID,
+      ].filter((id) => Boolean(map.getLayer(id)));
+      if (
+        globeLayers.length > 0 &&
+        (globeModeActiveRef.current || map.getZoom() < 6.4) &&
+        !cityVeinsActiveRef.current &&
+        !swarmActiveRef.current &&
+        !splitActiveRef.current
+      ) {
+        const pad = 18;
+        const hits = map.queryRenderedFeatures(
+          [
+            [pt.x - pad, pt.y - pad],
+            [pt.x + pad, pt.y + pad],
+          ],
+          { layers: globeLayers }
+        );
+        if (hits.length > 0) {
+          selectGlobePinFeature(hits[0]);
+        }
+      }
+    };
+    map.on('click', handleSpatialTouchToleranceClick);
 
     // 1-Tap Native GPU Stop Label Inspection (`chronomap-stop-3d-labels` & `chronomap-stop-anchors`)
     const handleStopFeatureClick = (e: maplibregl.MapLayerMouseEvent) => {
@@ -4190,6 +4245,7 @@ export function MapCanvas({
       map.off('zoomend', handleZoomEndGlobeSync);
       map.off('error', handleMapErrorEvent);
       map.off('style.load', handleStyleLoadEvent);
+      map.off('click', handleSpatialTouchToleranceClick);
       map.off('click', GLOBE_PINS_CORE_LAYER_ID, handleGlobePinClick);
       map.off('click', GLOBE_PINS_HALO_LAYER_ID, handleGlobePinClick);
       map.off('click', GLOBE_PIN_LABELS_LAYER_ID, handleGlobePinClick);
@@ -4772,13 +4828,15 @@ export function MapCanvas({
       effectiveStyle,
       lastSolarDarknessRef.current
     );
-    const veinsColor = buildCityVeinsLineColorExpression(veinsLight);
+    // Keep arterial veins vivid & legible over Satellite imagery as well as Day/Clay/Dark
+    const useDarkLuminousPalette = !veinsLight || effectiveStyle === 'SATELLITE';
+    const veinsColor = buildCityVeinsLineColorExpression(!useDarkLuminousPalette);
     if (map.getLayer(CITY_VEINS_GLOW_LAYER_ID)) {
       map.setPaintProperty(CITY_VEINS_GLOW_LAYER_ID, 'line-color', veinsColor);
       map.setPaintProperty(
         CITY_VEINS_GLOW_LAYER_ID,
         'line-opacity',
-        veinsLight ? 0.18 : 0.24
+        effectiveStyle === 'SATELLITE' ? 0.30 : veinsLight ? 0.22 : 0.24
       );
     }
     if (map.getLayer(CITY_VEINS_CORE_LAYER_ID)) {
@@ -4788,15 +4846,15 @@ export function MapCanvas({
       map.setPaintProperty(
         CITY_VEINS_HUB_RINGS_LAYER_ID,
         'circle-color',
-        veinsLight ? 'rgba(194, 65, 12, 0.14)' : 'rgba(253, 239, 212, 0.14)'
+        !useDarkLuminousPalette ? 'rgba(194, 65, 12, 0.16)' : 'rgba(253, 239, 212, 0.16)'
       );
       map.setPaintProperty(
         CITY_VEINS_HUB_RINGS_LAYER_ID,
         'circle-stroke-color',
-        veinsLight ? '#C2410C' : '#FDEFD4'
+        !useDarkLuminousPalette ? '#C2410C' : '#FDEFD4'
       );
     }
-    cityVeinsPulseLayerRef.current.setIsLightStyle(veinsLight);
+    cityVeinsPulseLayerRef.current.setIsLightStyle(!useDarkLuminousPalette);
 
     if (cityVeinsActive) {
       setInspectedVisit(null);
@@ -5113,9 +5171,10 @@ export function MapCanvas({
               ])
             : ([14.4208, 50.0875] as [number, number]));
 
+        const isSingleCity = (globeAtlasRef.current?.pins.length ?? 0) === 1;
         map.easeTo({
           center: home,
-          zoom: 2.45,
+          zoom: isSingleCity ? 3.1 : 2.45,
           pitch: 12,
           bearing: 0,
           padding: zeroPaddingRef.current,
@@ -6571,11 +6630,12 @@ export function MapCanvas({
         style={{ backgroundColor: spaceBg }}
       />
 
-      {/* 1-Tap City Veins Hub Info Chip (compact, calm obsidian, zero backdrop-filter) */}
+      {/* 1-Tap City Veins Hub Info Chip (compact, calm obsidian, safe below top HUD) */}
       {cityVeinsActive && inspectedHub && (
         <div
-          className="fixed top-[68px] left-1/2 -translate-x-1/2 z-20 pointer-events-auto max-w-[90vw] px-3.5 py-2 rounded-[12px] flex items-center gap-2.5 animate-sheet-up"
+          className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-auto max-w-[90vw] px-3.5 py-2 rounded-[12px] flex items-center gap-2.5 animate-sheet-up"
           style={{
+            top: 'calc(env(safe-area-inset-top, 28px) + 60px)',
             backgroundColor: 'rgba(17, 19, 23, 0.94)',
             border: '1px solid rgba(255, 255, 255, 0.12)',
             boxShadow: '0 12px 28px rgba(0, 0, 0, 0.52)',
@@ -6602,7 +6662,7 @@ export function MapCanvas({
           <button
             type="button"
             onClick={() => setInspectedHub(null)}
-            className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
+            className="w-8 h-8 -mr-1 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors shrink-0"
             aria-label="Close hub details"
           >
             <X className="w-3.5 h-3.5" strokeWidth={1.5} />

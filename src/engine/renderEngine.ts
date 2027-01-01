@@ -1094,7 +1094,12 @@ export async function runDeterministicRender({
       // Fallback cleanly to video-only capture if codec rejects muxed audio track
       stream = canvasStream;
       audioAttached = false;
-      recorder = new MediaRecorder(stream, recorderOptions);
+      try {
+        recorder = new MediaRecorder(stream, recorderOptions);
+      } catch {
+        // Final Android WebView fallback: let MediaRecorder pick its native default container
+        recorder = new MediaRecorder(stream);
+      }
     }
     const chunks: BlobPart[] = [];
 
@@ -1109,15 +1114,32 @@ export async function runDeterministicRender({
         reject(new Error('MediaRecorder unavailable.'));
         return;
       }
+      let settled = false;
+      const onDone = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        fn();
+      };
       recorder.onstop = () => {
-        resolve(
-          new Blob(chunks, {
-            type: codec.mimeType || (codec.extension === 'mp4' ? 'video/mp4' : 'video/webm'),
-          })
+        onDone(() =>
+          resolve(
+            new Blob(chunks, {
+              type:
+                recorder?.mimeType ||
+                codec.mimeType ||
+                (codec.extension === 'mp4' ? 'video/mp4' : 'video/webm'),
+            })
+          )
         );
       };
       recorder.onerror = () => {
-        reject(new Error('Hardware video encoder encountered a recording error.'));
+        onDone(() =>
+          reject(
+            new Error(
+              'Hardware video encoder encountered a recording error. Try 720p or a shorter duration.'
+            )
+          )
+        );
       };
     });
 
@@ -1222,7 +1244,25 @@ export async function runDeterministicRender({
     if (recorder.state !== 'inactive') {
       recorder.stop();
     }
-    const blob = await stoppedPromise;
+    const blob = await Promise.race([
+      stoppedPromise,
+      new Promise<never>((_, reject) =>
+        window.setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Video encoder timed out while finalizing. Try 720p or a shorter duration.'
+              )
+            ),
+          8000
+        )
+      ),
+    ]);
+    if (!blob || blob.size === 0) {
+      throw new Error(
+        'Encoded video was empty (0 bytes). This device WebView may not support the chosen resolution—try 720p.'
+      );
+    }
     const elapsedMs = Math.round(performance.now() - startedAtMs);
     const safeDate = trip.dateKey || 'journey';
     const fileName = `chronomap-studio-${safeDate}-${width}x${height}-${config.fps}fps.${codec.extension}`;

@@ -636,9 +636,10 @@ export default function App() {
     (kind: ToastMessage['kind'], title: string, description?: string) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       setToasts((prev) => [...prev.slice(-2), { id, kind, title, description }]);
+      const durationMs = kind === 'error' ? 4200 : 2200;
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4800);
+      }, durationMs);
     },
     []
   );
@@ -1704,6 +1705,11 @@ export default function App() {
     (dayId: string) => {
       setMetroMapOpen(false);
       if (spatialMode !== 'day') {
+        setCityVeinsPlaying(false);
+        setSwarmPlaying(false);
+        setSwarmFocusedDayId(null);
+        setGlobeAutoSpin(false);
+        setOrbitalDiveRequest(null);
         setSpatialMode('day');
         setSelectedGlobePin(null);
       }
@@ -2259,6 +2265,7 @@ export default function App() {
   }, [controller, summaryIndex, pushToast]);
 
   const handleExitCityVeins = useCallback(() => {
+    setCityVeinsPlaying(false);
     setSpatialMode('day');
   }, []);
 
@@ -2290,6 +2297,7 @@ export default function App() {
   }, [controller, summaryIndex, globeAtlas, requestGlobeAtlas]);
 
   const handleExitGlobeMode = useCallback(() => {
+    setGlobeAutoSpin(false);
     setSelectedGlobePin(null);
     setOrbitalDiveRequest(null);
     setSpatialMode('day');
@@ -2471,6 +2479,14 @@ export default function App() {
         'info',
         'Load a timeline first',
         'Import a Google Timeline or launch the Prague demo.'
+      );
+      return;
+    }
+    if (visibleDays.length < 2) {
+      pushToast(
+        'info',
+        'Needs 2+ days',
+        'Time Swarm replays 2 to 7 days together. Import a multi-day timeline first.'
       );
       return;
     }
@@ -2748,12 +2764,14 @@ export default function App() {
     if (splitCompareMode === 'eras') {
       const l = splitEraResolution.leftEra;
       const r = splitEraResolution.rightEra;
+      const leftHead = l.rangeLabel ? `${l.label} (${l.rangeLabel})` : l.label;
+      const rightHead = r.rangeLabel ? `${r.label} (${r.rangeLabel})` : r.label;
       return {
-        leftLabel: `${l.label} · ${l.dayCount}d · ${formatDistance(
+        leftLabel: `${leftHead} · ${l.dayCount}d · ${formatDistance(
           l.totalDistanceM,
           effectiveSettings.units
         )}`,
-        rightLabel: `${r.label} · ${r.dayCount}d · ${formatDistance(
+        rightLabel: `${rightHead} · ${r.dayCount}d · ${formatDistance(
           r.totalDistanceM,
           effectiveSettings.units
         )}`,
@@ -3662,7 +3680,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Progressive-Disclosure Studio & Tools Action Sheet (Lazy-mounted ONLY when open) */}
+      {/* Visual Gallery Studio Hub (Lazy-mounted ONLY when open) */}
       {toolsSheetOpen && !hudHidden && (
         <Suspense fallback={<DelayedChunkFallback />}>
           <ToolsMenuSheet
@@ -3672,6 +3690,16 @@ export default function App() {
             pendingPhotoCount={pendingPhotoCount}
             isExportingPostcard={isExportingPostcard}
             onSelectAction={handleToolsMenuAction}
+            activeSpatialMode={spatialMode}
+            onExitSpatialMode={() => {
+              if (spatialMode === 'veins') handleExitCityVeins();
+              else if (spatialMode === 'globe') handleExitGlobeMode();
+              else if (spatialMode === 'swarm') handleExitSwarmMode();
+              else if (spatialMode === 'split') handleExitSplitMode();
+            }}
+            dayCount={visibleDays.length}
+            totalDistanceM={summaryIndex?.lifetimeStats?.totalDistanceM ?? 0}
+            units={effectiveSettings.units}
           />
         </Suspense>
       )}

@@ -6,7 +6,6 @@ import {
   Loader2,
   MapPin,
   Sparkles,
-  X,
 } from 'lucide-react';
 import type {
   AccentThemeId,
@@ -28,8 +27,10 @@ import {
   type PosterRenderMetrics,
   type PosterScopeId,
 } from '../utils/posterRenderer';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { ACCENT_THEMES } from '../utils/settings';
 import { playUiFeedback } from '../utils/soundEngine';
+import { ModalHeader, SegmentedControl } from './ui/SurfacePrimitives';
 
 interface PrintStudioModalProps {
   isOpen: boolean;
@@ -168,6 +169,7 @@ export function PrintStudioModal({
     const loadScope = async () => {
       if (scope === 'DAY') {
         setScopeTrips(activeTrip ? [activeTrip] : []);
+        setIsLoadingScope(false);
         return;
       }
 
@@ -180,6 +182,7 @@ export function PrintStudioModal({
 
       if (matching.length === 0) {
         setScopeTrips(activeTrip ? [activeTrip] : []);
+        setIsLoadingScope(false);
         return;
       }
 
@@ -340,38 +343,25 @@ export function PrintStudioModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Frame className="w-4 h-4 shrink-0" style={{ color: accent.primary }} />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-white truncate">
-                  Cartographic Print Studio
-                </h2>
-                <span className="px-1.5 py-0.5 rounded bg-white/[0.08] font-mono text-[10px] font-semibold text-cyan-200">
-                  {targetDims.width}×{targetDims.height} {targetDims.tierLabel}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                Museum-grade generative city prints · {formatDistance(dataset.totalDistanceM, units)} ·{' '}
-                {dataset.journeyCount} {dataset.journeyCount === 1 ? 'day' : 'days'}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={isExporting}
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] disabled:opacity-40"
-            aria-label="Close Print Studio"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <ModalHeader
+          title="Print Studio"
+          subtitle={`${formatDistance(dataset.totalDistanceM, units)} · ${dataset.journeyCount} ${
+            dataset.journeyCount === 1 ? 'day' : 'days'
+          }`}
+          icon={<Frame className="w-4 h-4 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />}
+          onClose={() => {
+            if (!isExporting) onClose();
+          }}
+          closeLabel="Close Print Studio"
+          rightSlot={
+            <span className="px-2 py-0.5 rounded-[7px] bg-[#181B20] border border-white/[0.08] font-mono text-[10px] font-semibold tabular-nums text-[#D1D5DB]">
+              {targetDims.width}×{targetDims.height} {targetDims.tierLabel}
+            </span>
+          }
+        />
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto obsidian-scroll p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+        <div className="flex-1 overflow-y-auto obsidian-scroll p-3.5 sm:p-4 safe-bottom-dock grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           {/* Left: Live Museum Poster Preview */}
           <div className="relative rounded-xl border border-white/[0.08] bg-[#060910] p-4 flex flex-col items-center justify-center min-h-[340px]">
             <div className="relative max-w-full max-h-[64vh] shadow-[0_24px_64px_rgba(0,0,0,0.75)] rounded overflow-hidden">
@@ -381,7 +371,7 @@ export function PrintStudioModal({
               />
               {(isLoadingScope || isRenderingPreview) && (
                 <div className="absolute inset-0 bg-[#090A0C]/75 flex items-center justify-center gap-2 text-xs text-white">
-                  <Loader2 className="w-4 h-4 animate-spin" style={{ color: accent.primary }} />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8]" strokeWidth={ICON_STROKE_WIDTH} />
                   <span>
                     {isLoadingScope ? 'Gathering trajectories...' : 'Compositing print...'}
                   </span>
@@ -390,9 +380,12 @@ export function PrintStudioModal({
             </div>
 
             {metrics && (
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono text-slate-400">
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono tabular-nums text-[#8B92A0]">
                 <span>
-                  {metrics.bounds.centerLat.toFixed(3)}°N, {metrics.bounds.centerLng.toFixed(3)}°E
+                  {Math.abs(metrics.bounds.centerLat).toFixed(3)}°
+                  {metrics.bounds.centerLat >= 0 ? 'N' : 'S'},{' '}
+                  {Math.abs(metrics.bounds.centerLng).toFixed(3)}°
+                  {metrics.bounds.centerLng >= 0 ? 'E' : 'W'}
                 </span>
                 <span>·</span>
                 <span>{metrics.renderedSegments.toLocaleString()} strokes</span>
@@ -404,53 +397,31 @@ export function PrintStudioModal({
 
           {/* Right: Museum Edition, Layout, Typography & Export Controls */}
           <div className="space-y-3.5 min-w-0">
-            {/* Scope Selector — Open Hairline Section */}
+            {/* Scope Selector — Unified SegmentedControl */}
             <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
               <div className="text-[12px] font-medium text-[#8B92A0]">
                 Archive scope
               </div>
-              <div className="grid grid-cols-4 gap-1">
-                {(
-                  [
-                    { id: 'DAY', label: 'Day' },
-                    { id: 'MONTH', label: 'Month' },
-                    { id: 'YEAR', label: 'Year' },
-                    { id: 'ALL_TIME', label: 'All' },
-                  ] as const
-                ).map((item) => {
-                  const active = scope === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setScope(item.id)}
-                      className="py-1.5 rounded-lg text-xs font-semibold border transition-all"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: accent.softBg,
-                              borderColor: accent.border,
-                              color: accent.text,
-                            }
-                          : {
-                              backgroundColor: 'rgba(255,255,255,0.03)',
-                              borderColor: 'rgba(255,255,255,0.08)',
-                              color: '#94a3b8',
-                            }
-                      }
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
+              <SegmentedControl<PosterScopeId>
+                fullWidth
+                size="sm"
+                value={scope}
+                onChange={setScope}
+                ariaLabel="Poster archive scope"
+                options={[
+                  { id: 'DAY', label: 'Day' },
+                  { id: 'MONTH', label: 'Month' },
+                  { id: 'YEAR', label: 'Year' },
+                  { id: 'ALL_TIME', label: 'All' },
+                ]}
+              />
 
               {scope === 'YEAR' && availableYears.length > 0 && (
                 <select
                   aria-label="Select year"
                   value={selectedYear}
                   onChange={(e) => setSelectedYear(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/[0.1] text-xs font-mono text-slate-200"
+                  className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
                 >
                   {availableYears.map((y) => (
                     <option key={y} value={y}>
@@ -465,7 +436,7 @@ export function PrintStudioModal({
                   aria-label="Select month"
                   value={selectedMonth}
                   onChange={(e) => setSelectedMonth(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/[0.1] text-xs font-mono text-slate-200"
+                  className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
                 >
                   {availableMonths.map((ym) => (
                     <option key={ym} value={ym}>
@@ -653,20 +624,16 @@ export function PrintStudioModal({
                 type="button"
                 disabled={isExporting || isLoadingScope || dataset.routes.length === 0}
                 onClick={() => void handleExportPoster()}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
-                style={{
-                  backgroundColor: accent.buttonBg,
-                  color: accent.buttonText,
-                }}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[11px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
               >
                 {isExporting ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={ICON_STROKE_WIDTH} />
                     <span>Rendering {targetDims.tierLabel} PNG...</span>
                   </>
                 ) : (
                   <>
-                    <Download className="w-4 h-4" />
+                    <Download className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                     <span>
                       Save / Share {targetDims.tierLabel} PNG ({targetDims.width}×{targetDims.height})
                     </span>

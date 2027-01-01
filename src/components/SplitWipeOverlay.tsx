@@ -508,11 +508,25 @@ export function SplitWipeOverlay({
         pitch: primaryMap.getPitch(),
       });
     };
+    const syncResize = () => {
+      try {
+        compareMap.resize();
+        syncCamera();
+      } catch {
+        // Ignore disposed map resize
+      }
+    };
     primaryMap.on('move', syncCamera);
+    primaryMap.on('resize', syncResize);
 
     return () => {
       styleLoadedRef.current = false;
       compareMap.off('style.load', onStyleLoad);
+      try {
+        primaryMap.off('resize', syncResize);
+      } catch {
+        // Ignore already-disposed primary map
+      }
       disposeSplitCompareMap(primaryMap, syncCamera, compareMap);
       compareMapRef.current = null;
       unifiedRegRef.current = null;
@@ -620,8 +634,11 @@ export function SplitWipeOverlay({
         />
       </div>
 
-      {/* Minimal Floating Left / Right Side Badges (Solid obsidian surface) */}
-      <div className="fixed top-[60px] left-3 right-3 sm:left-4 sm:right-4 safe-top-hud flex items-center justify-between gap-2 pointer-events-none">
+      {/* Minimal Floating Left / Right Side Badges (Solid obsidian surface, safe below top HUD) */}
+      <div
+        className="fixed left-3 right-3 sm:left-4 sm:right-4 flex items-center justify-between gap-2 pointer-events-none"
+        style={{ top: 'calc(env(safe-area-inset-top, 28px) + 60px)' }}
+      >
         <div
           ref={leftBadgeRef}
           className="h-7 px-2.5 rounded-[9px] flex items-center gap-1.5 text-[11px] font-medium text-[#F4F5F7] tabular-nums max-w-[44vw] transition-opacity duration-150"

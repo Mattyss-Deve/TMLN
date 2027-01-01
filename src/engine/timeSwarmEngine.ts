@@ -242,6 +242,73 @@ export function getSwarmPresetDays<T extends SwarmDayCandidate>(
   return sortChronoAsc(recentMostFirst.slice(0, SWARM_MAX_DAYS));
 }
 
+export interface SwarmPresetResolutionMeta {
+  effectivePreset: SwarmPresetId;
+  usedWeekFallback: boolean;
+  displayLabel: string;
+}
+
+/**
+ * Resolves accurate display labeling for the active Time Swarm preset,
+ * detecting when the active calendar week has `< 2` days so the UI never
+ * misleadingly shows "This Week" when it fell back to recent days.
+ */
+export function resolveSwarmPresetMeta<T extends SwarmDayCandidate>(
+  allDays: readonly T[],
+  activeDayId: string | null | undefined,
+  requestedPreset: SwarmPresetId
+): SwarmPresetResolutionMeta {
+  if (requestedPreset === 'recent5') {
+    return { effectivePreset: 'recent5', usedWeekFallback: false, displayLabel: 'Recent 5' };
+  }
+  if (requestedPreset === 'busiest5') {
+    return { effectivePreset: 'busiest5', usedWeekFallback: false, displayLabel: 'Busiest 5' };
+  }
+  if (requestedPreset === 'custom') {
+    return { effectivePreset: 'custom', usedWeekFallback: false, displayLabel: 'Custom' };
+  }
+
+  const recentMostFirst = allDays
+    .slice()
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  const anchor =
+    (activeDayId
+      ? allDays.find((d) => d.id === activeDayId || d.dateKey === activeDayId)
+      : undefined) ?? recentMostFirst[0];
+  const anchorDate = anchor ? parseDateKeyLocal(anchor.dateKey) : null;
+  if (anchorDate) {
+    const isoDow = (anchorDate.getDay() + 6) % 7;
+    const monday = new Date(
+      anchorDate.getFullYear(),
+      anchorDate.getMonth(),
+      anchorDate.getDate() - isoDow
+    );
+    const sunday = new Date(
+      monday.getFullYear(),
+      monday.getMonth(),
+      monday.getDate() + 6
+    );
+    const mondayKey = toDateKeyLocal(monday);
+    const sundayKey = toDateKeyLocal(sunday);
+    const sameWeekCount = allDays.filter(
+      (d) => d.dateKey >= mondayKey && d.dateKey <= sundayKey
+    ).length;
+    if (sameWeekCount >= SWARM_MIN_DAYS) {
+      return {
+        effectivePreset: 'week',
+        usedWeekFallback: false,
+        displayLabel: 'This Week',
+      };
+    }
+  }
+
+  return {
+    effectivePreset: 'recent5',
+    usedWeekFallback: true,
+    displayLabel: 'Recent Days',
+  };
+}
+
 export interface StagedSwarmMember {
   index: number;
   dayId: string;

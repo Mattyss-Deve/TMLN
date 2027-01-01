@@ -87,11 +87,56 @@ export interface SplitDaySummaryLike {
 export interface SplitEraBucket {
   id: string;
   label: string;
+  /** Compact human-readable date span (e.g. `Jan–Jun` or `Jan 5–Jan 18`) for single-year halves. */
+  rangeLabel?: string;
   timeframe: string; // '2025' | '2026' | 'all'
   dateRange?: [string, string]; // set for single-year First Half / Second Half fallback
   dayCount: number;
   totalDistanceM: number;
   dayIds: string[];
+}
+
+const MONTH_SHORT_EN = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export function formatCompactEraDateRange(
+  dateRange?: [string, string]
+): string | undefined {
+  if (!dateRange) return undefined;
+  const parse = (k: string): { y: number; m: number; d: number } | null => {
+    const p = k.split('-');
+    if (p.length !== 3) return null;
+    const y = Number(p[0]);
+    const m = Number(p[1]);
+    const d = Number(p[2]);
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return { y, m, d };
+  };
+  const start = parse(dateRange[0]);
+  const end = parse(dateRange[1]);
+  if (!start || !end) return undefined;
+  const m0 = MONTH_SHORT_EN[start.m - 1];
+  const m1 = MONTH_SHORT_EN[end.m - 1];
+  if (dateRange[0] === dateRange[1]) {
+    return `${m0} ${start.d}`;
+  }
+  if (start.m === end.m) {
+    return `${m0} ${start.d}–${end.d}`;
+  }
+  return `${m0}–${m1}`;
 }
 
 export interface SplitEraResolution {
@@ -193,6 +238,7 @@ export function resolveSplitEras(
     return {
       id,
       label,
+      rangeLabel: formatCompactEraDateRange(dateRange),
       timeframe: 'all',
       dateRange,
       dayCount: slice.length,

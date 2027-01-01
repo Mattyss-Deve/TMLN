@@ -275,7 +275,7 @@ describe('ChronoMap v5.0.0 — 3. Single-Source Design Tokens & Zero Vibe-Code A
   });
 
   it('enforces zero raw emojis, zero neon glow slop, zero backdrop-filter blur, zero FBO props, and v5.0.0 build invariants', () => {
-    expect(APP_VERSION).toBe('v5.0.0');
+    expect(APP_VERSION).toBe('v5.1.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(hasAccess('render_studio')).toBe(true);
 

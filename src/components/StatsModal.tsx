@@ -21,9 +21,90 @@ import { formatDistance, formatDuration, formatHours } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { MODE_COLORS } from '../utils/geo';
 import { ICON_STROKE_WIDTH } from '../theme/designTokens';
-import { ACCENT_THEMES } from '../utils/settings';
 import { ModeIcon } from './ModeIcon';
 import { ModalHeader, SheetShell } from './ui/SurfacePrimitives';
+
+export interface SafeLifetimeStatsSummary {
+  totalDistanceM: number;
+  totalTrips: number;
+  totalDays: number;
+  totalMovingMs: number;
+  maxModeDist: number;
+  modeBreakdown: Array<
+    LifetimeStats['modeBreakdown'][number] & {
+      safeDistanceM: number;
+      safeDurationMs: number;
+      safeSegmentCount: number;
+      barPercent: number;
+    }
+  >;
+  topLocations: LifetimeStats['topLocations'];
+}
+
+function safeNonNeg(val: number): number {
+  return Number.isFinite(val) && val > 0 ? val : 0;
+}
+
+/**
+ * Sanitizes lifetime stats so empty, sparse, or corrupted timelines never
+ * render `NaN`, `Infinity`, or broken bar percentages inside `StatsModal`.
+ */
+export function sanitizeLifetimeStats(
+  stats: LifetimeStats | null | undefined
+): SafeLifetimeStatsSummary {
+  if (!stats) {
+    return {
+      totalDistanceM: 0,
+      totalTrips: 0,
+      totalDays: 0,
+      totalMovingMs: 0,
+      maxModeDist: 1,
+      modeBreakdown: [],
+      topLocations: [],
+    };
+  }
+
+  const rawModes = Array.isArray(stats.modeBreakdown) ? stats.modeBreakdown : [];
+  const maxModeDist = Math.max(
+    1,
+    ...rawModes.map((m) => safeNonNeg(m.distanceM))
+  );
+  const totalMovingMs = rawModes.reduce(
+    (sum, item) => sum + safeNonNeg(item.durationMs),
+    0
+  );
+
+  const modeBreakdown = rawModes.map((item) => {
+    const safeDistanceM = safeNonNeg(item.distanceM);
+    const safeDurationMs = safeNonNeg(item.durationMs);
+    const safeSegmentCount = Math.round(safeNonNeg(item.segmentCount));
+    const barPercent =
+      safeDistanceM > 0
+        ? Math.min(100, Math.max(3, Math.round((safeDistanceM / maxModeDist) * 100)))
+        : 0;
+    return {
+      ...item,
+      safeDistanceM,
+      safeDurationMs,
+      safeSegmentCount,
+      barPercent,
+    };
+  });
+
+  const topLocations = (Array.isArray(stats.topLocations) ? stats.topLocations : []).filter(
+    (loc) => Number.isFinite(loc.lat) && Number.isFinite(loc.lng)
+  );
+
+  return {
+    totalDistanceM: safeNonNeg(stats.totalDistanceM),
+    totalTrips: Math.round(safeNonNeg(stats.totalTrips)),
+    totalDays: Math.round(safeNonNeg(stats.totalDays)),
+    totalMovingMs,
+    maxModeDist,
+    modeBreakdown,
+    topLocations,
+  };
+}
 
 interface StatsModalProps {
   isOpen: boolean;
@@ -63,15 +144,8 @@ export function StatsModal({
 
   if (!isOpen || !stats) return null;
 
-  const accent = ACCENT_THEMES[accentTheme];
-  const maxModeDist = Math.max(
-    1,
-    ...stats.modeBreakdown.map((m) => m.distanceM)
-  );
-  const totalMovingMs = stats.modeBreakdown.reduce(
-    (sum, item) => sum + item.durationMs,
-    0
-  );
+  void accentTheme;
+  const safe = sanitizeLifetimeStats(stats);
 
   return (
     <SheetShell
@@ -82,45 +156,34 @@ export function StatsModal({
       maxWidthClass="max-w-2xl"
     >
       <ModalHeader
-        title="Statistics & Heatmap"
+        title="Lifetime Stats"
         icon={<BarChart3 className="w-4 h-4 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />}
         onClose={onClose}
         closeLabel="Close stats modal"
       />
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto obsidian-scroll px-5 py-4 space-y-5">
+        <div className="flex-1 overflow-y-auto obsidian-scroll px-5 py-4 space-y-5 safe-bottom-dock">
           {/* All-Time Heatmap Toggle Strip */}
           <div
-            className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-3"
-            style={{
-              backgroundColor: showHeatmap
-                ? accent.softBg
-                : 'rgba(255,255,255,0.025)',
-              borderColor: showHeatmap
-                ? accent.border
-                : 'rgba(255,255,255,0.07)',
-            }}
+            className={`p-3 rounded-[14px] border flex flex-wrap items-center justify-between gap-3 transition-colors ${
+              showHeatmap
+                ? 'bg-[#21252C] border-[#38BDF8]/40'
+                : 'bg-[#181B20] border-white/[0.08]'
+            }`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                style={{
-                  backgroundColor: showHeatmap
-                    ? `${accent.primary}25`
-                    : 'rgba(244,63,94,0.14)',
-                }}
-              >
+              <div className="w-9 h-9 rounded-[10px] bg-[#111317] border border-white/[0.08] flex items-center justify-center shrink-0">
                 <Flame
-                  className="w-4 h-4"
-                  style={{ color: showHeatmap ? accent.primary : '#fb7185' }}
+                  className={`w-4 h-4 ${showHeatmap ? 'text-[#38BDF8]' : 'text-rose-400'}`}
+                  strokeWidth={ICON_STROKE_WIDTH}
                 />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-medium text-white">
+                <div className="text-xs font-medium text-[#F4F5F7]">
                   All-time heatmap layer
                 </div>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-[#8B92A0]">
                   Density overlay of historical corridors across the map
                 </div>
               </div>
@@ -131,7 +194,7 @@ export function StatsModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.12] text-xs font-medium text-white active:scale-[0.98] transition-all"
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-[9px] bg-[#181B20] hover:bg-[#272B33] border border-white/[0.08] text-xs font-medium text-[#F4F5F7] active:scale-[0.98] transition-all"
                 >
                   View map
                 </button>
@@ -142,17 +205,15 @@ export function StatsModal({
                 aria-checked={showHeatmap}
                 disabled={isLoadingHeatmap}
                 onClick={onToggleHeatmap}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium active:scale-[0.98] transition-all disabled:opacity-60"
-                style={{
-                  backgroundColor: showHeatmap
-                    ? accent.buttonBg
-                    : 'rgba(255,255,255,0.08)',
-                  color: showHeatmap ? accent.buttonText : '#e2e8f0',
-                }}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-60 ${
+                  showHeatmap
+                    ? 'btn-primary-alabaster'
+                    : 'bg-[#21252C] hover:bg-[#272B33] border border-white/[0.08] text-[#F4F5F7]'
+                }`}
               >
                 {isLoadingHeatmap ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={ICON_STROKE_WIDTH} />
                     <span>Building...</span>
                   </>
                 ) : (
@@ -172,23 +233,17 @@ export function StatsModal({
                     onClose();
                     onOpenYearInMotion();
                   }}
-                  className="p-3 rounded-xl border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.99] transition-all flex items-center gap-3 text-left"
+                  className="p-3 rounded-[14px] border border-white/[0.08] bg-[#181B20] hover:bg-[#21252C] active:scale-[0.99] transition-all flex items-center gap-3 text-left"
                 >
-                  <div
-                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: accent.softBg,
-                      color: accent.primary,
-                    }}
-                  >
-                    <Film className="w-4 h-4" />
+                  <div className="w-9 h-9 rounded-[10px] bg-[#111317] border border-white/[0.08] flex items-center justify-center shrink-0 text-[#38BDF8]">
+                    <Film className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white">
-                      Year-in-Motion 60s
+                    <div className="text-xs font-semibold text-[#F4F5F7]">
+                      Year in Motion
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      Automated 60s hyperlapse montage &amp; Woven Skyline
+                    <div className="text-[11px] text-[#8B92A0] truncate">
+                      60-second highlight film of your year
                     </div>
                   </div>
                 </button>
@@ -200,17 +255,17 @@ export function StatsModal({
                     onClose();
                     onOpenPrintStudio();
                   }}
-                  className="p-3 rounded-xl border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.06] active:scale-[0.99] transition-all flex items-center gap-3 text-left"
+                  className="p-3 rounded-[14px] border border-white/[0.08] bg-[#181B20] hover:bg-[#21252C] active:scale-[0.99] transition-all flex items-center gap-3 text-left"
                 >
-                  <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-amber-500/15 text-amber-300">
-                    <Frame className="w-4 h-4" />
+                  <div className="w-9 h-9 rounded-[10px] bg-[#111317] border border-white/[0.08] flex items-center justify-center shrink-0 text-amber-400">
+                    <Frame className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white">
-                      4K Print Studio
+                    <div className="text-xs font-semibold text-[#F4F5F7]">
+                      Print Studio
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      4 museum map editions · 4K PNG archival export
+                    <div className="text-[11px] text-[#8B92A0] truncate">
+                      Export a 4K framed map poster
                     </div>
                   </div>
                 </button>
@@ -252,29 +307,29 @@ export function StatsModal({
           )}
 
           {/* Lifetime KPIs — Unified Open Hairline Bar */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 rounded-xl bg-white/[0.025] border border-white/[0.06] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.06]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 rounded-[14px] bg-[#181B20] border border-white/[0.07] divide-y sm:divide-y-0 sm:divide-x divide-white/[0.07]">
             <div className="px-3.5 py-3">
-              <div className="text-[11px] text-slate-400">Total distance</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
-                {formatDistance(stats.totalDistanceM, units)}
+              <div className="text-[11px] text-[#8B92A0]">Total distance</div>
+              <div className="mt-1 text-base font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                {formatDistance(safe.totalDistanceM, units)}
               </div>
             </div>
             <div className="px-3.5 py-3">
-              <div className="text-[11px] text-slate-400">Journeys</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
-                {stats.totalTrips.toLocaleString()}
+              <div className="text-[11px] text-[#8B92A0]">Journeys</div>
+              <div className="mt-1 text-base font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                {safe.totalTrips.toLocaleString()}
               </div>
             </div>
             <div className="px-3.5 py-3">
-              <div className="text-[11px] text-slate-400">Active days</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
-                {stats.totalDays.toLocaleString()}
+              <div className="text-[11px] text-[#8B92A0]">Active days</div>
+              <div className="mt-1 text-base font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                {safe.totalDays.toLocaleString()}
               </div>
             </div>
             <div className="px-3.5 py-3">
-              <div className="text-[11px] text-slate-400">Moving time</div>
-              <div className="mt-1 text-base font-mono font-semibold text-white tabular-nums whitespace-nowrap">
-                {formatHours(totalMovingMs)}
+              <div className="text-[11px] text-[#8B92A0]">Moving time</div>
+              <div className="mt-1 text-base font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                {formatHours(safe.totalMovingMs)}
               </div>
             </div>
           </div>
@@ -284,15 +339,11 @@ export function StatsModal({
             <h3 className="text-[12px] font-medium text-[#8B92A0]">
               Transport modes
             </h3>
-            {stats.modeBreakdown.length === 0 ? (
-              <p className="text-xs text-slate-400">No moving segments recorded.</p>
+            {safe.modeBreakdown.length === 0 ? (
+              <p className="text-xs text-[#8B92A0]">No moving segments recorded.</p>
             ) : (
               <div className="divide-y divide-white/[0.06]">
-                {stats.modeBreakdown.map((item) => {
-                  const pct = Math.max(
-                    3,
-                    Math.round((item.distanceM / maxModeDist) * 100)
-                  );
+                {safe.modeBreakdown.map((item) => {
                   const color = MODE_COLORS[item.mode];
                   return (
                     <div
@@ -310,19 +361,19 @@ export function StatsModal({
                           >
                             <ModeIcon mode={item.mode} className="w-3.5 h-3.5" />
                           </span>
-                          <span className="font-medium text-slate-100">
+                          <span className="font-medium text-[#F4F5F7]">
                             {item.label}
                           </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">
-                            {item.segmentCount} legs
+                          <span className="text-[11px] text-[#6B7280] tabular-nums">
+                            {item.safeSegmentCount} {item.safeSegmentCount === 1 ? 'leg' : 'legs'}
                           </span>
                         </div>
 
-                        <div className="font-mono text-[11px] text-slate-200 tabular-nums whitespace-nowrap shrink-0">
-                          <span>{formatDistance(item.distanceM, units)}</span>
-                          <span className="text-slate-600 mx-1.5">·</span>
-                          <span className="text-slate-400">
-                            {formatHours(item.durationMs)}
+                        <div className="font-mono text-[11px] text-[#D1D5DB] tabular-nums whitespace-nowrap shrink-0">
+                          <span>{formatDistance(item.safeDistanceM, units)}</span>
+                          <span className="text-[#6B7280] mx-1.5">·</span>
+                          <span className="text-[#8B92A0]">
+                            {formatHours(item.safeDurationMs)}
                           </span>
                         </div>
                       </div>
@@ -331,7 +382,7 @@ export function StatsModal({
                         <div
                           className="h-full rounded-full"
                           style={{
-                            width: `${pct}%`,
+                            width: `${item.barPercent}%`,
                             backgroundColor: color,
                           }}
                         />
@@ -348,11 +399,11 @@ export function StatsModal({
             <h3 className="text-[12px] font-medium text-[#8B92A0]">
               Most visited places
             </h3>
-            {stats.topLocations.length === 0 ? (
-              <p className="text-xs text-slate-400">No place visits detected.</p>
+            {safe.topLocations.length === 0 ? (
+              <p className="text-xs text-[#8B92A0]">No place visits detected.</p>
             ) : (
               <div className="divide-y divide-white/[0.06]">
-                {stats.topLocations.map((loc, idx) => {
+                {safe.topLocations.map((loc, idx) => {
                   const displayName = resolveVisitDisplayName(
                     loc,
                     nicknames,
@@ -433,11 +484,11 @@ export function StatsModal({
                               setEditingCoordKey(loc.coordKey);
                               setDraftName(displayName);
                             }}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
+                            className="w-9 h-9 rounded-[9px] flex items-center justify-center text-[#8B92A0] hover:text-[#F4F5F7] hover:bg-[#21252C] active:scale-[0.98] transition-all"
                             title="Assign custom nickname"
                             aria-label={`Rename ${displayName}`}
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <Edit3 className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
                           </button>
                         </div>
                       )}
