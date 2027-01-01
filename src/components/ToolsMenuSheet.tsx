@@ -17,7 +17,7 @@ import { formatDistance } from '../utils/format';
 import { triggerCrownTick } from '../utils/haptics';
 import { APP_VERSION } from '../utils/settings';
 import { FeatureArtwork, type FeatureArtworkKey } from './hub/FeatureArtwork';
-import { ModalHeader, SheetShell } from './ui/SurfacePrimitives';
+import { ModalHeader, SectionHeading, SheetShell } from './ui/SurfacePrimitives';
 
 export type ToolsMenuActionId =
   | 'EARTH_GLOBE'
@@ -377,12 +377,7 @@ export function ToolsMenuSheet({
 
         {/* Section 1 — Explore the Map (2x2 Visual Card Grid) */}
         <section className="space-y-2.5" aria-labelledby="hub-section-explore">
-          <h3
-            id="hub-section-explore"
-            className="text-[12px] font-medium text-[#8B92A0] tracking-[0.01em]"
-          >
-            Explore the Map
-          </h3>
+          <SectionHeading id="hub-section-explore" title="Explore the Map" />
           <div className="grid grid-cols-2 gap-2.5">
             {EXPLORE_MAP_ITEMS.map((item) => {
               const isActive =
@@ -398,10 +393,10 @@ export function ToolsMenuSheet({
                   type="button"
                   onClick={() => handleCardSelect(item)}
                   aria-disabled={Boolean(hint)}
-                  className={`group rounded-[14px] overflow-hidden text-left bg-[#181B20] border transition-all duration-100 active:scale-[0.98] flex flex-col ${
+                  className={`group rounded-[14px] overflow-hidden text-left bg-[#171A20] border transition-all duration-100 active:scale-[0.98] flex flex-col ${
                     isActive
-                      ? 'border-[#38BDF8] ring-1 ring-[#38BDF8]/40'
-                      : 'border-white/[0.08] hover:border-white/[0.16] hover:bg-[#1E2229]'
+                      ? 'border-[#38BDF8] bg-[#20242C] ring-1 ring-[#38BDF8]/40'
+                      : 'border-white/[0.08] hover:border-white/[0.16] hover:bg-[#20242C]'
                   } ${hint ? 'opacity-65' : ''}`}
                 >
                   <div className="relative aspect-[15/8] w-full bg-[#0D0F14] border-b border-white/[0.06] overflow-hidden">
@@ -433,12 +428,7 @@ export function ToolsMenuSheet({
 
         {/* Section 2 — Your Archive (2-Column Visual Cards) */}
         <section className="space-y-2.5" aria-labelledby="hub-section-archive">
-          <h3
-            id="hub-section-archive"
-            className="text-[12px] font-medium text-[#8B92A0] tracking-[0.01em]"
-          >
-            Your Archive
-          </h3>
+          <SectionHeading id="hub-section-archive" title="Your Archive" />
           <div className="grid grid-cols-2 gap-2.5">
             {ARCHIVE_ITEMS.map((item) => {
               const subtitle =
@@ -450,7 +440,7 @@ export function ToolsMenuSheet({
                   key={item.id}
                   type="button"
                   onClick={() => handleCardSelect(item)}
-                  className="group rounded-[14px] overflow-hidden text-left bg-[#181B20] hover:bg-[#1E2229] border border-white/[0.08] hover:border-white/[0.16] transition-all duration-100 active:scale-[0.98] flex flex-col"
+                  className="group rounded-[14px] overflow-hidden text-left bg-[#171A20] hover:bg-[#20242C] border border-white/[0.08] hover:border-white/[0.16] transition-all duration-100 active:scale-[0.98] flex flex-col"
                 >
                   <div className="relative aspect-[15/8] w-full bg-[#0D0F14] border-b border-white/[0.06] overflow-hidden">
                     <FeatureArtwork artwork={item.artwork} />
@@ -477,12 +467,7 @@ export function ToolsMenuSheet({
 
         {/* Section 3 — Create & Export (3 Horizontal Visual Cards for Portrait Readability) */}
         <section className="space-y-2.5" aria-labelledby="hub-section-create">
-          <h3
-            id="hub-section-create"
-            className="text-[12px] font-medium text-[#8B92A0] tracking-[0.01em]"
-          >
-            Create &amp; Export
-          </h3>
+          <SectionHeading id="hub-section-create" title="Create & Export" />
           <div className="space-y-2">
             {CREATE_EXPORT_ITEMS.map((item) => {
               const hint = getToolSparseDataHint(item.id, {
@@ -495,7 +480,7 @@ export function ToolsMenuSheet({
                   type="button"
                   onClick={() => handleCardSelect(item)}
                   aria-disabled={Boolean(hint)}
-                  className={`w-full min-h-[72px] p-2 pr-3 rounded-[14px] bg-[#181B20] hover:bg-[#1E2229] border border-white/[0.08] hover:border-white/[0.16] flex items-center gap-3 text-left group transition-all duration-100 active:scale-[0.985] ${
+                  className={`w-full min-h-[72px] p-2 pr-3 rounded-[14px] bg-[#171A20] hover:bg-[#20242C] border border-white/[0.08] hover:border-white/[0.16] flex items-center gap-3 text-left group transition-all duration-100 active:scale-[0.985] ${
                     hint ? 'opacity-65' : ''
                   }`}
                 >

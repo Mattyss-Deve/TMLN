@@ -288,6 +288,6 @@ describe('ChronoMap v3.2.0 — 4K Cartographic Print Studio', () => {
     }
     expect(Object.keys(POSTER_EDITIONS)).toHaveLength(4);
     expect(resolvePosterEdition('UNKNOWN_EDITION').id).toBe('OBSIDIAN_GOLD');
-    expect(APP_VERSION).toBe('v5.1.0');
+    expect(APP_VERSION).toBe('v5.2.0');
   });
 });

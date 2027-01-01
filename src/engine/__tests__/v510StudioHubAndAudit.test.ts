@@ -34,7 +34,7 @@ import {
   clearCityVeinsCache,
 } from '../../workers/cityVeinsBuilder';
 
-describe('ChronoMap v5.1.0 — 1. Visual Gallery Studio Hub & Data-Aware Guards', () => {
+describe('ChronoMap v5.2.0 — 1. Visual Gallery Studio Hub & Data-Aware Guards', () => {
   it('groups all 9 studio features into 3 clear chapters with plain-English microcopy', () => {
     expect(STUDIO_HUB_CHAPTERS.map((c) => c.title)).toEqual([
       'Explore the Map',
@@ -156,7 +156,7 @@ describe('ChronoMap v5.1.0 — 1. Visual Gallery Studio Hub & Data-Aware Guards'
   });
 });
 
-describe('ChronoMap v5.1.0 — 2. Bespoke SVG FeatureArtwork Rendering Integrity', () => {
+describe('ChronoMap v5.2.0 — 2. Bespoke SVG FeatureArtwork Rendering Integrity', () => {
   it('renders all 9 lightweight SVG miniature previews with valid viewBoxes and zero raw emojis', () => {
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
     expect(FEATURE_ARTWORK_KEYS).toHaveLength(9);
@@ -173,7 +173,7 @@ describe('ChronoMap v5.1.0 — 2. Bespoke SVG FeatureArtwork Rendering Integrity
   });
 });
 
-describe('ChronoMap v5.1.0 — 3. Mini-App Quality Audit Edge Cases & Build Invariants', () => {
+describe('ChronoMap v5.2.0 — 3. Mini-App Quality Audit Edge Cases & Build Invariants', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -348,15 +348,15 @@ describe('ChronoMap v5.1.0 — 3. Mini-App Quality Audit Edge Cases & Build Inva
     expect(safe.topLocations[0].name).toBe('Old Town');
   });
 
-  it('verifies v5.1.0 / versionCode 35 build & signing invariants and zero new npm dependencies', () => {
-    expect(APP_VERSION).toBe('v5.1.0');
+  it('verifies v5.2.0 / versionCode 36 build & signing invariants and zero new npm dependencies', () => {
+    expect(APP_VERSION).toBe('v5.2.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(hasAccess('render_studio')).toBe(true);
 
     const pkg = JSON.parse(
       readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')
     ) as { version: string; dependencies: Record<string, string> };
-    expect(pkg.version).toBe('5.1.0');
+    expect(pkg.version).toBe('5.2.0');
     expect(Object.keys(pkg.dependencies).sort()).toEqual([
       '@capacitor/android',
       '@capacitor/core',
@@ -371,8 +371,8 @@ describe('ChronoMap v5.1.0 — 3. Mini-App Quality Audit Edge Cases & Build Inva
       resolve(process.cwd(), 'android/app/build.gradle'),
       'utf8'
     );
-    expect(gradle).toContain('versionCode 35');
-    expect(gradle).toContain('versionName "5.1.0"');
+    expect(gradle).toContain('versionCode 36');
+    expect(gradle).toContain('versionName "5.2.0"');
     expect(gradle).toContain('chronomap-debug.keystore');
     expect(gradle).toContain('com.android.billingclient:billing:8.3.0');
   });

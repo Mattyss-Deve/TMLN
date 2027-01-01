@@ -74,7 +74,7 @@ function makeSyntheticTrip(id: string, visits: PlaceVisit[]): Trip {
 
 describe('ChronoMap v4.0.0+ — WebGL2 Craft Renderer (`craft3dLayer`)', () => {
   it('bakes valid 256x256 HiDPI sculpted craft sprites and maps all 5 transport archetypes', () => {
-    expect(APP_VERSION).toBe('v5.1.0');
+    expect(APP_VERSION).toBe('v5.2.0');
     expect(CRAFT_3D_LAYER_ID).toBe('chronomap-3d-crafts');
     expect(ALL_CRAFT_ARCHETYPES).toEqual([
       'BEACON',

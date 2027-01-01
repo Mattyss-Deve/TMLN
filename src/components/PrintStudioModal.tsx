@@ -28,9 +28,10 @@ import {
   type PosterScopeId,
 } from '../utils/posterRenderer';
 import { ICON_STROKE_WIDTH } from '../theme/designTokens';
-import { ACCENT_THEMES } from '../utils/settings';
+import { triggerCrownTick } from '../utils/haptics';
 import { playUiFeedback } from '../utils/soundEngine';
-import { ModalHeader, SegmentedControl } from './ui/SurfacePrimitives';
+import { AspectRatioIcon, PrintEditionArt } from './hub/VisualArtwork';
+import { ModalHeader, SectionHeading, SegmentedControl } from './ui/SurfacePrimitives';
 
 interface PrintStudioModalProps {
   isOpen: boolean;
@@ -94,7 +95,7 @@ export function PrintStudioModal({
   getTrip,
   onNotify,
 }: PrintStudioModalProps) {
-  const accent = ACCENT_THEMES[accentTheme];
+  void accentTheme;
   const days = useMemo(() => index?.days ?? [], [index]);
 
   const availableYears = useMemo(() => {
@@ -361,16 +362,16 @@ export function PrintStudioModal({
         />
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto obsidian-scroll p-3.5 sm:p-4 safe-bottom-dock grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+        <div className="flex-1 overflow-y-auto obsidian-scroll p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4">
           {/* Left: Live Museum Poster Preview */}
-          <div className="relative rounded-xl border border-white/[0.08] bg-[#060910] p-4 flex flex-col items-center justify-center min-h-[340px]">
-            <div className="relative max-w-full max-h-[64vh] shadow-[0_24px_64px_rgba(0,0,0,0.75)] rounded overflow-hidden">
+          <div className="relative rounded-[16px] border border-white/[0.08] bg-[#090A0C] p-4 flex flex-col items-center justify-center min-h-[340px]">
+            <div className="relative max-w-full max-h-[60vh] shadow-[0_24px_64px_rgba(0,0,0,0.75)] rounded-[4px] overflow-hidden">
               <canvas
                 ref={previewCanvasRef}
-                className="max-w-full max-h-[60vh] w-auto h-auto block"
+                className="max-w-full max-h-[56vh] w-auto h-auto block"
               />
               {(isLoadingScope || isRenderingPreview) && (
-                <div className="absolute inset-0 bg-[#090A0C]/75 flex items-center justify-center gap-2 text-xs text-white">
+                <div className="absolute inset-0 bg-[#090A0C]/75 flex items-center justify-center gap-2 text-xs text-[#F4F5F7]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8]" strokeWidth={ICON_STROKE_WIDTH} />
                   <span>
                     {isLoadingScope ? 'Gathering trajectories...' : 'Compositing print...'}
@@ -395,13 +396,11 @@ export function PrintStudioModal({
             )}
           </div>
 
-          {/* Right: Museum Edition, Layout, Typography & Export Controls */}
-          <div className="space-y-3.5 min-w-0">
+          {/* Right: Museum Edition, Layout, Typography & Layer Controls */}
+          <div className="space-y-4 min-w-0">
             {/* Scope Selector — Unified SegmentedControl */}
-            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
-              <div className="text-[12px] font-medium text-[#8B92A0]">
-                Archive scope
-              </div>
+            <div className="pb-4 border-b border-white/[0.07] space-y-2">
+              <SectionHeading title="Archive scope" />
               <SegmentedControl<PosterScopeId>
                 fullWidth
                 size="sm"
@@ -421,7 +420,7 @@ export function PrintStudioModal({
                   aria-label="Select year"
                   value={selectedYear}
                   onChange={(e) => setSelectedYear(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-[10px] bg-[#171A20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
                 >
                   {availableYears.map((y) => (
                     <option key={y} value={y}>
@@ -436,7 +435,7 @@ export function PrintStudioModal({
                   aria-label="Select month"
                   value={selectedMonth}
                   onChange={(e) => setSelectedMonth(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-[10px] bg-[#171A20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
                 >
                   {availableMonths.map((ym) => (
                     <option key={ym} value={ym}>
@@ -447,45 +446,40 @@ export function PrintStudioModal({
               )}
             </div>
 
-            {/* 4 Museum Editions — Open Hairline Section */}
-            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
-              <div className="text-[12px] font-medium text-[#8B92A0]">
-                Print edition
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
+            {/* 4 Museum Editions — Miniature Framed Poster Cards using PrintEditionArt */}
+            <div className="pb-4 border-b border-white/[0.07] space-y-2.5">
+              <SectionHeading title="Print edition" />
+              <div className="grid grid-cols-2 gap-2.5">
                 {POSTER_EDITION_LIST.map((ed) => {
                   const active = edition === ed.id;
                   return (
                     <button
                       key={ed.id}
                       type="button"
-                      onClick={() => setEdition(ed.id)}
-                      className="p-2 rounded-lg text-left border transition-all space-y-1"
-                      style={
+                      aria-pressed={active}
+                      onClick={() => {
+                        triggerCrownTick(0.45);
+                        setEdition(ed.id);
+                      }}
+                      className={`rounded-[14px] overflow-hidden text-left border transition-all duration-150 active:scale-[0.98] flex flex-col ${
                         active
-                          ? {
-                              backgroundColor: accent.softBg,
-                              borderColor: accent.border,
-                            }
-                          : {
-                              backgroundColor: 'rgba(255,255,255,0.025)',
-                              borderColor: 'rgba(255,255,255,0.08)',
-                            }
-                      }
+                          ? 'bg-[#20242C] border-[#F4F5F7] ring-1 ring-[#F4F5F7]/25'
+                          : 'bg-[#171A20] border-white/[0.08] hover:border-white/[0.16] hover:bg-[#1C2028]'
+                      }`}
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="w-4 h-4 rounded border border-white/25 shrink-0 flex items-center justify-center"
-                          style={{ backgroundColor: ed.paperBg }}
-                        >
+                      <div className="relative aspect-[5/4] w-full bg-[#0D0F14] border-b border-white/[0.06] overflow-hidden">
+                        <PrintEditionArt edition={ed.id} />
+                        {active && (
                           <span
-                            className="w-2 h-2 rounded-full"
-                            style={{ backgroundColor: ed.accentColor }}
+                            className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#38BDF8]"
+                            aria-hidden="true"
                           />
-                        </span>
-                        <span className="text-[11px] font-semibold text-slate-100 truncate">
+                        )}
+                      </div>
+                      <div className="px-2.5 py-2">
+                        <div className="text-[12px] font-semibold text-[#F4F5F7] truncate">
                           {ed.name}
-                        </span>
+                        </div>
                       </div>
                     </button>
                   );
@@ -493,12 +487,10 @@ export function PrintStudioModal({
               </div>
             </div>
 
-            {/* 4 Aspect Ratios — Open Hairline Section */}
-            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
-              <div className="text-[12px] font-medium text-[#8B92A0]">
-                Layout aspect
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
+            {/* 4 Aspect Ratios — Proportional AspectRatioIcon Silhouettes */}
+            <div className="pb-4 border-b border-white/[0.07] space-y-2.5">
+              <SectionHeading title="Layout aspect" />
+              <div className="grid grid-cols-2 gap-2">
                 {ASPECT_LIST.map((id) => {
                   const spec = POSTER_ASPECTS[id];
                   const active = aspect === id;
@@ -506,24 +498,27 @@ export function PrintStudioModal({
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setAspect(id)}
-                      className="px-2.5 py-1.5 rounded-lg text-left border transition-all"
-                      style={
+                      aria-pressed={active}
+                      onClick={() => {
+                        triggerCrownTick(0.4);
+                        setAspect(id);
+                      }}
+                      className={`min-h-[48px] px-3 py-2 rounded-[12px] text-left border transition-all active:scale-[0.98] flex items-center gap-2.5 ${
                         active
-                          ? {
-                              backgroundColor: accent.softBg,
-                              borderColor: accent.border,
-                              color: accent.text,
-                            }
-                          : {
-                              backgroundColor: 'rgba(255,255,255,0.025)',
-                              borderColor: 'rgba(255,255,255,0.08)',
-                              color: '#cbd5e1',
-                            }
-                      }
+                          ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                          : 'bg-[#171A20] border-white/[0.08] text-[#D1D5DB] hover:border-white/[0.16]'
+                      }`}
                     >
-                      <div className="text-xs font-semibold">{spec.label}</div>
-                      <div className="text-[10px] text-slate-400">{spec.sub}</div>
+                      <AspectRatioIcon
+                        aspect={id}
+                        className={`w-5 h-5 shrink-0 ${
+                          active ? 'text-[#38BDF8]' : 'text-[#8B92A0]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold truncate">{spec.label}</div>
+                        <div className="text-[10.5px] text-[#8B92A0] truncate">{spec.sub}</div>
+                      </div>
                     </button>
                   );
                 })}
@@ -531,117 +526,94 @@ export function PrintStudioModal({
             </div>
 
             {/* Editable Title & Subtitle — Open Hairline Section */}
-            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
-              <div className="text-[12px] font-medium text-[#8B92A0]">
-                Poster typography
-              </div>
+            <div className="pb-4 border-b border-white/[0.07] space-y-2">
+              <SectionHeading title="Poster typography" />
               <input
                 type="text"
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder={defaults.title}
-                className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
+                className="w-full min-h-[44px] px-3 py-2 rounded-[10px] bg-[#171A20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
               />
               <input
                 type="text"
                 value={customSubtitle}
                 onChange={(e) => setCustomSubtitle(e.target.value)}
                 placeholder={defaults.subtitle}
-                className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs text-[#D1D5DB] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
+                className="w-full min-h-[44px] px-3 py-2 rounded-[10px] bg-[#171A20] border border-white/[0.08] text-xs text-[#D1D5DB] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
               />
             </div>
 
             {/* Visual Layer Toggles */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowRouteGlow((v) => !v)}
-                className="px-2 py-1.5 rounded-lg text-[11px] font-medium border flex flex-col items-center gap-1 transition-all"
-                style={
-                  showRouteGlow
-                    ? {
-                        backgroundColor: accent.softBg,
-                        borderColor: accent.border,
-                        color: accent.text,
-                      }
-                    : {
-                        backgroundColor: 'rgba(255,255,255,0.025)',
-                        borderColor: 'rgba(255,255,255,0.08)',
-                        color: '#94a3b8',
-                      }
-                }
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Glow</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowStopMarkers((v) => !v)}
-                className="px-2 py-1.5 rounded-lg text-[11px] font-medium border flex flex-col items-center gap-1 transition-all"
-                style={
-                  showStopMarkers
-                    ? {
-                        backgroundColor: accent.softBg,
-                        borderColor: accent.border,
-                        color: accent.text,
-                      }
-                    : {
-                        backgroundColor: 'rgba(255,255,255,0.025)',
-                        borderColor: 'rgba(255,255,255,0.08)',
-                        color: '#94a3b8',
-                      }
-                }
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                <span>Stops</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGridCoordinates((v) => !v)}
-                className="px-2 py-1.5 rounded-lg text-[11px] font-medium border flex flex-col items-center gap-1 transition-all"
-                style={
-                  showGridCoordinates
-                    ? {
-                        backgroundColor: accent.softBg,
-                        borderColor: accent.border,
-                        color: accent.text,
-                      }
-                    : {
-                        backgroundColor: 'rgba(255,255,255,0.025)',
-                        borderColor: 'rgba(255,255,255,0.08)',
-                        color: '#94a3b8',
-                      }
-                }
-              >
-                <Grid className="w-3.5 h-3.5" />
-                <span>Grid</span>
-              </button>
-            </div>
-
-            {/* 4K Export Action */}
             <div className="space-y-2">
-              <button
-                type="button"
-                disabled={isExporting || isLoadingScope || dataset.routes.length === 0}
-                onClick={() => void handleExportPoster()}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[11px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
-              >
-                {isExporting ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={ICON_STROKE_WIDTH} />
-                    <span>Rendering {targetDims.tierLabel} PNG...</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
-                    <span>
-                      Save / Share {targetDims.tierLabel} PNG ({targetDims.width}×{targetDims.height})
-                    </span>
-                  </>
-                )}
-              </button>
+              <SectionHeading title="Cartographic layers" />
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'glow', label: 'Glow', active: showRouteGlow, onToggle: () => setShowRouteGlow((v) => !v), icon: Sparkles },
+                    { id: 'stops', label: 'Stops', active: showStopMarkers, onToggle: () => setShowStopMarkers((v) => !v), icon: MapPin },
+                    { id: 'grid', label: 'Grid', active: showGridCoordinates, onToggle: () => setShowGridCoordinates((v) => !v), icon: Grid },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={item.active}
+                      onClick={() => {
+                        triggerCrownTick(0.4);
+                        item.onToggle();
+                      }}
+                      className={`min-h-[48px] px-2 py-2 rounded-[12px] text-[11.5px] font-medium border flex flex-col items-center justify-center gap-1 transition-all active:scale-[0.97] ${
+                        item.active
+                          ? 'bg-[#20242C] border-[#38BDF8]/60 text-[#F4F5F7]'
+                          : 'bg-[#171A20] border-white/[0.08] text-[#8B92A0] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-3.5 h-3.5 ${
+                          item.active ? 'text-[#38BDF8]' : 'text-[#8B92A0]'
+                        }`}
+                        strokeWidth={ICON_STROKE_WIDTH}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
+        </div>
+
+        {/* Thumb-Reachable Pinned Bottom Export Bar */}
+        <div
+          className="shrink-0 px-4 sm:px-5 pt-3 border-t border-white/[0.08] bg-[#111317] flex items-center justify-between gap-3"
+          style={{ paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}
+        >
+          <div className="hidden sm:block text-[11.5px] font-mono tabular-nums text-[#8B92A0]">
+            {targetDims.width}×{targetDims.height} · {targetDims.tierLabel} PNG
+          </div>
+          <button
+            type="button"
+            disabled={isExporting || isLoadingScope || dataset.routes.length === 0}
+            onClick={() => void handleExportPoster()}
+            className="w-full sm:w-auto sm:min-w-[260px] min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-[12px] btn-primary-alabaster text-[13.5px] font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
+          >
+            {isExporting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={ICON_STROKE_WIDTH} />
+                <span>Rendering {targetDims.tierLabel} PNG...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
+                <span>
+                  Save / Share {targetDims.tierLabel} PNG ({targetDims.width}×{targetDims.height})
+                </span>
+              </>
+            )}
+          </button>
         </div>
       </div>
     </div>

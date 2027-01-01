@@ -12,9 +12,11 @@ import {
   X,
 } from 'lucide-react';
 import type { PlaceCategoryId, PlaceVisit } from '../types/timeline';
-import { inferPlaceCategory } from './StopDioramaOverlay';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { formatClock, formatDuration } from '../utils/format';
 import { getCoordKey, resolveVisitDisplayName } from '../utils/geocoder';
+import { triggerCrownTick } from '../utils/haptics';
+import { inferPlaceCategory } from './StopDioramaOverlay';
 
 interface StopInspectorPopoverProps {
   visit: PlaceVisit | null;
@@ -44,11 +46,9 @@ const CATEGORY_OPTIONS: ReadonlyArray<{
 ];
 
 /**
- * 1-Tap Native Stop Inspector Bottom Card (v4.0.0):
- * Opens when tapping any GPU-rendered 3D rooftop stop pill on the map.
- * Follows ChronoMap's Senior Obsidian design system (zero backdrop-filter blur
- * over WebGL, zero neon glow, hairline borders, 1.5px Lucide strokes, alabaster
- * primary action).
+ * 1-Tap Native Stop Inspector Sheet Card:
+ * Follows ChronoMap's Obsidian design tokens (`#111317` sheet, `#171A20` cards,
+ * `1px` hairlines, Lucide icons, `>= 44px` touch targets, zero backdrop-filter).
  */
 export function StopInspectorPopover({
   visit,
@@ -92,62 +92,72 @@ export function StopInspectorPopover({
           : null;
 
   const handleSave = () => {
+    triggerCrownTick(0.5);
     onSavePlaceCustomization(visit.lat, visit.lng, draftName.trim(), draftCategory);
     onClose();
   };
 
   return (
     <div
-      className="fixed inset-x-0 bottom-24 z-40 px-3 sm:px-0 flex justify-center pointer-events-none"
+      className="fixed inset-x-0 bottom-0 sm:bottom-24 z-40 px-0 sm:px-4 flex justify-center pointer-events-none"
       role="dialog"
       aria-label="Inspect Stop"
     >
       <div
-        className="w-full max-w-[380px] rounded-[16px] bg-[#111317] border border-white/[0.10] shadow-2xl overflow-hidden pointer-events-auto"
+        className="w-full sm:max-w-[400px] rounded-t-[20px] sm:rounded-[20px] obsidian-sheet overflow-hidden pointer-events-auto animate-sheet-up"
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
       >
+        {/* Subtle Mobile Drag Handle */}
+        <div className="sm:hidden pt-2.5 pb-0.5 flex justify-center">
+          <div className="w-9 h-1 rounded-full bg-white/15" />
+        </div>
+
         {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
+        <div className="px-5 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
           <div className="min-w-0 flex items-center gap-2">
-            <span className="text-[13px] font-semibold text-[#F4F5F7] truncate">
+            <span className="text-[15px] font-semibold tracking-[-0.01em] text-[#F4F5F7] truncate">
               Stop Details
             </span>
             {roleLabel && (
-              <span className="px-2 py-0.5 rounded-[6px] bg-[#181B20] border border-white/[0.08] text-[11px] font-medium text-[#8B92A0] shrink-0">
+              <span className="px-2 py-0.5 rounded-[6px] bg-[#171A20] border border-white/[0.08] text-[11px] font-medium text-[#8B92A0] shrink-0">
                 {roleLabel}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
+                triggerCrownTick(0.45);
                 onSeekToVisit(visit);
                 onClose();
               }}
-              className="h-7 px-2.5 rounded-[8px] bg-[#181B20] border border-white/[0.10] hover:bg-[#21252C] text-[11px] font-medium text-[#F4F5F7] inline-flex items-center gap-1 transition-colors"
+              className="min-h-[38px] px-3 rounded-[10px] bg-[#171A20] border border-white/[0.10] hover:bg-[#20242C] text-[12px] font-medium text-[#F4F5F7] inline-flex items-center gap-1.5 transition-colors active:scale-[0.97]"
             >
-              <Navigation className="w-3 h-3 text-[#38BDF8]" strokeWidth={1.5} />
+              <Navigation className="w-3.5 h-3.5 text-[#38BDF8]" strokeWidth={ICON_STROKE_WIDTH} />
               <span>Jump</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-7 h-7 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
+              className="w-11 h-11 -mr-2 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#20242C] transition-colors active:scale-[0.97]"
               aria-label="Close Stop Inspector"
             >
-              <X className="w-4 h-4" strokeWidth={1.5} />
+              <X className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             </button>
           </div>
         </div>
 
         {/* Body */}
-        <div className="px-4 py-3.5 space-y-3">
+        <div
+          className="px-5 pt-4 space-y-4"
+          style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
+        >
           {/* Telemetry Meta Row: Arrival – Departure, Dwell, Visit Streak */}
-          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#9CA3AF] bg-[#181B20] border border-white/[0.08] rounded-[10px] px-3 py-2">
+          <div className="flex items-center justify-between gap-2 text-[12px] font-mono tabular-nums text-[#9CA3AF] bg-[#171A20] border border-white/[0.08] rounded-[12px] px-3.5 py-2.5">
             <div className="flex items-center gap-1.5 min-w-0">
-              <Clock className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+              <Clock className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
               <span className="text-[#F4F5F7]">
                 {formatClock(visit.startTimeMs).slice(0, 5)} –{' '}
                 {formatClock(visit.endTimeMs).slice(0, 5)}
@@ -158,16 +168,16 @@ export function StopInspectorPopover({
               </span>
             </div>
             <div className="flex items-center gap-1 shrink-0 text-[#D1D5DB]">
-              <Repeat className="w-3 h-3 text-[#9CA3AF]" strokeWidth={1.5} />
+              <Repeat className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />
               <span>{totalVisits}×</span>
             </div>
           </div>
 
-          {/* Inline Rename Input */}
+          {/* Generous Inline Rename Input (>= 44px height) */}
           <div className="space-y-1.5">
             <label
               htmlFor="stop-inspector-name"
-              className="block text-[11px] font-medium text-[#9CA3AF]"
+              className="block text-[12px] font-medium text-[#8B92A0]"
             >
               Place name
             </label>
@@ -186,12 +196,12 @@ export function StopInspectorPopover({
                 }
               }}
               placeholder="Custom place name..."
-              className="w-full h-9 px-3 rounded-[10px] bg-[#090A0C] border border-white/[0.12] focus:border-[#38BDF8] text-[13px] text-[#F4F5F7] placeholder-[#6B7280] focus:outline-none transition-colors"
+              className="w-full h-11 px-3.5 rounded-[12px] bg-[#090A0C] border border-white/[0.12] focus:border-[#38BDF8] text-[14px] text-[#F4F5F7] placeholder-[#6B7280] focus:outline-none transition-colors"
             />
           </div>
 
-          {/* 5-Icon Category Selector */}
-          <div className="grid grid-cols-5 gap-1.5">
+          {/* 5-Icon Lucide Category Selector */}
+          <div className="grid grid-cols-5 gap-2">
             {CATEGORY_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               const active = draftCategory === opt.id;
@@ -199,16 +209,20 @@ export function StopInspectorPopover({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setDraftCategory(opt.id)}
-                  className={`py-2 px-1 rounded-[9px] border flex flex-col items-center justify-center gap-1 text-[10px] font-medium transition-colors ${
+                  aria-pressed={active}
+                  onClick={() => {
+                    triggerCrownTick(0.4);
+                    setDraftCategory(opt.id);
+                  }}
+                  className={`min-h-[52px] py-2 px-1 rounded-[11px] border flex flex-col items-center justify-center gap-1 text-[10.5px] font-medium transition-all active:scale-[0.97] ${
                     active
-                      ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                      : 'bg-[#181B20] border-white/[0.08] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                      ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                      : 'bg-[#171A20] border-white/[0.08] text-[#9CA3AF] hover:border-white/[0.16] hover:text-[#F4F5F7]'
                   }`}
                 >
                   <Icon
-                    className={`w-3.5 h-3.5 ${active ? 'text-[#38BDF8]' : 'text-[#9CA3AF]'}`}
-                    strokeWidth={1.5}
+                    className={`w-4 h-4 ${active ? 'text-[#38BDF8]' : 'text-[#8B92A0]'}`}
+                    strokeWidth={ICON_STROKE_WIDTH}
                   />
                   <span className="truncate max-w-full">{opt.label}</span>
                 </button>
@@ -220,7 +234,7 @@ export function StopInspectorPopover({
           <button
             type="button"
             onClick={handleSave}
-            className="w-full h-9 rounded-[10px] btn-primary-alabaster text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            className="w-full min-h-[48px] rounded-[12px] btn-primary-alabaster text-[14px] font-semibold flex items-center justify-center gap-2 transition-transform duration-100 active:scale-[0.98]"
           >
             <Check className="w-4 h-4" strokeWidth={1.8} />
             <span>Save Place</span>

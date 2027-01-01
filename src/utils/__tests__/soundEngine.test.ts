@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { AnimationController } from '../../engine/animationController';
-import { GRAPHICS_PREVIEW_META } from '../../components/SettingPreviewModal';
+import {
+  MAP_STYLE_ART_IDS,
+  QUALITY_TIER_IDS,
+} from '../../components/hub/VisualArtwork';
 import { DEFAULT_SOUNDS } from '../settings';
 import {
   computeAmbientParams,
@@ -60,28 +63,15 @@ describe('Procedural Web Audio Sound Engine & Frame Rate Governor (v2.2.0)', () 
     ctrl.destroy();
   });
 
-  it('provides animated looping preview metadata for every Graphics toggle and slider', () => {
-    const keys = Object.keys(GRAPHICS_PREVIEW_META);
-    expect(keys).toEqual(
-      expect.arrayContaining([
-        'scenery3D',
-        'buildingShadows',
-        'seasonalDecorations',
-        'waterReflections',
-        'cartographic2D',
-        'tiltShiftVignette',
-        'solarSync',
-        'routeWidth',
-        'routeGlowIntensity',
-        'particleDensity',
-        'nightIntensity',
-        'cockpitHud',
-        'volumetricMist',
-        'transportCrafts3D',
-        'stopDioramas3D',
-        'spaceTimeCube',
-      ])
-    );
-    expect(keys).toHaveLength(16);
+  it('exposes inline architectural visual preview sets for all map styles and quality tiers', () => {
+    expect(MAP_STYLE_ART_IDS).toEqual([
+      'DAYLIGHT',
+      'DARK',
+      'DYNAMIC',
+      'SATELLITE',
+      'clay',
+      'lidar',
+    ]);
+    expect(QUALITY_TIER_IDS).toEqual(['Performance', 'Balanced', 'Ultra']);
   });
 });

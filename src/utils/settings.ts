@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v5.1.0';
+export const APP_VERSION = 'v5.2.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 export const DEFAULT_BUILDING_3D_MIN_ZOOM = 13.4;
 export const BUILDING_3D_SOURCE_MINZOOM = 13.0;
@@ -329,6 +329,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hapticsEnabled: true,
   smartPacing: true,
   timelineScaleMode: 'story',
+  defaultCameraMode: 'CHASE',
+  worldAwakening: true,
+  autoDimHud: true,
   seasonOverride: 'auto',
   seasonalDecorations: true,
   graphics: DEFAULT_GRAPHICS,
@@ -639,6 +642,20 @@ export function loadSettings(): AppSettings {
       parsed.timelineScaleMode === 'story' || parsed.timelineScaleMode === 'clock'
         ? parsed.timelineScaleMode
         : DEFAULT_SETTINGS.timelineScaleMode;
+    const defaultCameraMode =
+      parsed.defaultCameraMode === 'CHASE' ||
+      parsed.defaultCameraMode === 'FREE' ||
+      parsed.defaultCameraMode === 'OVERVIEW'
+        ? parsed.defaultCameraMode
+        : DEFAULT_SETTINGS.defaultCameraMode;
+    const worldAwakening =
+      typeof parsed.worldAwakening === 'boolean'
+        ? parsed.worldAwakening
+        : DEFAULT_SETTINGS.worldAwakening;
+    const autoDimHud =
+      typeof parsed.autoDimHud === 'boolean'
+        ? parsed.autoDimHud
+        : DEFAULT_SETTINGS.autoDimHud;
     const seasonOverride: SeasonOverride =
       parsed.seasonOverride === 'auto' ||
       parsed.seasonOverride === 'spring' ||
@@ -665,6 +682,9 @@ export function loadSettings(): AppSettings {
       hapticsEnabled,
       smartPacing,
       timelineScaleMode,
+      defaultCameraMode,
+      worldAwakening,
+      autoDimHud,
       seasonOverride,
       seasonalDecorations,
       graphics,

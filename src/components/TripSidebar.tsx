@@ -42,12 +42,13 @@ import {
   isDayFavorite,
   resolveDayTitle,
 } from '../utils/userDataStore';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import {
   ModeIcon,
   SUBTYPE_COLORS,
   SUBTYPE_LABELS,
 } from './ModeIcon';
-import { SegmentedControl } from './ui/SurfacePrimitives';
+import { SectionHeading, SegmentedControl } from './ui/SurfacePrimitives';
 
 export const DAY_ROW_HEIGHT = 76;
 export const VIRTUAL_OVERSCAN = 6;
@@ -217,7 +218,7 @@ function RouteSparkline({
   segmentCount: number;
   isActive: boolean;
 }) {
-  const pathD = useMemo(() => {
+  const spark = useMemo(() => {
     let h = 2166136261;
     for (let i = 0; i < seedKey.length; i++) {
       h ^= seedKey.charCodeAt(i);
@@ -230,9 +231,9 @@ function RouteSparkline({
       h ^= h >>> 17;
       h ^= h << 5;
       const t = i / (steps - 1);
-      const x = 3 + t * 38;
+      const x = 4 + t * 36;
       const jitter = ((h >>> 0) % 1000) / 1000;
-      const y = 4 + jitter * 18;
+      const y = 5 + jitter * 16;
       pts.push([Number(x.toFixed(1)), Number(y.toFixed(1))]);
     }
     let d = `M ${pts[0][0]} ${pts[0][1]}`;
@@ -245,7 +246,7 @@ function RouteSparkline({
     }
     const last = pts[pts.length - 1];
     d += ` L ${last[0]} ${last[1]}`;
-    return d;
+    return { d, start: pts[0], end: last };
   }, [seedKey, segmentCount]);
 
   return (
@@ -257,12 +258,24 @@ function RouteSparkline({
       aria-hidden="true"
     >
       <path
-        d={pathD}
+        d={spark.d}
         fill="none"
         stroke={isActive ? '#38BDF8' : 'rgba(156, 163, 175, 0.45)'}
         strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
+      />
+      <circle
+        cx={spark.start[0]}
+        cy={spark.start[1]}
+        r="2"
+        fill={isActive ? '#34D399' : 'rgba(52, 211, 153, 0.65)'}
+      />
+      <circle
+        cx={spark.end[0]}
+        cy={spark.end[1]}
+        r="2"
+        fill={isActive ? '#38BDF8' : 'rgba(244, 245, 247, 0.65)'}
       />
     </svg>
   );
@@ -829,7 +842,7 @@ export function TripSidebar({
                   ]}
                 />
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -838,22 +851,22 @@ export function TripSidebar({
                         return !v;
                       });
                     }}
-                    className={`w-9 h-9 rounded-[8px] flex items-center justify-center transition-colors ${
+                    className={`w-11 h-11 rounded-[10px] flex items-center justify-center transition-colors active:scale-[0.97] ${
                       searchOpen
-                        ? 'bg-[#21252C] text-[#38BDF8]'
-                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20]'
+                        ? 'bg-[#20242C] text-[#38BDF8]'
+                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#171A20]'
                     }`}
                     aria-label="Toggle search"
                   >
-                    <Search className="w-4 h-4" strokeWidth={1.5} />
+                    <Search className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                   </button>
                   <button
                     type="button"
                     onClick={onToggleOpen}
-                    className="w-9 h-9 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+                    className="w-11 h-11 -mr-1.5 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#171A20] transition-colors active:scale-[0.97]"
                     aria-label="Close selector"
                   >
-                    <X className="w-4 h-4" strokeWidth={1.5} />
+                    <X className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                   </button>
                 </div>
               </div>
@@ -904,10 +917,10 @@ export function TripSidebar({
                       key={chip.id}
                       type="button"
                       onClick={() => setDiscoveryFilter(chip.id)}
-                      className={`px-3 py-1.5 rounded-[8px] text-[12px] font-medium whitespace-nowrap transition-colors shrink-0 ${
+                      className={`min-h-[36px] px-3.5 py-1.5 rounded-[10px] text-[12px] font-medium whitespace-nowrap transition-colors shrink-0 border ${
                         active
-                          ? 'bg-[#F4F5F7] text-[#0B0C0E]'
-                          : 'bg-[#181B20] text-[#9CA3AF] hover:text-[#F4F5F7]'
+                          ? 'bg-[#F4F5F7] text-[#0B0C0E] border-transparent'
+                          : 'bg-[#171A20] text-[#9CA3AF] border-white/[0.08] hover:text-[#F4F5F7] hover:bg-[#20242C]'
                       }`}
                     >
                       {chip.label}
@@ -1054,15 +1067,15 @@ export function TripSidebar({
                             }}
                             className={`px-4 sm:px-5 flex items-center gap-3.5 cursor-pointer transition-colors ${
                               isSelected
-                                ? 'bg-[#181B20]'
-                                : 'hover:bg-[#181B20]/60 active:bg-[#181B20]'
+                                ? 'bg-[#171A20]'
+                                : 'hover:bg-[#171A20]/70 active:bg-[#20242C]'
                             }`}
                           >
-                            {/* Left: Crisp Date Block */}
-                            <div className="w-[54px] shrink-0 flex flex-col items-start">
+                            {/* Left: Crisp Tabular Date Block */}
+                            <div className="w-[56px] shrink-0 flex flex-col items-start">
                               <div className="flex items-center gap-1.5">
                                 <span
-                                  className={`text-[18px] font-semibold leading-none tabular-nums ${
+                                  className={`text-[19px] font-mono font-semibold leading-none tabular-nums ${
                                     isSelected
                                       ? 'text-[#38BDF8]'
                                       : 'text-[#F4F5F7]'
@@ -1077,7 +1090,7 @@ export function TripSidebar({
                                   />
                                 )}
                               </div>
-                              <span className="mt-1 text-[11px] font-medium text-[#6B7280] tracking-wide whitespace-nowrap">
+                              <span className="mt-1 text-[10.5px] font-medium text-[#6B7280] tracking-wide whitespace-nowrap">
                                 {dateParts.monthUpper} · {dateParts.weekdayUpper}
                               </span>
                             </div>
@@ -1088,7 +1101,7 @@ export function TripSidebar({
                                 {item.title}
                               </div>
                               <div className="mt-1 flex items-center gap-2 min-w-0">
-                                <span className="text-[12px] text-[#9CA3AF] tabular-nums truncate">
+                                <span className="text-[12px] text-[#9CA3AF] font-mono tabular-nums truncate">
                                   {formatDistance(item.distanceM, units)} ·{' '}
                                   {formatDuration(item.durationMs)} · {stopText}
                                 </span>
@@ -1106,7 +1119,7 @@ export function TripSidebar({
                               </div>
                             </div>
 
-                            {/* Right: Minimalist SVG Sparkline + 1-Tap Play Button */}
+                            {/* Right: Minimalist SVG Sparkline + 44px 1-Tap Play Button */}
                             <div className="flex items-center gap-2.5 shrink-0">
                               <RouteSparkline
                                 seedKey={item.id}
@@ -1120,17 +1133,17 @@ export function TripSidebar({
                                   onSelectTrip(item.id, item.viewMode);
                                 }}
                                 disabled={isLoadingTrip}
-                                className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors shrink-0 ${
+                                className={`w-11 h-11 rounded-[11px] flex items-center justify-center transition-all active:scale-[0.96] shrink-0 ${
                                   isSelected
                                     ? 'btn-primary-alabaster'
-                                    : 'bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] text-[#F4F5F7]'
+                                    : 'bg-[#171A20] hover:bg-[#20242C] border border-white/[0.10] text-[#F4F5F7]'
                                 }`}
                                 title={`Play ${item.title}`}
                                 aria-label={`Play ${item.title}`}
                               >
                                 <Play
-                                  className="w-3.5 h-3.5 fill-current translate-x-[0.5px]"
-                                  strokeWidth={1.5}
+                                  className="w-4 h-4 fill-current translate-x-[0.5px]"
+                                  strokeWidth={ICON_STROKE_WIDTH}
                                 />
                               </button>
                             </div>
@@ -1183,11 +1196,11 @@ export function TripSidebar({
                       <span>All {viewMode === 'DAY' ? 'Days' : 'Trips'}</span>
                     </button>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => onToggleFavorite(detailItem)}
-                        className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+                        className="w-11 h-11 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#171A20] transition-colors"
                         aria-label={
                           isDetailFav ? 'Remove favorite' : 'Favorite day'
                         }
@@ -1199,7 +1212,7 @@ export function TripSidebar({
                               ? 'text-[#F4F5F7] fill-[#F4F5F7]'
                               : ''
                           }`}
-                          strokeWidth={1.5}
+                          strokeWidth={ICON_STROKE_WIDTH}
                         />
                       </button>
                       <button
@@ -1208,24 +1221,24 @@ export function TripSidebar({
                           setTitleDraft(detailItem.title);
                           setIsEditingTitle(true);
                         }}
-                        className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+                        className="w-11 h-11 rounded-[10px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#171A20] transition-colors"
                         aria-label="Rename day"
                         title="Rename"
                       >
-                        <Pencil className="w-4 h-4" strokeWidth={1.5} />
+                        <Pencil className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteTap(detailItem)}
-                        className={`h-8 px-2 rounded-[8px] flex items-center justify-center gap-1 text-[12px] font-medium transition-colors ${
+                        className={`min-h-[44px] px-2.5 rounded-[10px] flex items-center justify-center gap-1 text-[12px] font-medium transition-colors ${
                           pendingDeleteKey === detailMetaKey
                             ? 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
-                            : 'text-[#9CA3AF] hover:text-rose-300 hover:bg-[#181B20]'
+                            : 'text-[#9CA3AF] hover:text-rose-300 hover:bg-[#171A20]'
                         }`}
                         aria-label="Delete day"
                         title="Delete day"
                       >
-                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                        <Trash2 className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                         {pendingDeleteKey === detailMetaKey && (
                           <span>Confirm</span>
                         )}
@@ -1289,25 +1302,25 @@ export function TripSidebar({
                       geocodeCache={geocodeCache}
                     />
 
-                    {/* Open Editorial KPI Strip (Single Unified Strip, Zero Truncation) */}
-                    <div className="grid grid-cols-3 divide-x divide-white/[0.08] py-1">
-                      <div className="pr-3">
-                        <div className="text-[11px] text-[#6B7280]">Distance</div>
-                        <div className="mt-1 text-[16px] font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                    {/* Unified Editorial KPI Strip */}
+                    <div className="grid grid-cols-3 rounded-[14px] bg-[#171A20] border border-white/[0.08] divide-x divide-white/[0.08]">
+                      <div className="px-3.5 py-3">
+                        <div className="text-[11px] text-[#8B92A0]">Distance</div>
+                        <div className="mt-1 text-[16px] font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
                           {formatDistance(detailItem.distanceM, units)}
                         </div>
                       </div>
-                      <div className="px-3">
-                        <div className="text-[11px] text-[#6B7280]">Active Time</div>
-                        <div className="mt-1 text-[16px] font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                      <div className="px-3.5 py-3">
+                        <div className="text-[11px] text-[#8B92A0]">Active Time</div>
+                        <div className="mt-1 text-[16px] font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
                           {formatDuration(
                             activePreview?.activeDurationMs ?? detailItem.durationMs
                           )}
                         </div>
                       </div>
-                      <div className="pl-3">
-                        <div className="text-[11px] text-[#6B7280]">Stops</div>
-                        <div className="mt-1 text-[16px] font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
+                      <div className="px-3.5 py-3">
+                        <div className="text-[11px] text-[#8B92A0]">Stops</div>
+                        <div className="mt-1 text-[16px] font-mono font-semibold text-[#F4F5F7] tabular-nums whitespace-nowrap">
                           {detailItem.visitCount}
                         </div>
                       </div>
@@ -1387,9 +1400,10 @@ export function TripSidebar({
                     {/* Clean Vertical Stop Timeline (Start -> Key Stops -> End) */}
                     {activePreview && activePreview.visits.length > 0 && (
                       <div className="pt-4 border-t border-white/[0.08] space-y-2.5">
-                        <div className="text-[12px] font-medium text-[#9CA3AF]">
-                          Stops
-                        </div>
+                        <SectionHeading
+                          title="Stops"
+                          meta={`${activePreview.visits.length}`}
+                        />
                         <div className="relative pl-5 space-y-3">
                           <div
                             className="absolute left-[5px] top-2 bottom-2 w-px bg-white/[0.10]"
@@ -1432,20 +1446,23 @@ export function TripSidebar({
                     )}
                   </div>
 
-                  {/* Primary High-Contrast Play Journey CTA */}
-                  <div className="px-4 sm:px-5 py-3.5 border-t border-white/[0.08] shrink-0 safe-bottom-dock">
+                  {/* Thumb-Anchored Primary High-Contrast Play Journey CTA */}
+                  <div
+                    className="px-4 sm:px-5 pt-3.5 border-t border-white/[0.08] bg-[#111317] shrink-0"
+                    style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}
+                  >
                     <button
                       type="button"
                       disabled={isLoadingTrip}
                       onClick={() =>
                         onSelectTrip(detailItem.id, detailItem.viewMode)
                       }
-                      className="w-full py-3 px-4 rounded-[12px] btn-primary-alabaster text-[14px] font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                      className="w-full min-h-[48px] py-3 px-4 rounded-[12px] btn-primary-alabaster text-[14px] font-semibold flex items-center justify-center gap-2 transition-transform duration-100 active:scale-[0.98] disabled:opacity-50"
                     >
                       {isLoadingTrip ? (
-                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={ICON_STROKE_WIDTH} />
                       ) : (
-                        <Play className="w-4 h-4 fill-current" strokeWidth={1.5} />
+                        <Play className="w-4 h-4 fill-current" strokeWidth={ICON_STROKE_WIDTH} />
                       )}
                       <span>Play Journey</span>
                     </button>

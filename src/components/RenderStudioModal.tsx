@@ -45,10 +45,16 @@ import type {
   Trip,
 } from '../types/timeline';
 import { ICON_STROKE_WIDTH } from '../theme/designTokens';
+import { triggerCrownTick } from '../utils/haptics';
 import { SEASON_PALETTES } from '../utils/seasons';
 import { ACCENT_THEMES, APP_VERSION } from '../utils/settings';
-import { SeasonIcon } from './SeasonBadge';
-import { SegmentedControl } from './ui/SurfacePrimitives';
+import { AspectRatioIcon, SeasonsArt } from './hub/VisualArtwork';
+import {
+  SectionHeading,
+  SegmentedControl,
+  SwitchControl,
+  TactileSlider,
+} from './ui/SurfacePrimitives';
 
 export type RenderStudioStage = 'CONFIG' | 'RENDERING' | 'EXPORT';
 
@@ -151,41 +157,6 @@ const OVERLAY_CHIPS: { key: keyof RenderOverlayToggles; label: string }[] = [
   { key: 'modeBadge', label: 'Mode Badge' },
   { key: 'photos', label: 'Photo Memories' },
 ];
-
-function StudioSwitch({
-  checked,
-  onToggle,
-  primary,
-  border,
-  ariaLabel,
-}: {
-  checked: boolean;
-  onToggle: () => void;
-  primary: string;
-  border: string;
-  ariaLabel: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      onClick={onToggle}
-      className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full active:scale-[0.97] transition-colors border"
-      style={{
-        backgroundColor: checked ? primary : 'rgba(30, 41, 59, 0.8)',
-        borderColor: checked ? border : 'rgba(255,255,255,0.12)',
-      }}
-    >
-      <span
-        className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-          checked ? 'translate-x-5' : 'translate-x-1'
-        }`}
-      />
-    </button>
-  );
-}
 
 export function RenderStudioModal({
   isOpen,
@@ -595,71 +566,41 @@ export function RenderStudioModal({
           {activeTab === 'LENGTH' && (
             <>
               {/* Preset Pills + Custom Duration Slider (5s - 120s) */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">
-                    Output Duration
-                  </span>
-                  <span
-                    className="font-mono font-semibold tabular-nums"
-                    style={{ color: accent.text }}
-                  >
-                    {config.durationSeconds}s
-                  </span>
-                </div>
+              <div className="space-y-3">
+                <SectionHeading
+                  title="Output duration"
+                  meta={`${config.durationSeconds}s`}
+                />
 
-                <div className="grid grid-cols-4 gap-1.5">
-                  {DURATION_PRESETS.map((sec) => {
-                    const active = config.durationSeconds === sec;
-                    return (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => onUpdateConfig({ durationSeconds: sec })}
-                        className="py-1.5 rounded-lg font-mono text-xs font-semibold tabular-nums border active:scale-[0.97] transition-all"
-                        style={{
-                          backgroundColor: active
-                            ? accent.softBg
-                            : 'rgba(255,255,255,0.025)',
-                          borderColor: active
-                            ? accent.border
-                            : 'rgba(255,255,255,0.07)',
-                          color: active ? accent.text : '#cbd5e1',
-                        }}
-                      >
-                        {sec}s
-                      </button>
-                    );
-                  })}
-                </div>
+                <SegmentedControl<string>
+                  fullWidth
+                  size="sm"
+                  ariaLabel="Duration presets"
+                  value={String(config.durationSeconds)}
+                  onChange={(val) => onUpdateConfig({ durationSeconds: Number(val) })}
+                  options={DURATION_PRESETS.map((sec) => ({
+                    id: String(sec),
+                    label: `${sec}s`,
+                    mono: true,
+                  }))}
+                />
 
-                <div className="space-y-1">
-                  <input
-                    type="range"
-                    min={5}
-                    max={120}
-                    step={1}
-                    value={config.durationSeconds}
-                    onChange={(e) =>
-                      onUpdateConfig({ durationSeconds: Number(e.target.value) })
-                    }
-                    className="w-full cursor-pointer"
-                    style={{ accentColor: accent.primary }}
-                  />
-                  <div className="flex justify-between text-[10px] font-mono text-slate-500 tabular-nums">
-                    <span>5s</span>
-                    <span>60s</span>
-                    <span>120s</span>
-                  </div>
-                </div>
+                <TactileSlider
+                  label="Fine duration"
+                  value={config.durationSeconds}
+                  min={5}
+                  max={120}
+                  step={1}
+                  displayValue={`${config.durationSeconds}s`}
+                  ticks={['5s', '60s', '120s']}
+                  onChange={(val) => onUpdateConfig({ durationSeconds: val })}
+                />
               </div>
 
               {/* Trim Range */}
-              <div className="pt-4 border-t border-white/[0.06] space-y-2">
-                <div className="text-[11px] font-medium text-slate-400">
-                  Trim Range
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06]">
+              <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+                <SectionHeading title="Trim range" />
+                <div className="grid grid-cols-2 gap-2">
                   {(
                     [
                       {
@@ -679,16 +620,19 @@ export function RenderStudioModal({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => onUpdateConfig({ trimRange: opt.id })}
-                        className="px-2.5 py-2 rounded-lg text-left border active:scale-[0.98] transition-all"
-                        style={{
-                          backgroundColor: active ? accent.softBg : 'transparent',
-                          borderColor: active ? accent.border : 'transparent',
-                          color: active ? accent.text : '#94a3b8',
+                        aria-pressed={active}
+                        onClick={() => {
+                          triggerCrownTick(0.4);
+                          onUpdateConfig({ trimRange: opt.id });
                         }}
+                        className={`min-h-[54px] px-3 py-2.5 rounded-[12px] text-left border active:scale-[0.98] transition-all ${
+                          active
+                            ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                            : 'bg-[#171A20] border-white/[0.08] text-[#9CA3AF] hover:border-white/[0.16] hover:text-[#F4F5F7]'
+                        }`}
                       >
-                        <div className="text-xs font-semibold">{opt.label}</div>
-                        <div className="text-[10px] opacity-75">{opt.sub}</div>
+                        <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                        <div className="text-[10.5px] text-[#8B92A0] mt-0.5">{opt.sub}</div>
                       </button>
                     );
                   })}
@@ -696,24 +640,22 @@ export function RenderStudioModal({
               </div>
 
               {/* Compress Long Stops */}
-              <div className="pt-4 border-t border-white/[0.06] flex items-center justify-between gap-3">
+              <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs font-medium text-slate-200">
+                  <div className="text-[13px] font-medium text-[#F4F5F7]">
                     Compress Long Stops
                   </div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-[11.5px] text-[#8B92A0]">
                     Condense stationary stays &gt; 3 min into brisk 0.8s pulses
                   </div>
                 </div>
-                <StudioSwitch
+                <SwitchControl
                   checked={config.compressLongStops}
-                  onToggle={() =>
+                  onChange={() =>
                     onUpdateConfig({
                       compressLongStops: !config.compressLongStops,
                     })
                   }
-                  primary={accent.primary}
-                  border={accent.border}
                   ariaLabel="Toggle Compress Long Stops"
                 />
               </div>
@@ -722,110 +664,97 @@ export function RenderStudioModal({
 
           {activeTab === 'GRAPHICS' && (
             <>
-              {/* Aspect Ratio + Resolution */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-400">
-                    Aspect Ratio
-                  </div>
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl instrument-inset">
-                    {ASPECT_OPTIONS.map((opt) => {
-                      const active = config.aspectRatio === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onUpdateConfig({ aspectRatio: opt.id })}
-                          className="py-1.5 px-1 rounded-lg text-center border active:scale-[0.97] transition-all"
-                          style={{
-                            backgroundColor: active ? accent.softBg : 'transparent',
-                            borderColor: active ? accent.border : 'transparent',
-                            color: active ? accent.text : '#94a3b8',
-                          }}
-                        >
-                          <div className="text-xs font-mono font-semibold">
-                            {opt.label}
-                          </div>
-                          <div className="text-[9px] opacity-70 truncate">
-                            {opt.sub}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-400">
-                    Resolution
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl instrument-inset">
-                    {RESOLUTION_OPTIONS.map((opt) => {
-                      const active = config.resolution === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onUpdateConfig({ resolution: opt.id })}
-                          className="py-2.5 px-2 rounded-lg text-center text-xs font-semibold border active:scale-[0.97] transition-all"
-                          style={{
-                            backgroundColor: active ? accent.softBg : 'transparent',
-                            borderColor: active ? accent.border : 'transparent',
-                            color: active ? accent.text : '#94a3b8',
-                          }}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Bitrate */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-slate-400">
-                  Target Bitrate
-                </div>
-                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl instrument-inset">
-                  {BITRATE_OPTIONS.map((opt) => {
-                    const active = config.bitrateBps === opt.value;
+              {/* Aspect Ratio Cards with AspectRatioIcon + Resolution */}
+              <div className="space-y-3">
+                <SectionHeading title="Aspect ratio" />
+                <div className="grid grid-cols-3 gap-2">
+                  {ASPECT_OPTIONS.map((opt) => {
+                    const active = config.aspectRatio === opt.id;
                     return (
                       <button
-                        key={opt.value}
+                        key={opt.id}
                         type="button"
-                        onClick={() => onUpdateConfig({ bitrateBps: opt.value })}
-                        className="py-1.5 px-1.5 rounded-lg text-[11px] font-mono font-semibold border active:scale-[0.97] transition-all"
-                        style={{
-                          backgroundColor: active ? accent.softBg : 'transparent',
-                          borderColor: active ? accent.border : 'transparent',
-                          color: active ? accent.text : '#94a3b8',
+                        aria-pressed={active}
+                        onClick={() => {
+                          triggerCrownTick(0.45);
+                          onUpdateConfig({ aspectRatio: opt.id });
                         }}
+                        className={`min-h-[64px] py-2.5 px-2 rounded-[12px] text-center border active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-1 ${
+                          active
+                            ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                            : 'bg-[#171A20] border-white/[0.08] text-[#9CA3AF] hover:border-white/[0.16] hover:text-[#F4F5F7]'
+                        }`}
                       >
-                        {opt.label}
+                        <AspectRatioIcon
+                          aspect={opt.id}
+                          className={`w-5 h-5 ${active ? 'text-[#38BDF8]' : 'text-[#8B92A0]'}`}
+                        />
+                        <div className="text-[12px] font-mono font-semibold leading-tight">
+                          {opt.label}
+                        </div>
+                        <div className="text-[10px] text-[#8B92A0] truncate max-w-full">
+                          {opt.sub}
+                        </div>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Map Style Override */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[#8B92A0]">
-                  Map Style
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-white/[0.07]">
+                <div className="space-y-2">
+                  <SectionHeading title="Resolution" />
+                  <SegmentedControl<RenderResolutionTier>
+                    fullWidth
+                    size="sm"
+                    ariaLabel="Render resolution"
+                    value={config.resolution}
+                    onChange={(res) => onUpdateConfig({ resolution: res })}
+                    options={RESOLUTION_OPTIONS.map((opt) => ({
+                      id: opt.id,
+                      label: opt.label,
+                    }))}
+                  />
                 </div>
-                <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#181B20] border border-white/[0.07]">
+
+                <div className="space-y-2">
+                  <SectionHeading title="Target bitrate" />
+                  <SegmentedControl<string>
+                    fullWidth
+                    size="sm"
+                    ariaLabel="Target bitrate"
+                    value={String(config.bitrateBps)}
+                    onChange={(val) =>
+                      onUpdateConfig({ bitrateBps: Number(val) as RenderBitrateBps })
+                    }
+                    options={BITRATE_OPTIONS.map((opt) => ({
+                      id: String(opt.value),
+                      label: opt.label.replace('Standard ', '').replace('High ', '').replace('Master ', ''),
+                      mono: true,
+                    }))}
+                  />
+                </div>
+              </div>
+
+              {/* Map Style Override */}
+              <div className="pt-3 border-t border-white/[0.07] space-y-2">
+                <SectionHeading title="Map style" />
+                <div className="grid grid-cols-4 gap-1.5">
                   {STYLE_OPTIONS.map((opt) => {
                     const active = config.mapStyle === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => onUpdateConfig({ mapStyle: opt.id })}
-                        className={`min-h-[34px] py-1.5 px-1.5 rounded-[8px] text-[11px] font-medium border active:scale-[0.97] transition-all truncate ${
+                        aria-pressed={active}
+                        onClick={() => {
+                          triggerCrownTick(0.4);
+                          onUpdateConfig({ mapStyle: opt.id });
+                        }}
+                        className={`min-h-[38px] py-1.5 px-2 rounded-[10px] text-[11.5px] font-medium border active:scale-[0.97] transition-all truncate ${
                           active
-                            ? 'bg-[#272B33] border-white/[0.12] text-[#F4F5F7]'
-                            : 'bg-transparent border-transparent text-[#8B92A0] hover:text-[#F4F5F7]'
+                            ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                            : 'bg-[#171A20] border-white/[0.08] text-[#8B92A0] hover:text-[#F4F5F7]'
                         }`}
                       >
                         {opt.label}
@@ -835,46 +764,35 @@ export function RenderStudioModal({
                 </div>
               </div>
 
-              {/* Season Override & 3D Seasonal Scenery + Particles */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-slate-400">
-                  <span>Season</span>
-                  <span className="text-[10px] font-mono text-slate-500">
-                    {config.seasonOverride === 'auto'
-                      ? 'Date Auto'
-                      : SEASON_PALETTES[config.seasonOverride].label}
-                  </span>
-                </div>
-                <div className="grid grid-cols-5 gap-1 p-1 rounded-xl instrument-inset">
+              {/* Season Override */}
+              <div className="pt-3 border-t border-white/[0.07] space-y-2">
+                <SectionHeading
+                  title="Season"
+                  meta={
+                    config.seasonOverride === 'auto'
+                      ? 'Date auto'
+                      : SEASON_PALETTES[config.seasonOverride].label
+                  }
+                />
+                <div className="grid grid-cols-5 gap-1.5">
                   {SEASON_OPTIONS.map((opt) => {
                     const active = config.seasonOverride === opt.id;
-                    const seasonColor =
-                      opt.id === 'auto'
-                        ? accent.primary
-                        : SEASON_PALETTES[opt.id].accentColor;
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() =>
-                          onUpdateConfig({ seasonOverride: opt.id })
-                        }
-                        className="py-1.5 px-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border active:scale-[0.97] transition-all"
-                        style={{
-                          backgroundColor: active
-                            ? `${seasonColor}22`
-                            : 'transparent',
-                          borderColor: active
-                            ? `${seasonColor}66`
-                            : 'transparent',
-                          color: active ? seasonColor : '#94a3b8',
+                        aria-pressed={active}
+                        onClick={() => {
+                          triggerCrownTick(0.4);
+                          onUpdateConfig({ seasonOverride: opt.id });
                         }}
+                        className={`min-h-[54px] py-1.5 px-1 rounded-[11px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium border active:scale-[0.97] transition-all ${
+                          active
+                            ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                            : 'bg-[#171A20] border-white/[0.08] text-[#8B92A0] hover:text-[#F4F5F7]'
+                        }`}
                       >
-                        {opt.id !== 'auto' ? (
-                          <SeasonIcon season={opt.id} className="w-3 h-3" />
-                        ) : (
-                          <Sparkles className="w-3 h-3" />
-                        )}
+                        <SeasonsArt season={opt.id} className="w-4 h-4" />
                         <span className="truncate">{opt.label}</span>
                       </button>
                     );
@@ -883,76 +801,56 @@ export function RenderStudioModal({
               </div>
 
               {/* 3D Buildings, Seasonal Scenery & Route Bloom */}
-              <div className="pt-4 border-t border-white/[0.06] space-y-3.5">
+              <div className="pt-4 border-t border-white/[0.07] space-y-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-xs font-medium text-slate-200">
+                    <div className="text-[13px] font-medium text-[#F4F5F7]">
                       3D Buildings &amp; Scenery
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Extruded skylines, canopies, rim-lights &amp; night windows
+                    <div className="text-[11px] text-[#8B92A0]">
+                      Extruded skylines, canopies &amp; night windows
                     </div>
                   </div>
-                  <StudioSwitch
+                  <SwitchControl
                     checked={config.enable3D}
-                    onToggle={() =>
+                    onChange={() =>
                       onUpdateConfig({ enable3D: !config.enable3D })
                     }
-                    primary={accent.primary}
-                    border={accent.border}
                     ariaLabel="Toggle 3D Buildings and Scenery in render"
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.07]">
                   <div>
-                    <div className="text-xs font-medium text-slate-200">
-                      3D Seasonal Scenery &amp; Particles
+                    <div className="text-[13px] font-medium text-[#F4F5F7]">
+                      Seasonal Scenery &amp; Particles
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Snow roofs, seasonal foliage, micro-props &amp; weather particles
+                    <div className="text-[11px] text-[#8B92A0]">
+                      Snow roofs, foliage &amp; weather particles
                     </div>
                   </div>
-                  <StudioSwitch
+                  <SwitchControl
                     checked={config.seasonalDecorations}
-                    onToggle={() =>
+                    onChange={() =>
                       onUpdateConfig({
                         seasonalDecorations: !config.seasonalDecorations,
                       })
                     }
-                    primary={accent.primary}
-                    border={accent.border}
                     ariaLabel="Toggle 3D Seasonal Scenery and Particles in render"
                   />
                 </div>
 
-                <div className="pt-3 border-t border-white/[0.06] space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">Route Bloom Intensity</span>
-                    <span
-                      className="font-mono font-semibold tabular-nums"
-                      style={{ color: accent.text }}
-                    >
-                      {config.bloomMultiplier.toFixed(1)}x
-                    </span>
-                  </div>
-                  <input
-                    type="range"
+                <div className="pt-3 border-t border-white/[0.07]">
+                  <TactileSlider
+                    label="Route Bloom Intensity"
+                    value={config.bloomMultiplier}
                     min={0.5}
                     max={2.0}
                     step={0.1}
-                    value={config.bloomMultiplier}
-                    onChange={(e) =>
-                      onUpdateConfig({ bloomMultiplier: Number(e.target.value) })
-                    }
-                    className="w-full cursor-pointer"
-                    style={{ accentColor: accent.primary }}
+                    displayValue={`${config.bloomMultiplier.toFixed(1)}×`}
+                    ticks={['0.5× Subtle', '1.0× Balanced', '2.0× Vivid']}
+                    onChange={(val) => onUpdateConfig({ bloomMultiplier: val })}
                   />
-                  <div className="flex justify-between text-[10px] font-mono text-slate-500">
-                    <span>0.5x Subtle</span>
-                    <span>1.0x Balanced</span>
-                    <span>2.0x Neon</span>
-                  </div>
                 </div>
               </div>
             </>
@@ -961,35 +859,30 @@ export function RenderStudioModal({
           {activeTab === 'SCALE' && (
             <>
               {/* Camera Rig */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-slate-400">
-                  Camera Rig
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
+              <div className="space-y-2">
+                <SectionHeading title="Camera rig" />
+                <div className="grid grid-cols-2 gap-2">
                   {CAMERA_RIG_OPTIONS.map((rig) => {
                     const active = config.cameraRig === rig.id;
                     return (
                       <button
                         key={rig.id}
                         type="button"
-                        onClick={() => onUpdateConfig({ cameraRig: rig.id })}
-                        className="px-3 py-2 rounded-xl border text-left active:scale-[0.98] transition-all"
-                        style={{
-                          backgroundColor: active
-                            ? accent.softBg
-                            : 'rgba(255,255,255,0.025)',
-                          borderColor: active
-                            ? accent.border
-                            : 'rgba(255,255,255,0.075)',
+                        aria-pressed={active}
+                        onClick={() => {
+                          triggerCrownTick(0.4);
+                          onUpdateConfig({ cameraRig: rig.id });
                         }}
+                        className={`min-h-[54px] px-3 py-2 rounded-[12px] border text-left active:scale-[0.98] transition-all ${
+                          active
+                            ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                            : 'bg-[#171A20] border-white/[0.08] text-[#D1D5DB] hover:border-white/[0.16]'
+                        }`}
                       >
-                        <div
-                          className="text-xs font-semibold"
-                          style={{ color: active ? accent.text : '#f1f5f9' }}
-                        >
+                        <div className="text-[12.5px] font-semibold">
                           {rig.label}
                         </div>
-                        <div className="text-[10px] text-slate-400">{rig.sub}</div>
+                        <div className="text-[10.5px] text-[#8B92A0]">{rig.sub}</div>
                       </button>
                     );
                   })}
@@ -1334,7 +1227,7 @@ export function RenderStudioModal({
           <button
             type="button"
             onClick={onStartRender}
-            className="w-full sm:w-auto min-h-[42px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-[11px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all shrink-0"
+            className="w-full sm:w-auto min-h-[48px] flex items-center justify-center gap-2 px-5 py-3 rounded-[12px] btn-primary-alabaster text-[13.5px] font-semibold active:scale-[0.98] transition-all shrink-0"
           >
             <Play className="w-3.5 h-3.5 fill-current" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Start Render</span>

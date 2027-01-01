@@ -111,6 +111,9 @@ export interface AppSettings {
   hapticsEnabled: boolean;
   smartPacing: boolean;
   timelineScaleMode: TimelineScaleMode; // 'story' (default non-linear) | 'clock' (24h linear)
+  defaultCameraMode?: 'CHASE' | 'FREE' | 'OVERVIEW';
+  worldAwakening?: boolean;
+  autoDimHud?: boolean;
   seasonOverride: SeasonOverride;
   seasonalDecorations: boolean;
   graphics: GraphicsSettings;

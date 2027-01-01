@@ -24,8 +24,10 @@ import type {
 import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { formatDistance, formatHours } from '../utils/format';
 import { clamp, MODE_COLORS, MODE_LABELS } from '../utils/geo';
+import { triggerCrownTick } from '../utils/haptics';
 import { ACCENT_THEMES } from '../utils/settings';
-import { SegmentedControl } from './ui/SurfacePrimitives';
+import { AspectRatioIcon } from './hub/VisualArtwork';
+import { SectionHeading } from './ui/SurfacePrimitives';
 import {
   getAudioStream,
   spatialFoleyEngine,
@@ -1465,35 +1467,60 @@ export function YearInMotionModal({
               )}
             </div>
 
-            {/* Export Aspect & Action */}
-            <div className="p-3 rounded-[14px] bg-[#181B20] border border-white/[0.07] space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-[#8B92A0]">
-                  Export Reel
-                </span>
-              </div>
+            {/* Export Aspect Cards with AspectRatioIcon & Action */}
+            <div className="pb-3 border-b border-white/[0.07] space-y-2.5">
+              <SectionHeading title="Format & aspect" />
 
-              <SegmentedControl<MontageAspect>
-                fullWidth
-                size="sm"
-                value={aspect}
-                onChange={(ar) => {
-                  if (!isExporting) setAspect(ar);
-                }}
-                ariaLabel="Montage aspect ratio"
-                options={[
-                  { id: '9:16', label: '9:16 Reel', mono: true },
-                  { id: '16:9', label: '16:9 Film', mono: true },
-                ]}
-              />
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: '9:16' as MontageAspect, label: '9:16 Reel', sub: 'Vertical' },
+                    { id: '16:9' as MontageAspect, label: '16:9 Film', sub: 'Widescreen' },
+                  ] as const
+                ).map((item) => {
+                  const active = aspect === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={isExporting}
+                      onClick={() => {
+                        triggerCrownTick(0.45);
+                        setAspect(item.id);
+                      }}
+                      className={`min-h-[54px] px-3 py-2 rounded-[12px] border text-left flex items-center gap-2.5 transition-all active:scale-[0.98] disabled:opacity-50 ${
+                        active
+                          ? 'bg-[#20242C] border-[#38BDF8] text-[#F4F5F7]'
+                          : 'bg-[#171A20] border-white/[0.08] text-[#D1D5DB] hover:border-white/[0.16]'
+                      }`}
+                    >
+                      <AspectRatioIcon
+                        aspect={item.id}
+                        className={`w-5 h-5 shrink-0 ${
+                          active ? 'text-[#38BDF8]' : 'text-[#8B92A0]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-mono font-semibold truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[10.5px] text-[#8B92A0] truncate">
+                          {item.sub}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
 
               <button
                 type="button"
                 disabled={isPreparing || isExporting || loadedChapters.length === 0}
                 onClick={() => void handleExportMontage()}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[10px] btn-primary-alabaster text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-[12px] btn-primary-alabaster text-[13.5px] font-semibold active:scale-[0.98] transition-all disabled:opacity-45"
               >
-                <Download className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
+                <Download className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
                 <span>Export {aspect} Montage</span>
               </button>
             </div>

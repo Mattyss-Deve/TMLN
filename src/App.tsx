@@ -258,6 +258,7 @@ import {
   saveChronoMapArchiveToIndexedDB,
   type StoredTimelineFormat,
 } from './utils/storage';
+import { clearRamTileLru, TILE_CACHE_NAME } from './utils/tileCache';
 import {
   buildCachedTimelineSummary,
   deleteDayMetadata,
@@ -499,10 +500,8 @@ export default function App() {
     veinsHubOpen: false,
   });
   const [playbackPopoverOpen, setPlaybackPopoverOpen] = useState(false);
-  const [settingPreviewOpen, setSettingPreviewOpen] = useState(false);
   const [closeInspectorNonce, setCloseInspectorNonce] = useState(0);
   const [closePlaybackPopoverNonce, setClosePlaybackPopoverNonce] = useState(0);
-  const [closeSettingPreviewNonce, setCloseSettingPreviewNonce] = useState(0);
 
   const [autoPlayOnReady, setAutoPlayOnReady] = useState(false);
   const [staging, setStaging] = useState<CorridorStagingState>({
@@ -752,6 +751,43 @@ export default function App() {
     });
     triggerSuccessPulse();
     pushToast('success', 'Restored deleted days', 'All hidden days are visible again.');
+  }, [pushToast]);
+
+  const handleClearTileCache = useCallback(async () => {
+    clearRamTileLru();
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      try {
+        await window.caches.delete(TILE_CACHE_NAME);
+      } catch {
+        // Ignore CacheStorage errors
+      }
+    }
+    triggerSuccessPulse();
+    pushToast(
+      'success',
+      'Map tile cache cleared',
+      'RAM LRU and offline basemap tiles were cleared cleanly.'
+    );
+  }, [pushToast]);
+
+  const handleResetCustomPlacesAndFavorites = useCallback(() => {
+    setUserDaysMeta((prev) => {
+      const next: UserDaysMetadata = {
+        ...prev,
+        favoriteDayIds: [],
+        placeNicknames: {},
+        placeCategories: {},
+        updatedAtMs: Date.now(),
+      };
+      saveUserDaysMetadata(next);
+      return next;
+    });
+    triggerSuccessPulse();
+    pushToast(
+      'info',
+      'Custom places & favorites reset',
+      'Custom place names, categories, and starred days were cleared.'
+    );
   }, [pushToast]);
 
   const handleOpenStatsModal = useCallback(() => {
@@ -1704,6 +1740,7 @@ export default function App() {
   const handleSelectMetroDay = useCallback(
     (dayId: string) => {
       setMetroMapOpen(false);
+      setIsStatsOpen(false);
       if (spatialMode !== 'day') {
         setCityVeinsPlaying(false);
         setSwarmPlaying(false);
@@ -2841,7 +2878,7 @@ export default function App() {
     showLaunchHub,
     hasStopInspector: mapInspectorState.stopInspectorOpen,
     hasPlaybackPopover: playbackPopoverOpen,
-    hasSettingPreview: settingPreviewOpen,
+    hasSettingPreview: false,
     hasLightbox: lightboxStack !== null,
     hasCityVeinsHubChip: mapInspectorState.veinsHubOpen,
     hasSelectedGlobePin: selectedGlobePin !== null,
@@ -2865,8 +2902,7 @@ export default function App() {
     const action = resolveBackNavigationAction(backSnapshotRef.current);
     switch (action) {
       case 'CLOSE_SETTING_PREVIEW':
-        setCloseSettingPreviewNonce((n) => n + 1);
-        return true;
+        return false;
       case 'CLOSE_LIGHTBOX':
         setLightboxStack(null);
         return true;
@@ -3096,7 +3132,7 @@ export default function App() {
       !metroMapOpen &&
       !isPhotoModalOpen;
 
-    if (!isActivelyPlaying) {
+    if (!isActivelyPlaying || !(effectiveSettings.autoDimHud ?? true)) {
       setControlsDimmed(false);
       return;
     }
@@ -3128,6 +3164,7 @@ export default function App() {
     visualsSheetOpen,
     toolsSheetOpen,
     isSettingsOpen,
+    effectiveSettings.autoDimHud,
     isStatsOpen,
     renderStudioOpen,
     yearInMotionOpen,
@@ -3936,14 +3973,19 @@ export default function App() {
             savedFileSizeBytes={savedFileSizeBytes}
             hasCompiledArchiveReady={Boolean(compiledArchiveResult)}
             isExportingArchive={isExportingArchive}
+            dayCount={visibleDays.length}
+            totalDistanceM={summaryIndex?.lifetimeStats?.totalDistanceM ?? 0}
+            cameraMode={cameraMode}
+            onSelectCameraMode={handleSelectCameraMode}
             onOpenOptimizerStudio={() => {
               clearCompiledResult();
               setShowLaunchHub(true);
             }}
             onUpgradeCachedTimeline={() => void handleUpgradeCachedTimeline()}
             onExportChronoMapArchive={() => void handleSaveChronoMapFile()}
-            onPreviewOpenChange={setSettingPreviewOpen}
-            closePreviewNonce={closeSettingPreviewNonce}
+            onClearTileCache={handleClearTileCache}
+            onResetCustomPlacesAndFavorites={handleResetCustomPlacesAndFavorites}
+            onNotify={pushToast}
           />
         </Suspense>
       )}
@@ -3955,6 +3997,7 @@ export default function App() {
             isOpen={true}
             onClose={() => setIsStatsOpen(false)}
             stats={summaryIndex?.lifetimeStats ?? null}
+            days={visibleDays}
             units={effectiveSettings.units}
             accentTheme={effectiveSettings.accentTheme}
             showHeatmap={showHeatmap}
@@ -3963,6 +4006,7 @@ export default function App() {
             nicknames={nicknames}
             geocodeCache={geocodeCache}
             onSaveNickname={handleSaveNickname}
+            onJumpToDay={handleSelectMetroDay}
             onOpenYearInMotion={handleOpenYearInMotion}
             onOpenPrintStudio={handleOpenPrintStudio}
             onOpenMetroMap={handleOpenMetroMap}
