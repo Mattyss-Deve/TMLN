@@ -52,6 +52,10 @@ export function PerformanceHUD({
     let lastEmitMs = 0;
 
     const tick = (nowMs: number) => {
+      if (document.visibilityState === 'hidden') {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
       frameTimes.push(nowMs);
       const cutoff = nowMs - FPS_WINDOW_MS;
       while (frameTimes.length > 0 && frameTimes[0] < cutoff) {

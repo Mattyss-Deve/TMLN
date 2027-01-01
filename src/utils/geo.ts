@@ -1,35 +1,11 @@
-import type { TransportMode, Waypoint } from '../types/timeline';
+import type { Waypoint } from '../types/timeline';
+import { MODE_COLORS, MODE_LABELS, MODE_ORDER } from '../theme/designTokens';
+
+export { MODE_COLORS, MODE_LABELS, MODE_ORDER };
 
 const EARTH_RADIUS_M = 6_371_000;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
-
-export const MODE_COLORS: Record<TransportMode, string> = {
-  DRIVING: '#22d3ee', // cyan-400
-  WALKING: '#34d399', // emerald-400
-  CYCLING: '#a3e635', // lime-400
-  TRANSIT: '#fbbf24', // amber-400
-  FLYING: '#a78bfa', // violet-400
-  STILL: '#94a3b8', // slate-400
-};
-
-export const MODE_LABELS: Record<TransportMode, string> = {
-  DRIVING: 'Driving',
-  WALKING: 'Walking',
-  CYCLING: 'Cycling',
-  TRANSIT: 'Transit',
-  FLYING: 'Flying',
-  STILL: 'Stationary',
-};
-
-export const MODE_ORDER: TransportMode[] = [
-  'WALKING',
-  'CYCLING',
-  'DRIVING',
-  'TRANSIT',
-  'FLYING',
-  'STILL',
-];
 
 export function isValidCoordinate(lat: number, lng: number): boolean {
   return (

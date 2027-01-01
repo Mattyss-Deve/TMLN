@@ -8,7 +8,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Sparkles,
   Star,
   Volume2,
   VolumeX,
@@ -853,6 +852,11 @@ export function YearInMotionModal({
     }
 
     const tick = (now: number) => {
+      if (document.visibilityState === 'hidden') {
+        lastTs = now;
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
       const dtSec = clamp((now - lastTs) / 1000, 0, 0.1);
       lastTs = now;
       let next = elapsedRef.current + dtSec;
@@ -1172,10 +1176,10 @@ export function YearInMotionModal({
               )}
 
               {isExporting && (
-                <div className="absolute inset-0 bg-[#090A0C]/90 flex flex-col items-center justify-center gap-3 p-4 text-center">
-                  <Sparkles className="w-6 h-6 animate-pulse" style={{ color: accent.primary }} />
-                  <div className="text-xs font-semibold text-white">
-                    Encoding {aspect} 60s Montage Reel ({exportPercent}%)
+                <div className="absolute inset-0 bg-[#090A0C]/92 flex flex-col items-center justify-center gap-3 p-4 text-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#38BDF8]" strokeWidth={1.6} />
+                  <div className="text-xs font-medium text-[#F4F5F7] tabular-nums">
+                    Encoding {aspect} montage ({exportPercent}%)
                   </div>
                   <div className="w-56 h-2 rounded-full bg-white/10 overflow-hidden">
                     <div
@@ -1284,9 +1288,9 @@ export function YearInMotionModal({
 
           {/* Right: Timeframe Curator, Export Controls & Signature Chapters */}
           <div className="flex flex-col gap-3 min-w-0">
-            {/* Timeframe Selector */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {/* Timeframe Selector — Open Hairline Section */}
+            <div className="pb-3 border-b border-white/[0.07] space-y-2">
+              <div className="text-[12px] font-medium text-[#8B92A0]">
                 Timeframe
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -1349,7 +1353,7 @@ export function YearInMotionModal({
                       setSelectedTimeframe({ kind: 'MONTH', yearMonth: e.target.value });
                     }
                   }}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-white/[0.1] text-xs text-slate-200 focus:outline-none"
+                  className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#38BDF8]"
                 >
                   <option value="">Or pick a specific month...</option>
                   {timeframes.months.slice(0, 24).map((ym) => (

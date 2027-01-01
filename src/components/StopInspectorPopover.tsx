@@ -114,7 +114,7 @@ export function StopInspectorPopover({
               Stop Details
             </span>
             {roleLabel && (
-              <span className="px-1.5 py-0.5 rounded-[6px] bg-[#181B20] border border-white/[0.10] text-[10px] font-mono uppercase tracking-wider text-[#9CA3AF] shrink-0">
+              <span className="px-2 py-0.5 rounded-[6px] bg-[#181B20] border border-white/[0.08] text-[11px] font-medium text-[#8B92A0] shrink-0">
                 {roleLabel}
               </span>
             )}

@@ -1,4 +1,12 @@
-import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  type MutableRefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import * as maplibregl from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { X } from 'lucide-react';
@@ -59,26 +67,23 @@ import {
   SWARM_ROUTES_SOURCE_ID,
   SwarmCraftsWebGLLayer,
 } from '../engine/swarmLayer';
-import {
-  createSwarmPosePool,
-  evaluateSwarmAtTime,
-  resolveSwarmClockRateSecPerRealSec,
-  type StagedTimeSwarm,
-  type SwarmCraftPose,
+import type {
+  StagedTimeSwarm,
+  SwarmCraftPose,
 } from '../engine/timeSwarmEngine';
 import {
   SPLIT_LEFT_ROUTE_LAYER_ID,
   SPLIT_LEFT_ROUTE_SOURCE_ID,
 } from '../engine/splitWipeEngine';
-import {
-  GLOBE_ARCS_CORE_LAYER_ID,
-  GLOBE_ARCS_GLOW_LAYER_ID,
-  GLOBE_ARCS_SOURCE_ID,
-  GLOBE_PIN_LABELS_LAYER_ID,
-  GLOBE_PINS_CORE_LAYER_ID,
-  GLOBE_PINS_HALO_LAYER_ID,
-  GLOBE_PINS_SOURCE_ID,
-} from '../workers/globeAtlasBuilder';
+
+// MapLibre layer/source IDs for 3D Earth Globe constellation (kept inline so globeAtlasBuilder stays lazy)
+const GLOBE_ARCS_SOURCE_ID = 'chronomap-globe-arcs';
+const GLOBE_ARCS_GLOW_LAYER_ID = 'chronomap-globe-arcs-glow';
+const GLOBE_ARCS_CORE_LAYER_ID = 'chronomap-globe-arcs-core';
+const GLOBE_PINS_SOURCE_ID = 'chronomap-globe-pins';
+const GLOBE_PINS_HALO_LAYER_ID = 'chronomap-globe-pins-halo';
+const GLOBE_PINS_CORE_LAYER_ID = 'chronomap-globe-pins-core';
+const GLOBE_PIN_LABELS_LAYER_ID = 'chronomap-globe-pin-labels';
 import {
   STOP_ANCHOR_RINGS_LAYER_ID,
   STOP_ANCHORS_LAYER_ID,
@@ -135,7 +140,12 @@ import type {
   Trip,
 } from '../types/timeline';
 import { buildSubwayPortalsGeoJson } from './PlayerCraft';
-import { StopInspectorPopover } from './StopInspectorPopover';
+
+const StopInspectorPopover = lazy(() =>
+  import('./StopInspectorPopover').then((m) => ({
+    default: m.StopInspectorPopover,
+  }))
+);
 import { sanitizeSettingsForEntitlement } from '../utils/entitlements';
 import { formatClock } from '../utils/format';
 import { clamp, haversineMeters, MODE_COLORS } from '../utils/geo';
@@ -765,6 +775,11 @@ interface MapCanvasProps {
   splitLeftGeoJson?: GeoJSON.FeatureCollection | null;
   splitFitBounds?: [[number, number], [number, number]] | null;
   splitFitSeq?: number;
+  onInspectorStateChange?: (state: {
+    stopInspectorOpen: boolean;
+    veinsHubOpen: boolean;
+  }) => void;
+  closeInspectorNonce?: number;
 }
 
 interface PhotoMarkerHandle {
@@ -847,6 +862,8 @@ export function MapCanvas({
   splitLeftGeoJson = null,
   splitFitBounds = null,
   splitFitSeq = 0,
+  onInspectorStateChange,
+  closeInspectorNonce = 0,
 }: MapCanvasProps) {
   // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
   // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
@@ -1048,11 +1065,29 @@ export function MapCanvas({
   const exitedGlobeViaDiveRef = useRef<boolean>(false);
   const requestedZoomOutAtlasRef = useRef<boolean>(false);
 
-  // v4.5.0 Multi-Day Time Swarm & Live Split-Screen Wipe refs
+  // v4.5.0 Multi-Day Time Swarm & Live Split-Screen Wipe refs (timeSwarmEngine loaded lazily on first Swarm entry)
   const swarmLayerRef = useRef<SwarmCraftsWebGLLayer>(
     new SwarmCraftsWebGLLayer()
   );
-  const swarmPosePoolRef = useRef<SwarmCraftPose[]>(createSwarmPosePool());
+  const swarmEngineModRef = useRef<typeof import('../engine/timeSwarmEngine') | null>(
+    null
+  );
+  const [swarmEngineReady, setSwarmEngineReady] = useState(false);
+  const swarmPosePoolRef = useRef<SwarmCraftPose[]>([]);
+
+  useEffect(() => {
+    if (!swarmActive || swarmEngineModRef.current) return;
+    let cancelled = false;
+    void import('../engine/timeSwarmEngine').then((mod) => {
+      if (cancelled) return;
+      swarmEngineModRef.current = mod;
+      swarmPosePoolRef.current = mod.createSwarmPosePool();
+      setSwarmEngineReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [swarmActive]);
   const swarmActiveRef = useRef<boolean>(swarmActive);
   swarmActiveRef.current = swarmActive;
   const stagedSwarmRef = useRef<StagedTimeSwarm | null>(stagedSwarm);
@@ -1673,7 +1708,9 @@ export function MapCanvas({
               urls.push(formatTileUrl(templates[s], upcoming[i]));
             }
           }
-          scheduleLookaheadTileWarmup(urls);
+          scheduleLookaheadTileWarmup(urls, {
+            signal: prefetchAbortRef.current?.signal,
+          });
         }
       }
 
@@ -3455,14 +3492,14 @@ export function MapCanvas({
         pad.right = 0;
 
         if (animate) {
-          cam.transitionUntilMs = performance.now() + 560;
+          cam.transitionUntilMs = performance.now() + 470;
           map.easeTo({
             center: [snap.lng, snap.lat],
             zoom: targetZoom,
             pitch: targetPitch,
             bearing: snap.cameraBearing,
             padding: pad,
-            duration: 540,
+            duration: 450,
           });
         } else {
           cam.transitionUntilMs = 0;
@@ -4105,7 +4142,7 @@ export function MapCanvas({
     };
     map.on('sourcedata', syncResolvedTileProtocol);
 
-    map.on('error', (ev) => {
+    const handleMapErrorEvent = (ev: maplibregl.ErrorEvent) => {
       const errObj = ev?.error as { message?: string; status?: number } | undefined;
       const msg = errObj?.message || '';
       const status = errObj?.status;
@@ -4123,17 +4160,21 @@ export function MapCanvas({
         errorReported = true;
         onMapErrorRef.current?.(`Map style notice: ${msg}`);
       }
-    });
+    };
+    map.on('error', handleMapErrorEvent);
 
-    map.on('style.load', () => {
+    const handleStyleLoadEvent = () => {
       syncCustomSourcesAndLayers(map);
-    });
+    };
+    map.on('style.load', handleStyleLoadEvent);
 
     return () => {
       activeDiveRef.current?.cancel();
       activeDiveRef.current = null;
       stagingCleanupRef.current?.();
       stagingCleanupRef.current = null;
+      prefetchAbortRef.current?.abort();
+      prefetchAbortRef.current = null;
       styleLoadedRef.current = false;
       stopLabelsManagerRef.current.cleanupSprites(map);
       for (const ph of photoHandlesRef.current) {
@@ -4141,7 +4182,14 @@ export function MapCanvas({
         URL.revokeObjectURL(ph.objectUrl);
       }
       photoHandlesRef.current = [];
+      map.off('dragstart', unlockToFreeMode);
+      map.off('wheel', unlockToFreeMode);
+      map.off('zoomstart', unlockToFreeMode);
+      map.off('rotatestart', unlockToFreeMode);
+      map.off('pitchstart', unlockToFreeMode);
       map.off('zoomend', handleZoomEndGlobeSync);
+      map.off('error', handleMapErrorEvent);
+      map.off('style.load', handleStyleLoadEvent);
       map.off('click', GLOBE_PINS_CORE_LAYER_ID, handleGlobePinClick);
       map.off('click', GLOBE_PINS_HALO_LAYER_ID, handleGlobePinClick);
       map.off('click', GLOBE_PIN_LABELS_LAYER_ID, handleGlobePinClick);
@@ -4507,6 +4555,7 @@ export function MapCanvas({
     ) {
       const viewpoints = extractKeyframeViewpoints(directorKeyframes);
       const liveTemplates = extractLiveStyleTileTemplates(map);
+      const keyframeAbort = new AbortController();
       void precacheCorridorTiles(
         viewpoints.map((v) => ({ lat: v.lat, lng: v.lng })),
         settingsRef.current.mapStyle,
@@ -4519,8 +4568,12 @@ export function MapCanvas({
           liveTemplates,
           keyframeViewpoints: viewpoints,
           timeoutMs: 2500,
+          signal: keyframeAbort.signal,
         }
       );
+      return () => {
+        keyframeAbort.abort();
+      };
     }
   }, [directorKeyframes]);
 
@@ -5047,6 +5100,7 @@ export function MapCanvas({
             mapStyle: settingsRef.current.mapStyle,
             map,
             liveTemplates: liveTileTemplatesRef.current,
+            signal: prefetchAbortRef.current?.signal,
           }
         );
 
@@ -5177,6 +5231,7 @@ export function MapCanvas({
             map,
             zoomLevels: [11, 12, 13],
             marginTiles: 1,
+            signal: prefetchAbortRef.current?.signal,
           });
 
           // Smooth 700ms ease onto coreBounds (pitch: 44°)
@@ -5191,17 +5246,20 @@ export function MapCanvas({
           swarmClockSecRef.current = stagedSwarm.activeStartSec;
         }
 
-        const pool = swarmPosePoolRef.current;
-        evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
-        swarmLayer.setPoses(pool, stagedSwarm.members.length, false);
-        swarmLayer.setActive(true);
-        map.triggerRepaint();
+        const swarmMod = swarmEngineModRef.current;
+        if (swarmMod) {
+          const pool = swarmPosePoolRef.current;
+          swarmMod.evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
+          swarmLayer.setPoses(pool, stagedSwarm.members.length, false);
+          swarmLayer.setActive(true);
+          map.triggerRepaint();
 
-        const movingIds: string[] = [];
-        for (let i = 0; i < stagedSwarm.members.length; i++) {
-          if (pool[i]?.isMoving) movingIds.push(pool[i].dayId);
+          const movingIds: string[] = [];
+          for (let i = 0; i < stagedSwarm.members.length; i++) {
+            if (pool[i]?.isMoving) movingIds.push(pool[i].dayId);
+          }
+          onSwarmClockTickRef.current?.(swarmClockSecRef.current, movingIds);
         }
-        onSwarmClockTickRef.current?.(swarmClockSecRef.current, movingIds);
       } else {
         swarmLayer.setActive(false);
       }
@@ -5228,6 +5286,7 @@ export function MapCanvas({
     swarmActive,
     stagedSwarm,
     swarmFocusedDayId,
+    swarmEngineReady,
     settings.graphics,
     effectiveBaseMapStyle,
     styleRevision,
@@ -5244,8 +5303,10 @@ export function MapCanvas({
     swarmLayerRef.current.setFocusedDayId(swarmFocusedDayId);
     if (!swarmFocusedDayId) return;
 
+    const swarmMod = swarmEngineModRef.current;
+    if (!swarmMod) return;
     const pool = swarmPosePoolRef.current;
-    evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
+    swarmMod.evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
     const targetPose = pool.find(
       (p) => p.visible && p.dayId === swarmFocusedDayId
     );
@@ -5276,8 +5337,10 @@ export function MapCanvas({
     lastSwarmSeekSeqRef.current = swarmSeekRequest.seq;
     swarmClockSecRef.current = swarmSeekRequest.clockSec;
 
+    const swarmMod = swarmEngineModRef.current;
+    if (!swarmMod) return;
     const pool = swarmPosePoolRef.current;
-    evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
+    swarmMod.evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
     swarmLayerRef.current.setPoses(pool, stagedSwarm.members.length, true);
 
     if (swarmFocusedDayIdRef.current) {
@@ -5320,7 +5383,12 @@ export function MapCanvas({
       lastPerf = now;
 
       if (document.visibilityState === 'visible') {
-        const rate = resolveSwarmClockRateSecPerRealSec(
+        const swarmMod = swarmEngineModRef.current;
+        if (!swarmMod) {
+          rafId = window.requestAnimationFrame(tick);
+          return;
+        }
+        const rate = swarmMod.resolveSwarmClockRateSecPerRealSec(
           swarmSpeedPresetRef.current,
           swarm.activeStartSec,
           swarm.activeEndSec
@@ -5332,7 +5400,7 @@ export function MapCanvas({
         swarmClockSecRef.current = nextClock;
 
         const pool = swarmPosePoolRef.current;
-        evaluateSwarmAtTime(swarm, nextClock, pool);
+        swarmMod.evaluateSwarmAtTime(swarm, nextClock, pool);
         swarmLayerRef.current.setPoses(pool, swarm.members.length, true);
 
         // Smoothly follow focused craft without fighting user drag
@@ -5368,7 +5436,7 @@ export function MapCanvas({
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [swarmActive, stagedSwarm, swarmPlaying]);
+  }, [swarmActive, stagedSwarm, swarmPlaying, swarmEngineReady]);
 
   // v4.5.0: Live Split-Screen Wipe Left Static Layer, Single-Day Isolation & Combined Bounds Framing
   useEffect(() => {
@@ -5912,6 +5980,51 @@ export function MapCanvas({
     styleRevision,
     controller,
   ]);
+
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+
+  const renewPrefetchAbortSignal = useCallback((): AbortSignal => {
+    prefetchAbortRef.current?.abort();
+    const next = new AbortController();
+    prefetchAbortRef.current = next;
+    return next.signal;
+  }, []);
+
+  // Abort stale lookahead/mode tile prefetches immediately on day or spatial-mode switch
+  useEffect(() => {
+    renewPrefetchAbortSignal();
+    return () => {
+      prefetchAbortRef.current?.abort();
+      prefetchAbortRef.current = null;
+    };
+  }, [
+    trip?.id,
+    cityVeinsActive,
+    globeModeActive,
+    swarmActive,
+    splitActive,
+    renewPrefetchAbortSignal,
+  ]);
+
+  // Report StopInspectorPopover & City Veins hub chip open state to App back-navigation stack
+  useEffect(() => {
+    onInspectorStateChange?.({
+      stopInspectorOpen: inspectedVisit !== null,
+      veinsHubOpen: inspectedHub !== null,
+    });
+  }, [inspectedVisit, inspectedHub, onInspectorStateChange]);
+
+  const prevCloseInspectorNonceRef = useRef(closeInspectorNonce);
+  useEffect(() => {
+    if (prevCloseInspectorNonceRef.current !== closeInspectorNonce) {
+      prevCloseInspectorNonceRef.current = closeInspectorNonce;
+      if (inspectedVisit !== null) {
+        setInspectedVisit(null);
+      } else if (inspectedHub !== null) {
+        setInspectedHub(null);
+      }
+    }
+  }, [closeInspectorNonce, inspectedVisit, inspectedHub]);
 
   // Immediately focus/unfocus the single floating stop pill when user taps/closes StopInspectorPopover
   useEffect(() => {
@@ -6497,20 +6610,24 @@ export function MapCanvas({
         </div>
       )}
 
-      {/* 1-Tap Native Stop Inspector Popover (opens when tapping GPU 3D rooftop stop pill) */}
-      <StopInspectorPopover
-        visit={inspectedVisit}
-        nicknames={nicknames}
-        placeCategories={placeCategories ?? {}}
-        geocodeCache={geocodeCache}
-        onClose={() => setInspectedVisit(null)}
-        onSavePlaceCustomization={(lat, lng, nickname, category) => {
-          onSavePlaceCustomization?.(lat, lng, nickname, category);
-        }}
-        onSeekToVisit={(visit) => {
-          controller.seekToTime(visit.startTimeMs);
-        }}
-      />
+      {/* 1-Tap Native Stop Inspector Popover (lazy-loaded ONLY when a stop is tapped) */}
+      {inspectedVisit && (
+        <Suspense fallback={null}>
+          <StopInspectorPopover
+            visit={inspectedVisit}
+            nicknames={nicknames}
+            placeCategories={placeCategories ?? {}}
+            geocodeCache={geocodeCache}
+            onClose={() => setInspectedVisit(null)}
+            onSavePlaceCustomization={(lat, lng, nickname, category) => {
+              onSavePlaceCustomization?.(lat, lng, nickname, category);
+            }}
+            onSeekToVisit={(visit) => {
+              controller.seekToTime(visit.startTimeMs);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Live Safe-Zone Crop Frame Overlay when Render Studio configuration is open */}
       {cropGuide && cropFrameStyle && (
@@ -6538,10 +6655,10 @@ export function MapCanvas({
             <span className="absolute -bottom-[1px] -right-[1px] w-4 h-4 border-b-2 border-r-2 border-white/90 rounded-br-sm" />
 
             {/* Safe-Zone Framing Badge */}
-            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#090e18]/90 border border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-[#0F1115]/92 border border-white/[0.12] text-[10px] font-mono tabular-nums text-[#D1D5DB] whitespace-nowrap flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
               <span>
-                SAFE ZONE · {cropGuide.aspectRatio} · {cropDimensionsLabel}
+                Safe Zone · {cropGuide.aspectRatio} · {cropDimensionsLabel}
               </span>
             </div>
           </div>

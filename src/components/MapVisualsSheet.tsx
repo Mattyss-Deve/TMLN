@@ -20,7 +20,6 @@ import {
   Sun,
   TrainFront,
   Video,
-  X,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -30,6 +29,8 @@ import type {
   MapStyleId,
   SolarPhase,
 } from '../types/timeline';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
+import { ModalHeader, SheetShell } from './ui/SurfacePrimitives';
 import {
   BUILDING_3D_ZOOM_PRESETS,
   DEFAULT_BUILDING_3D_MIN_ZOOM,
@@ -403,45 +404,27 @@ export function MapVisualsSheet({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 animate-scrim-in"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Map Layers and Visuals"
+    <SheetShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Map Layers and Visuals"
+      align="bottom"
+      maxWidthClass="sm:max-w-[440px]"
+      maxHeightClass="max-h-[84vh]"
     >
-      <div
-        className="w-full sm:max-w-[440px] max-h-[84vh] flex flex-col rounded-t-[20px] sm:rounded-[20px] obsidian-sheet overflow-hidden animate-sheet-up"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Drag Handle (mobile) */}
-        <div className="sm:hidden pt-2.5 pb-1 flex justify-center">
-          <div className="w-9 h-1 rounded-full bg-white/15" />
-        </div>
-
-        {/* Sheet Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Layers className="w-4 h-4 text-[#9CA3AF]" strokeWidth={1.5} />
-            <h2 className="text-[15px] font-semibold text-[#F4F5F7] tracking-tight">
-              Map Visuals
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
-            aria-label="Close Map Visuals"
-          >
-            <X className="w-4 h-4" strokeWidth={1.5} />
-          </button>
-        </div>
+      <ModalHeader
+        title="Map Visuals"
+        icon={<Layers className="w-4 h-4 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />}
+        onClose={onClose}
+        closeLabel="Close Map Visuals"
+        showDragHandle
+      />
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto obsidian-scroll px-5 py-4 space-y-5 safe-bottom-dock">
           {/* 0. Curated Signature Looks (One-Tap Architectural Presets, v3.6.0) */}
           <section className="space-y-2">
-            <div className="text-[12px] font-medium text-[#9CA3AF]">
+            <div className="text-[12px] font-medium text-[#8B92A0]">
               Signature looks
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -561,7 +544,7 @@ export function MapVisualsSheet({
                       <span>Sync to Trip</span>
                     </button>
                   ) : (
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#6B7280] shrink-0">
+                    <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
                       Trip synced
                     </span>
                   )}
@@ -965,7 +948,6 @@ export function MapVisualsSheet({
             )}
           </section>
         </div>
-      </div>
-    </div>
+    </SheetShell>
   );
 }

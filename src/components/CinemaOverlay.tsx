@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
+import { usePlaybackFrame } from '../engine/playbackStore';
 import type { AccentThemeId, TelemetryFrame, Trip } from '../types/timeline';
 import { formatClock, formatDate } from '../utils/format';
 import { clamp, MODE_COLORS } from '../utils/geo';
@@ -10,7 +11,7 @@ import { computeSolarPosition, getSolarPhaseAccent } from '../utils/solar';
 interface CinemaOverlayProps {
   active: boolean;
   trip: Trip | null;
-  frame: TelemetryFrame | null;
+  frame?: TelemetryFrame | null;
   accentTheme: AccentThemeId;
   solarSync: boolean;
   pulseIcon: 'play' | 'pause' | null;
@@ -22,7 +23,7 @@ interface CinemaOverlayProps {
 export function CinemaOverlay({
   active,
   trip,
-  frame,
+  frame: frameProp,
   accentTheme,
   solarSync,
   pulseIcon,
@@ -30,6 +31,8 @@ export function CinemaOverlay({
   onTogglePlay,
   onScrubProgress,
 }: CinemaOverlayProps) {
+  const storeFrame = usePlaybackFrame();
+  const frame = frameProp !== undefined ? frameProp : storeFrame;
   const [titleDimmed, setTitleDimmed] = useState(false);
   const [scrubPreviewProgress, setScrubPreviewProgress] = useState<number | null>(null);
 

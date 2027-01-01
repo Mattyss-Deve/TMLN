@@ -20,8 +20,10 @@ import type {
 import { formatDistance, formatDuration, formatHours } from '../utils/format';
 import { resolveVisitDisplayName } from '../utils/geocoder';
 import { MODE_COLORS } from '../utils/geo';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { ACCENT_THEMES } from '../utils/settings';
 import { ModeIcon } from './ModeIcon';
+import { ModalHeader, SheetShell } from './ui/SurfacePrimitives';
 
 interface StatsModalProps {
   isOpen: boolean;
@@ -72,37 +74,22 @@ export function StatsModal({
   );
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/65 animate-scrim-in"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Lifetime Stats and Heatmap"
+    <SheetShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Lifetime Stats and Heatmap"
+      align="center"
+      maxWidthClass="max-w-2xl"
     >
-      <div
-        className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-[20px] obsidian-sheet overflow-hidden animate-sheet-up"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <BarChart3 className="w-4 h-4" style={{ color: accent.primary }} />
-            <h2 className="text-sm font-semibold text-white">
-              Lifetime stats &amp; heatmap
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.07] active:scale-[0.98] transition-all"
-            aria-label="Close stats modal"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+      <ModalHeader
+        title="Statistics & Heatmap"
+        icon={<BarChart3 className="w-4 h-4 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />}
+        onClose={onClose}
+        closeLabel="Close stats modal"
+      />
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto obsidian-scroll p-4 space-y-5">
+        <div className="flex-1 overflow-y-auto obsidian-scroll px-5 py-4 space-y-5">
           {/* All-Time Heatmap Toggle Strip */}
           <div
             className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-3"
@@ -293,9 +280,9 @@ export function StatsModal({
           </div>
 
           {/* Mode Breakdown — Open Hairline-Divided List */}
-          <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Transport mode breakdown
+          <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+            <h3 className="text-[12px] font-medium text-[#8B92A0]">
+              Transport modes
             </h3>
             {stats.modeBreakdown.length === 0 ? (
               <p className="text-xs text-slate-400">No moving segments recorded.</p>
@@ -357,8 +344,8 @@ export function StatsModal({
           </div>
 
           {/* Top 10 Visited Locations — Open Hairline-Divided List */}
-          <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+          <div className="pt-4 border-t border-white/[0.07] space-y-2.5">
+            <h3 className="text-[12px] font-medium text-[#8B92A0]">
               Most visited places
             </h3>
             {stats.topLocations.length === 0 ? (
@@ -461,7 +448,6 @@ export function StatsModal({
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </SheetShell>
   );
 }

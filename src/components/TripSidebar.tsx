@@ -47,6 +47,7 @@ import {
   SUBTYPE_COLORS,
   SUBTYPE_LABELS,
 } from './ModeIcon';
+import { SegmentedControl } from './ui/SurfacePrimitives';
 
 export const DAY_ROW_HEIGHT = 76;
 export const VIRTUAL_OVERSCAN = 6;
@@ -818,30 +819,15 @@ export function TripSidebar({
             <div className="w-1/2 h-full flex flex-col min-w-0">
               {/* Minimal Top Header: Segmented Days | Trips + Search & Close */}
               <div className="px-4 sm:px-5 pt-2.5 pb-3 flex items-center justify-between gap-3 shrink-0">
-                <div className="inline-flex p-0.5 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
-                  {(
-                    [
-                      { id: 'DAY' as TimelineViewMode, label: 'Days' },
-                      { id: 'JOURNEY' as TimelineViewMode, label: 'Trips' },
-                    ] as const
-                  ).map((tab) => {
-                    const active = viewMode === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => onViewModeChange(tab.id)}
-                        className={`px-3.5 py-1.5 rounded-[8px] text-[13px] font-medium transition-colors ${
-                          active
-                            ? 'bg-[#21252C] text-[#F4F5F7]'
-                            : 'text-[#9CA3AF] hover:text-[#F4F5F7]'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <SegmentedControl<TimelineViewMode>
+                  value={viewMode}
+                  onChange={onViewModeChange}
+                  ariaLabel="Timeline view mode"
+                  options={[
+                    { id: 'DAY', label: 'Days' },
+                    { id: 'JOURNEY', label: 'Trips' },
+                  ]}
+                />
 
                 <div className="flex items-center gap-1">
                   <button

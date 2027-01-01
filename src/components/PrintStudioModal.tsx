@@ -404,10 +404,10 @@ export function PrintStudioModal({
 
           {/* Right: Museum Edition, Layout, Typography & Export Controls */}
           <div className="space-y-3.5 min-w-0">
-            {/* Scope Selector */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Archive Scope
+            {/* Scope Selector — Open Hairline Section */}
+            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
+              <div className="text-[12px] font-medium text-[#8B92A0]">
+                Archive scope
               </div>
               <div className="grid grid-cols-4 gap-1">
                 {(
@@ -476,10 +476,10 @@ export function PrintStudioModal({
               )}
             </div>
 
-            {/* 4 Museum Editions */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Museum Print Edition
+            {/* 4 Museum Editions — Open Hairline Section */}
+            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
+              <div className="text-[12px] font-medium text-[#8B92A0]">
+                Print edition
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {POSTER_EDITION_LIST.map((ed) => {
@@ -522,10 +522,10 @@ export function PrintStudioModal({
               </div>
             </div>
 
-            {/* 4 Aspect Ratios */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Layout Aspect
+            {/* 4 Aspect Ratios — Open Hairline Section */}
+            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
+              <div className="text-[12px] font-medium text-[#8B92A0]">
+                Layout aspect
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {ASPECT_LIST.map((id) => {
@@ -559,24 +559,24 @@ export function PrintStudioModal({
               </div>
             </div>
 
-            {/* Editable Title & Subtitle */}
-            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Engraved Typography
+            {/* Editable Title & Subtitle — Open Hairline Section */}
+            <div className="pb-3.5 border-b border-white/[0.07] space-y-2">
+              <div className="text-[12px] font-medium text-[#8B92A0]">
+                Poster typography
               </div>
               <input
                 type="text"
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder={defaults.title}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/[0.1] text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+                className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs font-mono text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
               />
               <input
                 type="text"
                 value={customSubtitle}
                 onChange={(e) => setCustomSubtitle(e.target.value)}
                 placeholder={defaults.subtitle}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/[0.1] text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+                className="w-full px-2.5 py-2 rounded-[9px] bg-[#181B20] border border-white/[0.08] text-xs text-[#D1D5DB] placeholder:text-[#6B7280] focus:outline-none focus:border-[#38BDF8]"
               />
             </div>
 

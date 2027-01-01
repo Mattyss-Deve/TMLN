@@ -17,7 +17,10 @@ import type {
   CityVeinsPlaybackMode,
   CityVeinsTimeframe,
 } from '../types/timeline';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { clamp } from '../utils/geo';
+import { triggerCrownTick, triggerSegmentPulse } from '../utils/haptics';
+import { DockShell, SegmentedControl } from './ui/SurfacePrimitives';
 
 interface CityVeinsDockProps {
   network: CityVeinsNetworkResult | null;
@@ -213,36 +216,29 @@ export function CityVeinsDock({
   const hubCount = network?.hubs.length ?? 0;
 
   return (
-    <div
-      className={`fixed bottom-0 left-0 right-0 z-20 pointer-events-none px-3 sm:px-4 safe-bottom-dock transition-[padding] duration-300 ${
-        sidebarOpen ? 'lg:pl-[348px]' : ''
-      }`}
+    <DockShell
+      sidebarOpen={sidebarOpen}
+      role="region"
+      aria-label="City Veins Arterial Flow Controls"
     >
-      <div
-        className="pointer-events-auto mx-auto w-full max-w-[600px] rounded-[18px] px-3.5 pt-2.5 pb-2.5 select-none"
-        style={{
-          backgroundColor: 'rgba(17, 19, 23, 0.92)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52)',
-        }}
-        role="region"
-        aria-label="City Veins Arterial Flow Controls"
-      >
         {/* 1. Top Micro-Bar: Timeframe Switcher + Mode Filter Pill + Live Stat Readout */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           {/* Compact Segmented Timeframe Switcher */}
-          <div className="flex items-center gap-0.5 p-0.5 rounded-[9px] bg-[#181B20] border border-white/[0.08] overflow-x-auto no-scrollbar max-w-[52%]">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-[10px] bg-[#181B20] border border-white/[0.07] overflow-x-auto no-scrollbar max-w-[52%]">
             {years.map((tf) => {
               const active = timeframe === tf;
               return (
                 <button
                   key={tf}
                   type="button"
-                  onClick={() => onChangeTimeframe(tf)}
-                  className={`px-2 py-1 rounded-[7px] text-[11px] font-medium tabular-nums whitespace-nowrap transition-colors ${
+                  onClick={() => {
+                    triggerCrownTick(0.4);
+                    onChangeTimeframe(tf);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-[8px] text-[11px] font-medium tabular-nums whitespace-nowrap transition-all duration-100 active:scale-[0.97] ${
                     active
-                      ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                      : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
+                      ? 'bg-[#272B33] text-[#F4F5F7]'
+                      : 'text-[#8B92A0] hover:text-[#F4F5F7]'
                   }`}
                 >
                   {tf === 'all' ? 'All' : tf}
@@ -253,14 +249,14 @@ export function CityVeinsDock({
 
           <div className="flex items-center gap-2 shrink-0">
             {/* Concise Live Stat Readout */}
-            <div className="hidden xs:flex sm:flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#9CA3AF]">
+            <div className="hidden xs:flex sm:flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#8B92A0]">
               {isLoading ? (
                 <>
                   <Loader2
                     className="w-3 h-3 animate-spin text-[#38BDF8]"
-                    strokeWidth={1.5}
+                    strokeWidth={ICON_STROKE_WIDTH}
                   />
-                  <span>Weaving...</span>
+                  <span>Building...</span>
                 </>
               ) : (
                 <span>
@@ -275,22 +271,22 @@ export function CityVeinsDock({
               <button
                 type="button"
                 onClick={() => setModeMenuOpen((v) => !v)}
-                className="h-7 px-2.5 rounded-[8px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[11px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors"
+                className="h-8 px-2.5 rounded-[9px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[11px] font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-all duration-100 active:scale-[0.97]"
                 aria-expanded={modeMenuOpen}
                 aria-label="Filter transport mode"
               >
                 <ModeFilterIcon filter={modeFilter} />
                 <span>{currentModeMeta.shortLabel}</span>
-                <ChevronDown className="w-3 h-3 text-[#6B7280]" strokeWidth={1.5} />
+                <ChevronDown className="w-3 h-3 text-[#6B7280]" strokeWidth={ICON_STROKE_WIDTH} />
               </button>
 
               {modeMenuOpen && (
                 <div
-                  className="absolute right-0 bottom-full mb-1.5 p-1 rounded-[10px] min-w-[122px] z-30"
+                  className="absolute right-0 bottom-full mb-1.5 p-1 rounded-[12px] min-w-[128px] z-30 animate-sheet-up"
                   style={{
                     backgroundColor: '#111317',
-                    border: '1px solid rgba(255, 255, 255, 0.12)',
-                    boxShadow: '0 12px 28px rgba(0, 0, 0, 0.6)',
+                    border: '1px solid rgba(255, 255, 255, 0.10)',
+                    boxShadow: '0 12px 28px rgba(0, 0, 0, 0.56)',
                   }}
                 >
                   {MODE_FILTER_OPTIONS.map((opt) => {
@@ -300,13 +296,14 @@ export function CityVeinsDock({
                         key={opt.id}
                         type="button"
                         onClick={() => {
+                          triggerCrownTick(0.5);
                           onChangeModeFilter(opt.id);
                           setModeMenuOpen(false);
                         }}
-                        className={`w-full px-2.5 py-1.5 rounded-[7px] flex items-center gap-2 text-[12px] font-medium transition-colors ${
+                        className={`w-full px-2.5 py-2 rounded-[8px] flex items-center gap-2 text-[12px] font-medium transition-colors ${
                           active
-                            ? 'bg-[#21252C] text-[#F4F5F7]'
-                            : 'text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#181B20]'
+                            ? 'bg-[#272B33] text-[#F4F5F7]'
+                            : 'text-[#8B92A0] hover:text-[#F4F5F7] hover:bg-[#181B20]'
                         }`}
                       >
                         <ModeFilterIcon filter={opt.id} />
@@ -328,8 +325,8 @@ export function CityVeinsDock({
                 ? `${formatHeartbeatHour(heartbeatHour)} · ${resolveHeartbeatPhaseLabel(heartbeatHour)}`
                 : 'All Hours · Steady Arterial Flow'}
             </span>
-            <span className="sm:hidden text-[10px] font-mono tabular-nums text-[#9CA3AF]">
-              {isLoading ? 'Weaving...' : `${dayCount}d · ${hubCount} hubs`}
+            <span className="sm:hidden text-[10px] font-mono tabular-nums text-[#8B92A0]">
+              {isLoading ? 'Building...' : `${dayCount}d · ${hubCount} hubs`}
             </span>
             <span className="hidden sm:inline text-[10px] font-mono tabular-nums text-[#6B7280]">
               00:00 — 24:00
@@ -371,7 +368,7 @@ export function CityVeinsDock({
               >
                 <defs>
                   <linearGradient id="veinsSparkFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.30" />
+                    <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.28" />
                     <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.02" />
                   </linearGradient>
                 </defs>
@@ -381,7 +378,7 @@ export function CityVeinsDock({
                   fill="none"
                   stroke={
                     playbackMode === 'heartbeat_24h'
-                      ? 'rgba(56, 189, 248, 0.70)'
+                      ? 'rgba(56, 189, 248, 0.72)'
                       : 'rgba(244, 245, 247, 0.34)'
                   }
                   strokeWidth="1.25"
@@ -407,7 +404,7 @@ export function CityVeinsDock({
                   opacity: playbackMode === 'heartbeat_24h' ? 1 : 0.45,
                 }}
               >
-                <div className="w-3.5 h-3.5 rounded-full bg-[#F4F5F7] border-2 border-[#090A0C] shadow-[0_0_0_2px_rgba(56,189,248,0.45)]" />
+                <div className="w-3.5 h-3.5 rounded-full bg-[#F4F5F7] border-2 border-[#090A0C]" />
               </div>
 
               {/* Subtle 6h Horizon Ticks */}
@@ -423,47 +420,40 @@ export function CityVeinsDock({
         </div>
 
         {/* 3. Bottom Control Row: All Flow | 24h Segmented Toggle · Alabaster Play/Pause · Exit */}
-        <div className="mt-2 pt-2 border-t border-white/[0.08] flex items-center justify-between gap-3">
-          {/* Left: Clean Segmented Toggle (`All Flow` | `24h`) */}
-          <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-[10px] bg-[#181B20] border border-white/[0.08]">
-            <button
-              type="button"
-              onClick={() => onChangePlaybackMode('all_flow')}
-              className={`px-2.5 py-1.5 rounded-[8px] flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors ${
-                playbackMode === 'all_flow'
-                  ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                  : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-              }`}
-            >
-              <Activity className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              <span>All Flow</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangePlaybackMode('heartbeat_24h')}
-              className={`px-2.5 py-1.5 rounded-[8px] flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors ${
-                playbackMode === 'heartbeat_24h'
-                  ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                  : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
-              <span>24h</span>
-            </button>
-          </div>
+        <div className="mt-2 pt-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2.5">
+          <SegmentedControl<CityVeinsPlaybackMode>
+            value={playbackMode}
+            onChange={onChangePlaybackMode}
+            ariaLabel="City Veins playback mode"
+            options={[
+              {
+                id: 'all_flow',
+                label: 'All Flow',
+                icon: <Activity className="w-3.5 h-3.5 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />,
+              },
+              {
+                id: 'heartbeat_24h',
+                label: '24h',
+                icon: <Clock className="w-3.5 h-3.5 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />,
+              },
+            ]}
+          />
 
-          {/* Center: Crisp Alabaster Play / Pause Button */}
+          {/* Center: Crisp Alabaster 44px Play / Pause Button */}
           <button
             type="button"
-            onClick={onTogglePlay}
-            className="w-10 h-10 rounded-full btn-primary-alabaster flex items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.45)] active:scale-[0.95] transition-transform shrink-0"
+            onClick={() => {
+              triggerSegmentPulse();
+              onTogglePlay();
+            }}
+            className="w-11 h-11 rounded-full btn-primary-alabaster flex items-center justify-center active:scale-[0.97] transition-transform duration-100 shrink-0"
             aria-label={isPlaying ? 'Pause City Veins' : 'Play City Veins'}
             title={isPlaying ? 'Pause animation' : 'Resume animation'}
           >
             {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" strokeWidth={1.5} />
+              <Pause className="w-4 h-4 fill-current" strokeWidth={ICON_STROKE_WIDTH} />
             ) : (
-              <Play className="w-4 h-4 fill-current translate-x-[1px]" strokeWidth={1.5} />
+              <Play className="w-4 h-4 fill-current translate-x-[1px]" strokeWidth={ICON_STROKE_WIDTH} />
             )}
           </button>
 
@@ -471,14 +461,13 @@ export function CityVeinsDock({
           <button
             type="button"
             onClick={onExit}
-            className="h-9 px-3 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-colors shrink-0"
+            className="h-10 px-3.5 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-all duration-100 active:scale-[0.97] shrink-0"
             aria-label="Exit City Veins and return to day replay"
           >
-            <X className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+            <X className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Done</span>
           </button>
         </div>
-      </div>
-    </div>
+    </DockShell>
   );
 }

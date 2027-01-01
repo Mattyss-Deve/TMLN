@@ -17,10 +17,17 @@ import {
   X,
 } from 'lucide-react';
 import { SPEED_PRESETS } from '../engine/animationController';
+import { usePlaybackFrame } from '../engine/playbackStore';
 import {
   buildStoryTimelineMap,
   type TimelineSegmentLayout,
 } from '../engine/timelineMapper';
+import {
+  ICON_STROKE_WIDTH,
+  MODE_COLORS,
+  SUBTYPE_COLORS,
+} from '../theme/designTokens';
+import { DockShell, SegmentedControl } from './ui/SurfacePrimitives';
 import type {
   AccentThemeId,
   ActivitySubtype,
@@ -63,7 +70,8 @@ export const INLINE_SPEED_PRESETS: readonly SpeedPreset[] = [
 
 interface PlaybackDockProps {
   trip: Trip | null;
-  frame: TelemetryFrame | null;
+  /** Optional frame override (defaults to zero-rerender `playbackStore`). */
+  frame?: TelemetryFrame | null;
   sidebarOpen: boolean;
   units: UnitSystem;
   accentTheme: AccentThemeId;
@@ -89,6 +97,8 @@ interface PlaybackDockProps {
   onToggleKeyframeOrbit?: (id: string) => void;
   onDeleteKeyframe?: (id: string) => void;
   onJumpToKeyframe?: (kf: CameraKeyframe) => void;
+  onPopoverOpenChange?: (open: boolean) => void;
+  closePopoverNonce?: number;
 }
 
 export interface VernierStopDiamond {
@@ -227,18 +237,18 @@ export function getVernierSegmentColor(
   isVisit = false
 ): string {
   if (isVisit || mode === 'STILL') return 'rgba(156, 163, 175, 0.34)';
-  if (subtype === 'SUBWAY') return '#8b5cf6';
-  if (mode === 'FLYING' || subtype === 'FLYING') return '#38BDF8';
+  if (subtype === 'SUBWAY') return SUBTYPE_COLORS.SUBWAY;
+  if (mode === 'FLYING' || subtype === 'FLYING') return SUBTYPE_COLORS.FLYING;
   if (
     subtype === 'TRAM' ||
     subtype === 'TRAIN' ||
     (mode === 'TRANSIT' && subtype !== 'BUS')
   ) {
-    return '#fbbf24';
+    return MODE_COLORS.TRANSIT;
   }
   if (mode === 'DRIVING' || subtype === 'BUS') return '#38BDF8';
-  if (mode === 'CYCLING' || subtype === 'CYCLING') return '#22d3ee';
-  return '#34d399';
+  if (mode === 'CYCLING' || subtype === 'CYCLING') return MODE_COLORS.DRIVING;
+  return MODE_COLORS.WALKING;
 }
 
 export function buildVernierChapterGradient(trip: Trip): string {
@@ -317,7 +327,7 @@ function formatCompactStopDuration(durationSec: number): string {
 
 export function PlaybackDock({
   trip,
-  frame,
+  frame: frameProp,
   sidebarOpen,
   units,
   onTogglePlay,
@@ -342,7 +352,12 @@ export function PlaybackDock({
   onToggleKeyframeOrbit,
   onDeleteKeyframe,
   onJumpToKeyframe,
+  onPopoverOpenChange,
+  closePopoverNonce = 0,
 }: PlaybackDockProps) {
+  const storeFrame = usePlaybackFrame();
+  const frame = frameProp !== undefined ? frameProp : storeFrame;
+
   const trackRef = useRef<HTMLDivElement>(null);
   const speedPopoverRef = useRef<HTMLDivElement>(null);
   const dockSwipeRef = useRef<{
@@ -367,13 +382,26 @@ export function PlaybackDock({
     lastTickIdx: number;
   } | null>(null);
 
-  // Close popovers when playback resumes
+  // Close popovers when playback resumes or native back button dismisses them
   useEffect(() => {
     if (frame?.isPlaying) {
       setSpeedOpen(false);
       setSelectedKeyframeId(null);
     }
   }, [frame?.isPlaying]);
+
+  useEffect(() => {
+    onPopoverOpenChange?.(speedOpen || selectedKeyframeId !== null);
+  }, [speedOpen, selectedKeyframeId, onPopoverOpenChange]);
+
+  const prevCloseNonceRef = useRef(closePopoverNonce);
+  useEffect(() => {
+    if (prevCloseNonceRef.current !== closePopoverNonce) {
+      prevCloseNonceRef.current = closePopoverNonce;
+      setSpeedOpen(false);
+      setSelectedKeyframeId(null);
+    }
+  }, [closePopoverNonce]);
 
   const selectedKeyframe = useMemo(
     () => directorKeyframes.find((kf) => kf.id === selectedKeyframeId) ?? null,
@@ -693,20 +721,17 @@ export function PlaybackDock({
     !selectedKeyframe;
 
   return (
-    <div
-      style={{ bottom: 'max(env(safe-area-inset-bottom, 0px), 12px)' }}
-      className={`fixed right-3 z-20 flex justify-center pointer-events-none transition-all duration-200 ${
-        sidebarOpen ? 'left-3 sm:left-[456px]' : 'left-3'
-      }`}
+    <DockShell
+      sidebarOpen={sidebarOpen}
+      innerClassName="pt-1.5 pb-2.5"
+      onPointerDown={handleDockPointerDown}
+      onPointerUp={handleDockPointerUp}
+      onPointerCancel={() => {
+        dockSwipeRef.current = null;
+      }}
+      role="region"
+      aria-label="Timeline Playback Controls"
     >
-      <div
-        onPointerDown={handleDockPointerDown}
-        onPointerUp={handleDockPointerUp}
-        onPointerCancel={() => {
-          dockSwipeRef.current = null;
-        }}
-        className="relative pointer-events-auto w-full max-w-[600px] rounded-[16px] instrument-surface pt-1.5 pb-2.5"
-      >
         {/* 1-Tap Floating Recenter Pill (Touch-to-Explore, cleanly centered above PlaybackDock) */}
         {showRecenterPill && onRecenterCamera && (
           <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2.5 z-30">
@@ -855,38 +880,20 @@ export function PlaybackDock({
             </div>
 
             {onChangeTimelineScaleMode && (
-              <div className="pt-1.5 border-t border-white/[0.08] flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#9CA3AF] font-medium pl-1">
+              <div className="pt-1.5 border-t border-white/[0.07] flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#8B92A0] font-medium pl-1">
                   Timeline scale
                 </span>
-                <div
-                  className="inline-grid grid-cols-2 gap-0.5 p-0.5 rounded-[8px] bg-[#181B20] border border-white/[0.08]"
-                  role="group"
-                  aria-label="Timeline scale mode"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onChangeTimelineScaleMode('story')}
-                    className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium transition-colors ${
-                      timelineScaleMode === 'story'
-                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-                    }`}
-                  >
-                    Story
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeTimelineScaleMode('clock')}
-                    className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium font-mono transition-colors ${
-                      timelineScaleMode === 'clock'
-                        ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                        : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-                    }`}
-                  >
-                    24h
-                  </button>
-                </div>
+                <SegmentedControl<TimelineScaleMode>
+                  size="sm"
+                  value={timelineScaleMode}
+                  onChange={onChangeTimelineScaleMode}
+                  ariaLabel="Timeline scale mode"
+                  options={[
+                    { id: 'story', label: 'Story' },
+                    { id: 'clock', label: '24h', mono: true },
+                  ]}
+                />
               </div>
             )}
           </div>
@@ -1095,31 +1102,34 @@ export function PlaybackDock({
             </button>
           </div>
 
-          {/* Center: Prev Leg/Stop, Large Alabaster Play/Pause, Next Leg/Stop */}
+          {/* Center: Prev Leg/Stop, Large 44px Alabaster Play/Pause, Next Leg/Stop */}
           <div className="flex items-center justify-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => handleStepChapter(-1)}
-              className="w-9 h-9 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.95] transition-all"
+              className="w-10 h-10 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.97] transition-all duration-100"
               title="Previous Leg or Stop"
               aria-label="Previous Leg or Stop"
             >
-              <SkipBack className="w-4 h-4" strokeWidth={1.5} />
+              <SkipBack className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             </button>
 
             <button
               type="button"
-              onClick={onTogglePlay}
-              className="w-11 h-11 rounded-full btn-primary-alabaster flex items-center justify-center shrink-0 active:scale-[0.95] transition-transform"
+              onClick={() => {
+                triggerSegmentPulse();
+                onTogglePlay();
+              }}
+              className="w-11 h-11 rounded-full btn-primary-alabaster flex items-center justify-center shrink-0 active:scale-[0.97] transition-transform duration-100"
               title={frame.isPlaying ? 'Pause (Space)' : 'Play (Space)'}
               aria-label={frame.isPlaying ? 'Pause playback' : 'Play playback'}
             >
               {frame.isPlaying ? (
-                <Pause className="w-[18px] h-[18px] fill-current" strokeWidth={1.5} />
+                <Pause className="w-[18px] h-[18px] fill-current" strokeWidth={ICON_STROKE_WIDTH} />
               ) : (
                 <Play
                   className="w-[18px] h-[18px] fill-current translate-x-[1px]"
-                  strokeWidth={1.5}
+                  strokeWidth={ICON_STROKE_WIDTH}
                 />
               )}
             </button>
@@ -1127,11 +1137,11 @@ export function PlaybackDock({
             <button
               type="button"
               onClick={() => handleStepChapter(1)}
-              className="w-9 h-9 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.95] transition-all"
+              className="w-10 h-10 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center justify-center text-[#D1D5DB] hover:text-[#F4F5F7] active:scale-[0.97] transition-all duration-100"
               title="Next Leg or Stop"
               aria-label="Next Leg or Stop"
             >
-              <SkipForward className="w-4 h-4" strokeWidth={1.5} />
+              <SkipForward className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             </button>
           </div>
 
@@ -1235,7 +1245,6 @@ export function PlaybackDock({
             )}
           </div>
         )}
-      </div>
-    </div>
+    </DockShell>
   );
 }

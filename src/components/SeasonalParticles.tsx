@@ -304,6 +304,10 @@ export function SeasonalParticles({
     window.addEventListener('resize', syncCanvasSize);
 
     const tick = (nowMs: number) => {
+      if (document.visibilityState === 'hidden') {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
       const w = window.innerWidth;
       const h = window.innerHeight;
       ctx.clearRect(0, 0, w, h);

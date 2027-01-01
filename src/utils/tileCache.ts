@@ -7,6 +7,7 @@ export const CHRONOMAP_PROTOCOL_PREFIX = `${CHRONOMAP_PROTOCOL}://`;
 export const TILE_CACHE_NAME = 'chronomap-tiles-v2';
 export const MAX_CACHED_TILES = 6000;
 export const MAX_RAM_TILE_ENTRIES = 2400;
+export const MAX_RAM_TILE_BYTES = 96 * 1024 * 1024; // 96 MB hard RAM budget
 export const PROTOCOL_RETRY_BACKOFF_MS = 180;
 export const OPENFREEMAP_VECTOR_MAXZOOM = 14;
 export const PRECACHE_CONCURRENCY = 16;
@@ -28,12 +29,32 @@ export const UTURN_BUFFER_TILES = 3;
 export type RamTileCache = Map<string, Uint8Array>;
 export const RAM_TILE_LRU: RamTileCache = new Map<string, Uint8Array>();
 
+const ramCacheByteTotals = new WeakMap<RamTileCache, number>();
+
+/**
+ * Returns the exact byte footprint currently held inside a `RamTileCache`.
+ */
+export function getRamTileCacheBytes(
+  cache: RamTileCache = RAM_TILE_LRU
+): number {
+  const tracked = ramCacheByteTotals.get(cache);
+  if (tracked !== undefined) return tracked;
+  let sum = 0;
+  for (const val of cache.values()) {
+    sum += val.byteLength;
+  }
+  ramCacheByteTotals.set(cache, sum);
+  return sum;
+}
+
 export interface RamCacheTelemetry {
   hits: number;
   lookups: number;
   hitRatePct: number;
   size: number;
   capacity: number;
+  totalBytes: number;
+  maxBytes: number;
 }
 
 const ramCacheStats = {
@@ -54,6 +75,8 @@ export function getRamCacheTelemetry(): RamCacheTelemetry {
     hitRatePct,
     size: RAM_TILE_LRU.size,
     capacity: MAX_RAM_TILE_ENTRIES,
+    totalBytes: getRamTileCacheBytes(RAM_TILE_LRU),
+    maxBytes: MAX_RAM_TILE_BYTES,
   };
 }
 
@@ -93,33 +116,46 @@ export function getRamTile(
 /**
  * Inserts/promotes a non-empty tile payload into the L1 RAM LRU cache as an
  * immutable `Uint8Array` copy, rejecting empty (`0`-byte) buffers and evicting
- * the least-recently-used entry when capacity (`2,400`) is exceeded.
+ * least-recently-used entries whenever EITHER `maxEntries` (`2,400`) OR
+ * `maxBytes` (`96 MB`) is exceeded.
  */
 export function setRamTile(
   url: string,
   buffer: ArrayBuffer | Uint8Array,
   maxEntries = MAX_RAM_TILE_ENTRIES,
-  cache: RamTileCache = RAM_TILE_LRU
+  cache: RamTileCache = RAM_TILE_LRU,
+  maxBytes = MAX_RAM_TILE_BYTES
 ): boolean {
-  if (!url || !buffer || maxEntries <= 0) return false;
+  if (!url || !buffer || maxEntries <= 0 || maxBytes <= 0) return false;
   const view =
     buffer instanceof Uint8Array
       ? buffer
       : new Uint8Array(buffer);
-  if (view.byteLength <= 0) return false;
+  if (view.byteLength <= 0 || view.byteLength > maxBytes) return false;
 
   const immutableCopy = new Uint8Array(view.byteLength);
   immutableCopy.set(view);
 
-  if (cache.has(url)) {
+  let totalBytes = getRamTileCacheBytes(cache);
+  const previous = cache.get(url);
+  if (previous) {
+    totalBytes = Math.max(0, totalBytes - previous.byteLength);
     cache.delete(url);
   }
+
   cache.set(url, immutableCopy);
-  while (cache.size > maxEntries) {
+  totalBytes += immutableCopy.byteLength;
+
+  while (cache.size > maxEntries || totalBytes > maxBytes) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
+    const evicted = cache.get(oldestKey);
     cache.delete(oldestKey);
+    if (evicted) {
+      totalBytes = Math.max(0, totalBytes - evicted.byteLength);
+    }
   }
+  ramCacheByteTotals.set(cache, totalBytes);
   return true;
 }
 
@@ -130,6 +166,7 @@ export function clearRamTileLru(
   cache: RamTileCache = RAM_TILE_LRU
 ): void {
   cache.clear();
+  ramCacheByteTotals.set(cache, 0);
 }
 
 /**
@@ -998,17 +1035,20 @@ export function scheduleLookaheadTileWarmup(
     cacheStorage?: CacheStorage;
     ramCache?: RamTileCache;
     maxRamEntries?: number;
+    signal?: AbortSignal;
   } = {}
 ): void {
-  if (urls.length === 0) return;
+  if (urls.length === 0 || options.signal?.aborted) return;
   const ramCache = options.ramCache ?? RAM_TILE_LRU;
   const maxRamEntries = options.maxRamEntries ?? MAX_RAM_TILE_ENTRIES;
+  const signal = options.signal;
   const pending = urls.filter(
     (u) => u && !ramCache.has(u) && !activeLookaheadInFlight.has(u)
   );
   if (pending.length === 0) return;
 
   const runWarmup = () => {
+    if (signal?.aborted) return;
     const fetchFn =
       options.fetchFn ??
       (typeof window !== 'undefined' && typeof window.fetch === 'function'
@@ -1024,11 +1064,13 @@ export function scheduleLookaheadTileWarmup(
         : null;
 
       for (const url of pending) {
+        if (signal?.aborted) break;
         if (ramCache.has(url) || activeLookaheadInFlight.has(url)) continue;
         activeLookaheadInFlight.add(url);
         try {
           if (cache) {
             const hit = await cache.match(url).catch(() => undefined);
+            if (signal?.aborted) break;
             if (hit) {
               const buf = await hit.arrayBuffer();
               if (buf.byteLength > 0) {
@@ -1037,7 +1079,8 @@ export function scheduleLookaheadTileWarmup(
               }
             }
           }
-          const res = await fetchFn(url);
+          const res = await fetchFn(url, signal ? { signal } : undefined);
+          if (signal?.aborted) break;
           if (res && res.ok && res.status !== 204) {
             const buf = await res.arrayBuffer();
             if (buf.byteLength > 0) {
@@ -1053,7 +1096,7 @@ export function scheduleLookaheadTileWarmup(
             }
           }
         } catch {
-          // Non-critical background prefetch error
+          // Non-critical background prefetch error or abort
         } finally {
           activeLookaheadInFlight.delete(url);
         }

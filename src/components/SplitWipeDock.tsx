@@ -21,7 +21,10 @@ import {
   type SplitEraResolution,
 } from '../engine/splitWipeEngine';
 import { formatSwarmDayChip } from '../engine/timeSwarmEngine';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
 import { formatDistance, formatDuration } from '../utils/format';
+import { triggerCrownTick } from '../utils/haptics';
+import { DockShell, SegmentedControl } from './ui/SurfacePrimitives';
 
 interface SplitWipeDockProps {
   compareMode: SplitCompareMode;
@@ -107,22 +110,12 @@ export function SplitWipeDock({
     eraResolution?.kind === 'years' && eraResolution.availableYears.length >= 2;
 
   return (
-    <div
-      className={`fixed bottom-0 left-0 right-0 z-20 pointer-events-none px-3 sm:px-4 safe-bottom-dock transition-[padding] duration-300 ${
-        sidebarOpen ? 'lg:pl-[348px]' : ''
-      }`}
+    <DockShell
+      sidebarOpen={sidebarOpen}
+      innerRef={dockRef}
+      role="region"
+      aria-label="Live Split-Screen Wipe Controls"
     >
-      <div
-        ref={dockRef}
-        className="pointer-events-auto relative mx-auto w-full max-w-[600px] rounded-[18px] px-3.5 pt-2.5 pb-2.5 select-none"
-        style={{
-          backgroundColor: 'rgba(17, 19, 23, 0.92)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52)',
-        }}
-        role="region"
-        aria-label="Live Split-Screen Wipe Controls"
-      >
         {/* Popover Picker Panel (anchored cleanly above dock) */}
         {openMenu === 'leftStyle' || openMenu === 'rightStyle' ? (
           <div
@@ -346,9 +339,9 @@ export function SplitWipeDock({
             </button>
 
             {erasLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+              <Loader2 className="w-4 h-4 animate-spin text-[#38BDF8] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
             ) : (
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[#6B7280] shrink-0">
+              <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
                 vs
               </span>
             )}
@@ -406,9 +399,9 @@ export function SplitWipeDock({
             </div>
 
             {rightDayLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B] shrink-0" strokeWidth={1.5} />
+              <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
             ) : (
-              <span className="text-[10px] font-mono uppercase tracking-wider text-[#6B7280] shrink-0">
+              <span className="text-[11px] font-mono text-[#6B7280] shrink-0">
                 vs
               </span>
             )}
@@ -450,51 +443,42 @@ export function SplitWipeDock({
         )}
 
         {/* 2. Bottom Control Row: Segmented Mode Switcher (`Styles` | `Eras` | `Days`), `50/50`, `Exit` */}
-        <div className="mt-2 pt-2 border-t border-white/[0.08] flex items-center justify-between gap-2">
-          <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex-1 max-w-[260px]">
-            {COMPARE_MODE_TABS.map((tab) => {
-              const active = compareMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onChangeCompareMode(tab.id)}
-                  className={`py-1.5 px-2 rounded-[8px] text-[12px] font-medium transition-colors ${
-                    active
-                      ? 'bg-[#21252C] text-[#F4F5F7] border border-white/[0.12]'
-                      : 'text-[#9CA3AF] hover:text-[#F4F5F7] border border-transparent'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+        <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2">
+          <SegmentedControl<SplitCompareMode>
+            value={compareMode}
+            onChange={onChangeCompareMode}
+            ariaLabel="Split comparison mode"
+            options={COMPARE_MODE_TABS}
+            fullWidth
+            className="flex-1 max-w-[260px]"
+          />
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onRecenterSplit}
-              className="h-9 px-2.5 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] flex items-center gap-1.5 text-[11px] font-mono tabular-nums font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors"
+              onClick={() => {
+                triggerCrownTick(0.5);
+                onRecenterSplit();
+              }}
+              className="h-10 px-2.5 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[11px] font-mono tabular-nums font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-all duration-100 active:scale-[0.97]"
               title="Recenter wipe divider to 50/50"
               aria-label="Recenter divider to 50/50"
             >
-              <SplitSquareHorizontal className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+              <SplitSquareHorizontal className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />
               <span>50/50</span>
             </button>
 
             <button
               type="button"
               onClick={onExit}
-              className="h-9 px-3 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-colors"
+              className="h-10 px-3 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-all duration-100 active:scale-[0.97]"
               aria-label="Exit Split-Screen Wipe"
             >
-              <X className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+              <X className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />
               <span>Exit</span>
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </DockShell>
   );
 }

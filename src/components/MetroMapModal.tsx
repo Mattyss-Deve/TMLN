@@ -22,8 +22,9 @@ import type {
 } from '../types/timeline';
 import { clamp } from '../utils/geo';
 import { formatDistance } from '../utils/format';
-import { exportMetroMapPosterPng } from '../utils/metroPosterExporter';
 import { playUiFeedback } from '../utils/soundEngine';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
+import { SegmentedControl } from './ui/SurfacePrimitives';
 import {
   DAY_OF_WEEK_LABELS,
   formatCompactMinutes,
@@ -454,6 +455,9 @@ export function MetroMapModal({
     setIsExporting(true);
     playUiFeedback('tap');
     try {
+      const { exportMetroMapPosterPng } = await import(
+        '../utils/metroPosterExporter'
+      );
       const outcome = await exportMetroMapPosterPng(metroMap, theme);
       if (outcome === 'shared') {
         onNotify(
@@ -553,45 +557,19 @@ export function MetroMapModal({
     >
       {/* Top Header Bar */}
       <header className="shrink-0 safe-top-hud bg-[#111317] border-b border-white/[0.08] px-3.5 sm:px-5 pb-3 pt-2.5 flex items-center justify-between gap-2.5">
-        {/* Left: Segmented Schematic | Rhythm Pill */}
-        <div
-          className="inline-flex items-center p-0.5 rounded-[10px] bg-[#181B20] border border-white/[0.08] shrink-0"
-          role="tablist"
-          aria-label="Metro Map Studio Tabs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'schematic'}
-            onClick={() => {
-              playUiFeedback('tap');
-              setActiveTab('schematic');
-            }}
-            className={`px-3 py-1.5 rounded-[8px] text-[12px] font-medium transition-colors ${
-              activeTab === 'schematic'
-                ? 'bg-[#F4F5F7] text-[#0B0C0E]'
-                : 'text-[#9CA3AF] hover:text-[#F4F5F7]'
-            }`}
-          >
-            Schematic
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'rhythm'}
-            onClick={() => {
-              playUiFeedback('tap');
-              setActiveTab('rhythm');
-            }}
-            className={`px-3 py-1.5 rounded-[8px] text-[12px] font-medium transition-colors ${
-              activeTab === 'rhythm'
-                ? 'bg-[#F4F5F7] text-[#0B0C0E]'
-                : 'text-[#9CA3AF] hover:text-[#F4F5F7]'
-            }`}
-          >
-            Rhythm
-          </button>
-        </div>
+        {/* Left: Unified Segmented Schematic | Rhythm Control */}
+        <SegmentedControl<MetroTabId>
+          value={activeTab}
+          onChange={(next) => {
+            playUiFeedback('tap');
+            setActiveTab(next);
+          }}
+          ariaLabel="Metro Map Studio Tabs"
+          options={[
+            { id: 'schematic', label: 'Schematic' },
+            { id: 'rhythm', label: 'Rhythm' },
+          ]}
+        />
 
         {/* Center/Right: Compact Timeframe Pills + Close */}
         <div className="flex items-center gap-2 min-w-0">
@@ -1261,8 +1239,8 @@ export function MetroMapModal({
             {/* Section 1: Weekly Cadence Heatmap (7x24) */}
             <section className="space-y-4">
               <div className="space-y-1">
-                <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[#9CA3AF]">
-                  <Clock className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <div className="flex items-center gap-2 text-[12px] font-medium text-[#8B92A0]">
+                  <Clock className="w-3.5 h-3.5" strokeWidth={ICON_STROKE_WIDTH} />
                   <span>Weekly Cadence · Mon–Sun × 00–24h</span>
                 </div>
                 <p className="text-[13px] text-[#D1D5DB] tabular-nums">
@@ -1333,7 +1311,7 @@ export function MetroMapModal({
             {/* Section 2: Corridor Mode Efficiency List */}
             <section className="pt-6 border-t border-white/[0.08] space-y-3">
               <div className="space-y-1">
-                <h3 className="text-[11px] font-mono uppercase tracking-wider text-[#9CA3AF]">
+                <h3 className="text-[12px] font-medium text-[#8B92A0]">
                   Corridor Mode Efficiency
                 </h3>
                 <p className="text-[12px] text-[#6B7280]">

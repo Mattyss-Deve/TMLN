@@ -589,15 +589,15 @@ describe('ChronoMap v4.5.0 — Live Split-Screen Wipe Logic & Clean Disposal', (
 });
 
 describe('ChronoMap v4.5.0 — Architecture, Zero-FBO & Version Invariants', () => {
-  it('enforces v4.5.0 / versionCode 33, 100% unlocked entitlements, zero FBO properties, and zero backdrop-filter blur', () => {
-    expect(APP_VERSION).toBe('v4.5.0');
+  it('enforces v5.0.0 / versionCode 34, 100% unlocked entitlements, zero FBO properties, and zero backdrop-filter blur', () => {
+    expect(APP_VERSION).toBe('v5.0.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(hasAccess('print_studio_4k')).toBe(true);
 
     const pkgJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')
     ) as { version: string; dependencies: Record<string, string> };
-    expect(pkgJson.version).toBe('4.5.0');
+    expect(pkgJson.version).toBe('5.0.0');
     expect(Object.keys(pkgJson.dependencies).sort()).toEqual([
       '@capacitor/android',
       '@capacitor/core',
@@ -612,8 +612,8 @@ describe('ChronoMap v4.5.0 — Architecture, Zero-FBO & Version Invariants', () 
       resolve(process.cwd(), 'android/app/build.gradle'),
       'utf8'
     );
-    expect(gradleSrc).toContain('versionCode 33');
-    expect(gradleSrc).toContain('versionName "4.5.0"');
+    expect(gradleSrc).toContain('versionCode 34');
+    expect(gradleSrc).toContain('versionName "5.0.0"');
     expect(gradleSrc).toContain('chronomap-debug.keystore');
     expect(gradleSrc).toContain('com.android.billingclient:billing:8.3.0');
 

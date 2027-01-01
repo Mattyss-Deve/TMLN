@@ -16,6 +16,9 @@ import type {
   UnitSystem,
 } from '../types/timeline';
 import { formatDistance } from '../utils/format';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
+import { triggerCrownTick, triggerSegmentPulse } from '../utils/haptics';
+import { DockShell } from './ui/SurfacePrimitives';
 
 interface GlobeAtlasDockProps {
   atlas: GlobeAtlasResult | null;
@@ -92,21 +95,11 @@ export function GlobeAtlasDock({
     null;
 
   return (
-    <div
-      className={`fixed bottom-0 left-0 right-0 z-20 pointer-events-none px-3 sm:px-4 safe-bottom-dock transition-[padding] duration-300 ${
-        sidebarOpen ? 'lg:pl-[348px]' : ''
-      }`}
+    <DockShell
+      sidebarOpen={sidebarOpen}
+      role="region"
+      aria-label="3D Earth Globe and Life Constellation Controls"
     >
-      <div
-        className="pointer-events-auto mx-auto w-full max-w-[560px] rounded-[18px] px-3.5 pt-2.5 pb-2.5 select-none"
-        style={{
-          backgroundColor: 'rgba(17, 19, 23, 0.92)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52)',
-        }}
-        role="region"
-        aria-label="3D Earth Globe and Life Constellation Controls"
-      >
         {selectedPin ? (
           /* Pin-Selected State: Crisp Location Card + Horizontal Day Picker + Dive Into Day */
           <div className="space-y-2.5">
@@ -264,7 +257,7 @@ export function GlobeAtlasDock({
                     <span>Live</span>
                   </button>
                 ) : (
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#6B7280] shrink-0">
+                  <span className="text-[11px] font-mono tabular-nums text-[#8B92A0] shrink-0">
                     Live UTC
                   </span>
                 )}
@@ -298,14 +291,17 @@ export function GlobeAtlasDock({
             </div>
 
             {/* 3. Bottom Row: Dive Into Current Day (Alabaster Primary) + Subtle Exit */}
-            <div className="mt-2.5 pt-2 border-t border-white/[0.08] flex items-center gap-2">
+            <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] flex items-center gap-2">
               <button
                 type="button"
                 disabled={!hasActiveTrip}
-                onClick={onDiveToCurrentDay}
-                className="flex-1 h-9 px-3.5 rounded-[10px] btn-primary-alabaster flex items-center justify-center gap-2 text-[12px] font-semibold transition-transform active:scale-[0.98] disabled:opacity-45"
+                onClick={() => {
+                  triggerSegmentPulse();
+                  onDiveToCurrentDay();
+                }}
+                className="flex-1 h-11 px-3.5 rounded-[11px] btn-primary-alabaster flex items-center justify-center gap-2 text-[13px] font-semibold transition-transform duration-100 active:scale-[0.97] disabled:opacity-45"
               >
-                <Compass className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                <Compass className="w-4 h-4 shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
                 <span className="truncate">
                   {currentDayLabel
                     ? `Dive Into ${currentDayLabel}`
@@ -315,17 +311,19 @@ export function GlobeAtlasDock({
 
               <button
                 type="button"
-                onClick={onExit}
-                className="h-9 px-3 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-colors shrink-0"
+                onClick={() => {
+                  triggerCrownTick(0.2);
+                  onExit();
+                }}
+                className="h-11 px-3.5 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-all duration-100 active:scale-[0.97] shrink-0"
                 aria-label="Exit 3D Earth Globe"
               >
-                <X className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+                <X className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />
                 <span>Exit</span>
               </button>
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </DockShell>
   );
 }

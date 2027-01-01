@@ -110,19 +110,15 @@ export function OptimizerStudioCard({
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className="w-9 h-9 rounded-xl border flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: accent.softBg,
-                borderColor: accent.border,
-              }}
+              className="w-9 h-9 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-center shrink-0"
             >
-              <Cpu className="w-4 h-4 animate-pulse" style={{ color: accent.primary }} />
+              <Cpu className="w-4 h-4 text-[#38BDF8]" strokeWidth={1.6} />
             </div>
             <div className="min-w-0">
-              <div className="text-[13px] font-mono font-semibold uppercase tracking-wider text-cyan-200 truncate">
+              <div className="text-[13px] font-medium text-[#F4F5F7] truncate">
                 {compileProgress.stageLabel}
               </div>
-              <div className="text-[12px] text-slate-400 truncate">
+              <div className="text-[12px] text-[#8B92A0] truncate">
                 {compileProgress.detail}
               </div>
             </div>
@@ -144,12 +140,11 @@ export function OptimizerStudioCard({
         </div>
 
         {/* GPU-composited scaleX progress bar (zero layout thrash) */}
-        <div className="h-2 w-full rounded-full bg-white/[0.07] overflow-hidden">
+        <div className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
           <div
-            className="h-full w-full rounded-full origin-left transition-transform duration-150 ease-out will-change-transform"
+            className="h-full w-full rounded-full origin-left transition-transform duration-150 ease-out will-change-transform bg-[#38BDF8]"
             style={{
               transform: `scaleX(${scaleX})`,
-              background: `linear-gradient(90deg, ${accent.primary} 0%, #38bdf8 55%, #fbbf24 100%)`,
             }}
           />
         </div>
@@ -191,37 +186,37 @@ export function OptimizerStudioCard({
           })}
         </div>
 
-        {/* Live Telemetry Counters */}
-        <div className="grid grid-cols-3 gap-2 pt-1">
-          <div className="rounded-xl instrument-inset px-2.5 py-2 text-center">
-            <div className="text-[15px] font-mono font-semibold tabular-nums text-white">
+        {/* Live Telemetry Counters — Open Hairline Row */}
+        <div className="grid grid-cols-3 divide-x divide-white/[0.07] pt-2 border-t border-white/[0.07]">
+          <div className="px-2 py-1 text-center">
+            <div className="text-[14px] font-mono font-semibold tabular-nums text-[#F4F5F7]">
               {compileProgress.daysCompiled.toLocaleString()}
               {compileProgress.totalDays > 0 && (
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#8B92A0]">
                   /{compileProgress.totalDays.toLocaleString()}
                 </span>
               )}
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-              Days Compiled
+            <div className="text-[11px] text-[#8B92A0] mt-0.5 truncate">
+              Days
             </div>
           </div>
 
-          <div className="rounded-xl instrument-inset px-2.5 py-2 text-center">
-            <div className="text-[15px] font-mono font-semibold tabular-nums text-emerald-300">
+          <div className="px-2 py-1 text-center">
+            <div className="text-[14px] font-mono font-semibold tabular-nums text-emerald-400">
               {compileProgress.noisePointsRemoved.toLocaleString()}
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-              GPS Drift Stripped
+            <div className="text-[11px] text-[#8B92A0] mt-0.5 truncate">
+              Drift cleaned
             </div>
           </div>
 
-          <div className="rounded-xl instrument-inset px-2.5 py-2 text-center">
-            <div className="text-[15px] font-mono font-semibold tabular-nums text-amber-300">
+          <div className="px-2 py-1 text-center">
+            <div className="text-[14px] font-mono font-semibold tabular-nums text-amber-300">
               {compileProgress.gapsReconstructed.toLocaleString()}
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-              Transit Smoothed
+            <div className="text-[11px] text-[#8B92A0] mt-0.5 truncate">
+              Gaps bridged
             </div>
           </div>
         </div>
@@ -389,8 +384,8 @@ export function OptimizerStudioCard({
                   .json / .zip
                 </span>
               </div>
-              <div className="text-[12px] text-[#9CA3AF] truncate">
-                6-stage ChronoBake denoising &amp; 120Hz binary compiler
+              <div className="text-[12px] text-[#8B92A0] truncate">
+                Denoise and pack into fast binary archive
               </div>
             </div>
           </div>

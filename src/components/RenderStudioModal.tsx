@@ -354,33 +354,24 @@ export function RenderStudioModal({
               />
             </div>
 
-            {/* Live Render Diagnostics Grid */}
-            <div className="grid grid-cols-3 gap-1.5 pt-1">
-              <div className="px-2.5 py-1.5 rounded-lg instrument-inset">
-                <div className="text-[9px] uppercase tracking-wider text-slate-500">
-                  Frames
-                </div>
-                <div className="text-xs font-mono font-semibold tabular-nums text-slate-100 mt-0.5">
+            {/* Live Render Diagnostics — Open Hairline Strip */}
+            <div className="grid grid-cols-3 divide-x divide-white/[0.07] pt-2 border-t border-white/[0.07]">
+              <div className="px-2 py-1">
+                <div className="text-[11px] text-[#8B92A0]">Frames</div>
+                <div className="text-xs font-mono font-semibold tabular-nums text-[#F4F5F7] mt-0.5">
                   {curFrame} / {totFrames}
                 </div>
               </div>
-              <div className="px-2.5 py-1.5 rounded-lg instrument-inset">
-                <div className="text-[9px] uppercase tracking-wider text-slate-500">
-                  Elapsed / ETA
-                </div>
-                <div className="text-xs font-mono font-semibold tabular-nums text-slate-100 mt-0.5 truncate">
+              <div className="px-2 py-1">
+                <div className="text-[11px] text-[#8B92A0]">Elapsed / ETA</div>
+                <div className="text-xs font-mono font-semibold tabular-nums text-[#F4F5F7] mt-0.5 truncate">
                   {formatEtaCompact(diagnostics?.elapsedMs ?? 0)} /{' '}
                   {formatEtaCompact(diagnostics?.etaMs ?? preFlight.estimatedRenderTimeMs)}
                 </div>
               </div>
-              <div className="px-2.5 py-1.5 rounded-lg instrument-inset">
-                <div className="text-[9px] uppercase tracking-wider text-slate-500">
-                  Throughput
-                </div>
-                <div
-                  className="text-xs font-mono font-semibold tabular-nums mt-0.5"
-                  style={{ color: accent.text }}
-                >
+              <div className="px-2 py-1">
+                <div className="text-[11px] text-[#8B92A0]">Throughput</div>
+                <div className="text-xs font-mono font-semibold tabular-nums text-[#38BDF8] mt-0.5">
                   {(diagnostics?.effectiveFps ?? 0).toFixed(1)} f/s
                 </div>
               </div>
@@ -461,32 +452,29 @@ export function RenderStudioModal({
               />
             </div>
 
-            {/* Output Spec Readout */}
-            <div className="grid grid-cols-4 gap-1.5">
-              <div className="px-2 py-1.5 rounded-lg instrument-inset text-center">
-                <div className="text-[9px] uppercase text-slate-500">Format</div>
-                <div className="text-[11px] font-mono font-semibold text-white uppercase mt-0.5">
+            {/* Output Spec Readout — Open Hairline Strip */}
+            <div className="grid grid-cols-4 divide-x divide-white/[0.07] py-2 border-y border-white/[0.07]">
+              <div className="px-2 text-center">
+                <div className="text-[11px] text-[#8B92A0]">Format</div>
+                <div className="text-[11px] font-mono font-semibold text-[#F4F5F7] uppercase mt-0.5">
                   .{result.extension}
                 </div>
               </div>
-              <div className="px-2 py-1.5 rounded-lg instrument-inset text-center">
-                <div className="text-[9px] uppercase text-slate-500">Size</div>
-                <div
-                  className="text-[11px] font-mono font-semibold tabular-nums mt-0.5"
-                  style={{ color: accent.text }}
-                >
+              <div className="px-2 text-center">
+                <div className="text-[11px] text-[#8B92A0]">Size</div>
+                <div className="text-[11px] font-mono font-semibold tabular-nums text-[#38BDF8] mt-0.5">
                   {formatBytesCompact(result.sizeBytes)}
                 </div>
               </div>
-              <div className="px-2 py-1.5 rounded-lg instrument-inset text-center">
-                <div className="text-[9px] uppercase text-slate-500">Video</div>
-                <div className="text-[11px] font-mono font-semibold tabular-nums text-slate-100 mt-0.5">
+              <div className="px-2 text-center">
+                <div className="text-[11px] text-[#8B92A0]">Video</div>
+                <div className="text-[11px] font-mono font-semibold tabular-nums text-[#F4F5F7] mt-0.5">
                   {result.width}×{result.height}
                 </div>
               </div>
-              <div className="px-2 py-1.5 rounded-lg instrument-inset text-center">
-                <div className="text-[9px] uppercase text-slate-500">Rate</div>
-                <div className="text-[11px] font-mono font-semibold tabular-nums text-slate-100 mt-0.5">
+              <div className="px-2 text-center">
+                <div className="text-[11px] text-[#8B92A0]">Rate</div>
+                <div className="text-[11px] font-mono font-semibold tabular-nums text-[#F4F5F7] mt-0.5">
                   {result.fps}fps · {result.durationSeconds}s
                 </div>
               </div>

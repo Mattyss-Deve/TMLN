@@ -85,6 +85,27 @@ export const UTURN_HEADING_CHANGE_DEG = 100;
 export const TANGENT_LOOKAHEAD_METERS = 140;
 export const STATIONARY_BEARING_LOCK_SPEED_MPS = 1.5;
 
+// Silky Play/Pause velocity ramp durations (v5.0.0)
+export const PLAY_RAMP_IN_MS = 180;
+export const PAUSE_RAMP_OUT_MS = 140;
+
+/**
+ * Pure cubic velocity ramp evaluator (`0..1`):
+ * - `'in'` (`180ms`): smooth cubic ease from `0 -> 1` on Play
+ * - `'out'` (`140ms`): smooth deceleration from `1 -> 0` on Pause
+ */
+export function computeVelocityRampScale(
+  elapsedMs: number,
+  durationMs: number,
+  direction: 'in' | 'out'
+): number {
+  const safeDur = Math.max(1, Number.isFinite(durationMs) ? durationMs : 1);
+  const t = clamp((Number.isFinite(elapsedMs) ? elapsedMs : 0) / safeDur, 0, 1);
+  const eased =
+    t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  return direction === 'in' ? eased : 1 - eased;
+}
+
 /**
  * Returns true when camera rotation must lock (zero spin) due to low speed
  * (`< 1.5 m/s` / `5.4 km/h`) or being inside a stationary stop.
@@ -1168,6 +1189,10 @@ export class AnimationController {
   private lastGhostDeltaSeconds: number | null = null;
   private ghostOvertakeSeq = 0;
   private externalSpeedScale = 1;
+  private playRampElapsedMs = PLAY_RAMP_IN_MS;
+  private pauseCoastActive = false;
+  private pauseCoastElapsedMs = 0;
+  private pauseCoastStartScale = 1;
 
   // Pre-allocated mutable frame state reused in-place on every 120Hz RAF tick (zero GC churn)
   private readonly frameState: TelemetryFrame = {
@@ -1278,6 +1303,9 @@ export class AnimationController {
     this.activeGhostTable = null;
     this.lastGhostDeltaSeconds = null;
     this.externalSpeedScale = 1;
+    this.playRampElapsedMs = PLAY_RAMP_IN_MS;
+    this.pauseCoastActive = false;
+    this.pauseCoastElapsedMs = 0;
 
     if (trip) {
       const startAt =
@@ -1323,6 +1351,9 @@ export class AnimationController {
 
   public seekToStoryProgress(storyU: number): void {
     if (!this.trip) return;
+    // Manual scrubbing bypasses play/pause velocity ramps immediately for 100% instant feel
+    this.cancelPauseCoast();
+    this.playRampElapsedMs = PLAY_RAMP_IN_MS;
     const u = clamp(Number.isFinite(storyU) ? storyU : 0, 0, 1);
     if (this.storyMap) {
       this.storyProgress = u;
@@ -1503,6 +1534,37 @@ export class AnimationController {
     };
   }
 
+  private cancelPauseCoast(): void {
+    if (this.pauseCoastActive) {
+      this.pauseCoastActive = false;
+      this.pauseCoastElapsedMs = 0;
+      if (!this.isPlaying) {
+        this.stopRaf();
+      }
+    }
+  }
+
+  public getVelocityRampScale(): number {
+    if (this.isPlaying) {
+      return computeVelocityRampScale(
+        this.playRampElapsedMs,
+        PLAY_RAMP_IN_MS,
+        'in'
+      );
+    }
+    if (this.pauseCoastActive) {
+      return (
+        this.pauseCoastStartScale *
+        computeVelocityRampScale(
+          this.pauseCoastElapsedMs,
+          PAUSE_RAMP_OUT_MS,
+          'out'
+        )
+      );
+    }
+    return 0;
+  }
+
   public play(): void {
     if (!this.trip || this.isPlaying) return;
     const useStoryBounds =
@@ -1521,6 +1583,9 @@ export class AnimationController {
       this.storyProgress = 0;
       this.hasSmoothed = false;
     }
+    this.pauseCoastActive = false;
+    this.pauseCoastElapsedMs = 0;
+    this.playRampElapsedMs = 0;
     this.isPlaying = true;
     this.lastRafTimeMs = null;
     this.emitCurrent(true, true);
@@ -1528,10 +1593,32 @@ export class AnimationController {
   }
 
   public pause(): void {
-    if (!this.isPlaying) return;
+    if (!this.isPlaying) {
+      this.cancelPauseCoast();
+      return;
+    }
+    const startScale = computeVelocityRampScale(
+      this.playRampElapsedMs,
+      PLAY_RAMP_IN_MS,
+      'in'
+    );
     this.isPlaying = false;
-    this.stopRaf();
-    this.emitCurrent(false, true);
+    const canCoast =
+      Boolean(this.trip) &&
+      startScale > 0.05 &&
+      this.currentTimeMs < (this.trip?.endTimeMs ?? 0) &&
+      (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+    if (canCoast && this.rafId !== null) {
+      this.pauseCoastActive = true;
+      this.pauseCoastElapsedMs = 0;
+      this.pauseCoastStartScale = startScale;
+      this.emitCurrent(false, true);
+    } else {
+      this.pauseCoastActive = false;
+      this.pauseCoastElapsedMs = 0;
+      this.stopRaf();
+      this.emitCurrent(false, true);
+    }
   }
 
   public togglePlay(): void {
@@ -1544,6 +1631,9 @@ export class AnimationController {
 
   public seekToTime(timestampMs: number): void {
     if (!this.trip) return;
+    // Bypass ramp completely during manual scrubbing for instant tactile seeking
+    this.cancelPauseCoast();
+    this.playRampElapsedMs = PLAY_RAMP_IN_MS;
     this.currentTimeMs = clamp(
       timestampMs,
       this.trip.startTimeMs,
@@ -1575,6 +1665,9 @@ export class AnimationController {
    */
   public seekDeterministicProgress(progress: number): TelemetryFrame | null {
     if (!this.trip) return null;
+    this.pauseCoastActive = false;
+    this.pauseCoastElapsedMs = 0;
+    this.playRampElapsedMs = PLAY_RAMP_IN_MS;
     if (this.isPlaying) {
       this.isPlaying = false;
       this.stopRaf();
@@ -1705,6 +1798,8 @@ export class AnimationController {
   }
 
   public destroy(): void {
+    this.pauseCoastActive = false;
+    this.pauseCoastElapsedMs = 0;
     this.stopRaf();
     this.frameListeners.clear();
     this.hudListeners.clear();
@@ -1733,8 +1828,21 @@ export class AnimationController {
   private startRaf(): void {
     if (this.rafId !== null) return;
     const tick = (nowMs: number) => {
-      if (!this.isPlaying || !this.trip) {
+      if ((!this.isPlaying && !this.pauseCoastActive) || !this.trip) {
+        this.pauseCoastActive = false;
         this.rafId = null;
+        return;
+      }
+
+      // Background visibility guard: 0% CPU/GPU drain while screen is locked or app is backgrounded
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (this.pauseCoastActive) {
+          this.pauseCoastActive = false;
+          this.rafId = null;
+          return;
+        }
+        this.lastRafTimeMs = null;
+        this.rafId = requestAnimationFrame(tick);
         return;
       }
 
@@ -1754,6 +1862,39 @@ export class AnimationController {
         this.lastRafTimeMs === null ? 16.67 : clamp(nowMs - this.lastRafTimeMs, 0, 100);
       this.lastRafTimeMs = nowMs;
 
+      // Apply silky 180ms Play ease-in or 140ms Pause deceleration envelope
+      let rampScale = 1;
+      if (this.isPlaying) {
+        if (this.playRampElapsedMs < PLAY_RAMP_IN_MS) {
+          this.playRampElapsedMs = Math.min(
+            PLAY_RAMP_IN_MS,
+            this.playRampElapsedMs + dtRealMs
+          );
+          rampScale = computeVelocityRampScale(
+            this.playRampElapsedMs,
+            PLAY_RAMP_IN_MS,
+            'in'
+          );
+        }
+      } else if (this.pauseCoastActive) {
+        this.pauseCoastElapsedMs += dtRealMs;
+        if (this.pauseCoastElapsedMs >= PAUSE_RAMP_OUT_MS) {
+          this.pauseCoastActive = false;
+          this.rafId = null;
+          this.emitCurrent(false, true);
+          return;
+        }
+        rampScale =
+          this.pauseCoastStartScale *
+          computeVelocityRampScale(
+            this.pauseCoastElapsedMs,
+            PAUSE_RAMP_OUT_MS,
+            'out'
+          );
+      }
+
+      const dtEffectiveMs = dtRealMs * rampScale;
+
       const b = this.baked;
       const sm = this.storyMap;
       const driveByStory =
@@ -1770,11 +1911,11 @@ export class AnimationController {
 
         if (this.speedPreset.kind === 'FIT_DURATION') {
           const totalTargetMs = Math.max(4_000, this.speedPreset.seconds * 1000);
-          let baseDu = (dtRealMs / totalTargetMs) * this.externalSpeedScale;
+          let baseDu = (dtEffectiveMs / totalTargetMs) * this.externalSpeedScale;
           // Gentle ~1.4s dwell beat on mid-day stop nodes regardless of total fit duration
           if (seg && seg.kind === 'STOP' && seg.widthU > 0) {
             const dwellBeatMs = clamp(totalTargetMs * 0.045, 1200, 1800);
-            baseDu = (seg.widthU * (dtRealMs / dwellBeatMs)) * this.externalSpeedScale;
+            baseDu = (seg.widthU * (dtEffectiveMs / dwellBeatMs)) * this.externalSpeedScale;
           }
           nextU = curU + baseDu;
           const prevT = this.currentTimeMs;
@@ -1786,7 +1927,7 @@ export class AnimationController {
         } else {
           // MULTIPLIER preset in Story-Time mode: real paced motion on legs, 1.4s gentle beat on mid-day stops
           if (seg && seg.kind === 'STOP' && seg.widthU > 0) {
-            const stopDu = (seg.widthU * (dtRealMs / 1400)) * this.externalSpeedScale;
+            const stopDu = (seg.widthU * (dtEffectiveMs / 1400)) * this.externalSpeedScale;
             nextU = curU + stopDu;
             const segDurMs = Math.max(1, seg.endTimeMs - seg.startTimeMs);
             this.lastEffectiveMultiplier = Math.max(1, segDurMs / 1400) * this.externalSpeedScale;
@@ -1795,18 +1936,19 @@ export class AnimationController {
             const paceFactor = b && b.count > 0 ? b.smartPaceFactors[curIdx] : 1;
             const mult = this.speedPreset.multiplier * paceFactor * this.externalSpeedScale;
             this.lastEffectiveMultiplier = mult;
-            const nextT = this.currentTimeMs + dtRealMs * mult;
+            const nextT = this.currentTimeMs + dtEffectiveMs * mult;
             nextU = sm.wallTimeMsToStoryProgress(nextT);
           }
         }
 
         if (nextU >= 1) {
-          if (this.loop) {
+          if (this.loop && this.isPlaying) {
             nextU = nextU % 1;
             this.hasSmoothed = false;
           } else {
             nextU = 1;
             this.isPlaying = false;
+            this.pauseCoastActive = false;
             reachedEnd = true;
           }
         }
@@ -1819,7 +1961,7 @@ export class AnimationController {
         );
       } else if (b && b.count > 1 && this.smartPacing) {
         // Sub-step cleanly at dwell boundaries so a compressed 1.2s pause never overshoots into active travel
-        let remainingRealMs = dtRealMs;
+        let remainingRealMs = dtEffectiveMs;
         let lastMult = this.lastEffectiveMultiplier;
         for (let step = 0; step < 3 && remainingRealMs > 0.01; step++) {
           const curIdx = this.findBakedIndex(this.currentTimeMs);
@@ -1845,12 +1987,12 @@ export class AnimationController {
       } else {
         const multiplier = this.getBaseMultiplier() * this.externalSpeedScale;
         this.lastEffectiveMultiplier = multiplier;
-        this.currentTimeMs += dtRealMs * multiplier;
+        this.currentTimeMs += dtEffectiveMs * multiplier;
       }
 
       if (!driveByStory) {
         if (this.currentTimeMs >= this.trip.endTimeMs) {
-          if (this.loop) {
+          if (this.loop && this.isPlaying) {
             const overflow = this.currentTimeMs - this.trip.endTimeMs;
             this.currentTimeMs =
               this.trip.startTimeMs + (overflow % Math.max(1, this.trip.durationMs));
@@ -1858,6 +2000,7 @@ export class AnimationController {
           } else {
             this.currentTimeMs = this.trip.endTimeMs;
             this.isPlaying = false;
+            this.pauseCoastActive = false;
             reachedEnd = true;
           }
         }
@@ -1881,7 +2024,7 @@ export class AnimationController {
         this.emitAll(frame, shouldEmitHud);
       }
 
-      if (this.isPlaying) {
+      if (this.isPlaying || this.pauseCoastActive) {
         this.rafId = requestAnimationFrame(tick);
       } else {
         this.rafId = null;

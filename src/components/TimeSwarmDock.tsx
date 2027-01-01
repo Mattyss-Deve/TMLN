@@ -25,6 +25,9 @@ import {
 } from '../engine/timeSwarmEngine';
 import { formatDistance } from '../utils/format';
 import { clamp } from '../utils/geo';
+import { ICON_STROKE_WIDTH } from '../theme/designTokens';
+import { triggerCrownTick, triggerSegmentPulse } from '../utils/haptics';
+import { DockShell } from './ui/SurfacePrimitives';
 
 interface TimeSwarmDockProps {
   stagedSwarm: StagedTimeSwarm | null;
@@ -174,46 +177,39 @@ export function TimeSwarmDock({
     [allDays]
   );
 
-  return (
-    <div
-      className={`fixed bottom-0 left-0 right-0 z-20 pointer-events-none px-3 sm:px-4 safe-bottom-dock transition-[padding] duration-300 ${
-        sidebarOpen ? 'lg:pl-[348px]' : ''
-      }`}
-    >
-      {/* Inline Multi-Day & Preset Picker Sheet */}
-      {editorOpen && (
+  const editorSheet = editorOpen ? (
         <div
-          className="pointer-events-auto mx-auto mb-2 w-full max-w-[600px] rounded-[16px] overflow-hidden select-none"
+          className="pointer-events-auto mx-auto mb-2 w-full max-w-md sm:max-w-[540px] rounded-[18px] overflow-hidden select-none animate-sheet-up"
           style={{
             backgroundColor: 'rgba(17, 19, 23, 0.96)',
-            border: '1px solid rgba(255, 255, 255, 0.10)',
-            boxShadow: '0 18px 44px rgba(0, 0, 0, 0.62)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            boxShadow: '0 18px 44px rgba(0, 0, 0, 0.58)',
           }}
           role="dialog"
           aria-label="Choose Time Swarm Days"
         >
-          <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Layers2 className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
-              <span className="text-[13px] font-medium text-[#F4F5F7] truncate">
+              <Layers2 className="w-4 h-4 text-[#38BDF8] shrink-0" strokeWidth={ICON_STROKE_WIDTH} />
+              <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#F4F5F7] truncate">
                 Time Swarm Days
               </span>
-              <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF]">
+              <span className="text-[11px] font-mono tabular-nums text-[#8B92A0]">
                 {draftCustomIds.length}/{SWARM_MAX_DAYS}
               </span>
             </div>
             <button
               type="button"
               onClick={() => setEditorOpen(false)}
-              className="w-7 h-7 rounded-[8px] flex items-center justify-center text-[#9CA3AF] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
+              className="w-9 h-9 -mr-1.5 rounded-[9px] flex items-center justify-center text-[#8B92A0] hover:text-[#F4F5F7] hover:bg-[#21252C] transition-colors"
               aria-label="Close Swarm Day Picker"
             >
-              <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <X className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
             </button>
           </div>
 
           {/* Smart 1-Tap Presets */}
-          <div className="px-4 py-2.5 border-b border-white/[0.08] grid grid-cols-3 gap-1.5">
+          <div className="px-4 py-2.5 border-b border-white/[0.07] grid grid-cols-3 gap-1.5">
             {PRESET_TABS.map((tab) => {
               const active = preset === tab.id;
               return (
@@ -221,13 +217,14 @@ export function TimeSwarmDock({
                   key={tab.id}
                   type="button"
                   onClick={() => {
+                    triggerCrownTick(0.5);
                     onSelectPreset(tab.id);
                     setEditorOpen(false);
                   }}
-                  className={`py-1.5 px-2 rounded-[8px] text-[12px] font-medium transition-colors border ${
+                  className={`py-2 px-2 rounded-[9px] text-[12px] font-medium transition-all duration-100 active:scale-[0.97] border ${
                     active
-                      ? 'bg-[#21252C] border-[#38BDF8] text-[#F4F5F7]'
-                      : 'bg-[#181B20] border-white/[0.08] text-[#D1D5DB] hover:bg-[#21252C]'
+                      ? 'bg-[#272B33] border-[#38BDF8]/60 text-[#F4F5F7]'
+                      : 'bg-[#181B20] border-white/[0.07] text-[#D1D5DB] hover:bg-[#21252C]'
                   }`}
                 >
                   {tab.label}
@@ -247,7 +244,7 @@ export function TimeSwarmDock({
                   type="button"
                   disabled={atLimit}
                   onClick={() => toggleDraftDay(day.id)}
-                  className="w-full py-2 flex items-center justify-between gap-2 text-left transition-opacity disabled:opacity-40"
+                  className="w-full py-2.5 flex items-center justify-between gap-2 text-left transition-opacity disabled:opacity-40"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
@@ -266,7 +263,7 @@ export function TimeSwarmDock({
                       {day.dateKey}
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF] shrink-0">
+                  <span className="text-[11px] font-mono tabular-nums text-[#8B92A0] shrink-0">
                     {formatDistance(day.distanceM, units)}
                   </span>
                 </button>
@@ -275,36 +272,33 @@ export function TimeSwarmDock({
           </div>
 
           {/* Apply Custom Selection Footer */}
-          <div className="px-4 py-2.5 border-t border-white/[0.08] flex items-center justify-between gap-2">
-            <span className="text-[11px] text-[#9CA3AF]">
+          <div className="px-4 py-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#8B92A0]">
               Select {SWARM_MIN_DAYS}–{SWARM_MAX_DAYS} days
             </span>
             <button
               type="button"
               disabled={draftCustomIds.length < SWARM_MIN_DAYS}
               onClick={() => {
+                triggerSegmentPulse();
                 onApplyCustomDays(draftCustomIds);
                 setEditorOpen(false);
               }}
-              className="px-3.5 py-1.5 rounded-[9px] btn-primary-alabaster text-[12px] font-medium disabled:opacity-40 transition-opacity"
+              className="px-3.5 py-2 rounded-[9px] btn-primary-alabaster text-[12px] font-medium disabled:opacity-40 transition-all duration-100 active:scale-[0.97]"
             >
               Apply ({draftCustomIds.length})
             </button>
           </div>
         </div>
-      )}
+  ) : null;
 
-      {/* Main Time Swarm Dock */}
-      <div
-        className="pointer-events-auto mx-auto w-full max-w-[600px] rounded-[18px] px-3.5 pt-2.5 pb-2.5 select-none"
-        style={{
-          backgroundColor: 'rgba(17, 19, 23, 0.92)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52)',
-        }}
-        role="region"
-        aria-label="Multi-Day Time Swarm Controls"
-      >
+  return (
+    <DockShell
+      sidebarOpen={sidebarOpen}
+      topSlot={editorSheet}
+      role="region"
+      aria-label="Multi-Day Time Swarm Controls"
+    >
         {/* 1. Top Day Chips Strip (Horizontal Scroll + Edit Chip) */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {members.map((m) => {
@@ -330,12 +324,10 @@ export function TimeSwarmDock({
                 }
               >
                 <span
-                  className={`w-2 h-2 rounded-full shrink-0 transition-opacity ${
-                    isMoving ? 'animate-pulse' : ''
-                  }`}
+                  className="w-2 h-2 rounded-full shrink-0 transition-opacity duration-150"
                   style={{
                     backgroundColor: m.colorHex,
-                    opacity: isMoving ? 1 : 0.35,
+                    opacity: isMoving ? 1 : 0.32,
                   }}
                   aria-hidden="true"
                 />
@@ -483,18 +475,21 @@ export function TimeSwarmDock({
             )}
           </div>
 
-          {/* Center: Crisp Alabaster Play / Pause Button */}
+          {/* Center: Crisp Alabaster 44px Play / Pause Button */}
           <button
             type="button"
-            onClick={onTogglePlay}
-            className="w-10 h-10 rounded-full btn-primary-alabaster flex items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.45)] active:scale-[0.95] transition-transform shrink-0"
+            onClick={() => {
+              triggerSegmentPulse();
+              onTogglePlay();
+            }}
+            className="w-11 h-11 rounded-full btn-primary-alabaster flex items-center justify-center active:scale-[0.97] transition-transform duration-100 shrink-0"
             aria-label={isPlaying ? 'Pause Time Swarm' : 'Play Time Swarm'}
             title={isPlaying ? 'Pause swarm replay' : 'Play swarm replay'}
           >
             {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" strokeWidth={1.5} />
+              <Pause className="w-4 h-4 fill-current" strokeWidth={ICON_STROKE_WIDTH} />
             ) : (
-              <Play className="w-4 h-4 fill-current translate-x-[1px]" strokeWidth={1.5} />
+              <Play className="w-4 h-4 fill-current translate-x-[1px]" strokeWidth={ICON_STROKE_WIDTH} />
             )}
           </button>
 
@@ -502,14 +497,13 @@ export function TimeSwarmDock({
           <button
             type="button"
             onClick={onExit}
-            className="h-9 px-3 rounded-[10px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.10] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-colors shrink-0"
+            className="h-10 px-3.5 rounded-[11px] bg-[#181B20] hover:bg-[#21252C] border border-white/[0.08] flex items-center gap-1.5 text-[12px] font-medium text-[#F4F5F7] transition-all duration-100 active:scale-[0.97] shrink-0"
             aria-label="Exit Time Swarm and return to day replay"
           >
-            <X className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+            <X className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={ICON_STROKE_WIDTH} />
             <span>Exit</span>
           </button>
         </div>
-      </div>
-    </div>
+    </DockShell>
   );
 }

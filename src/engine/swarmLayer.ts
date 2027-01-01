@@ -1,11 +1,19 @@
 import * as maplibregl from 'maplibre-gl';
 import { clamp } from '../utils/geo';
-import { latToMercatorY, lngToMercatorX } from '../workers/cityVeinsBuilder';
-import {
-  SWARM_MAX_DAYS,
-  SWARM_TAIL_SAMPLES,
-  type SwarmCraftPose,
-} from './timeSwarmEngine';
+import type { SwarmCraftPose } from './timeSwarmEngine';
+
+const SWARM_MAX_DAYS = 7;
+const SWARM_TAIL_SAMPLES = 16;
+
+function lngToMercatorX(lng: number): number {
+  return (lng + 180) / 360;
+}
+
+function latToMercatorY(lat: number): number {
+  const c = clamp(lat, -85.05112878, 85.05112878);
+  const sin = Math.sin((c * Math.PI) / 180);
+  return 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
+}
 
 export const SWARM_ROUTES_SOURCE_ID = 'chronomap-swarm-routes';
 export const SWARM_ROUTES_LAYER_ID = 'chronomap-swarm-routes-line';

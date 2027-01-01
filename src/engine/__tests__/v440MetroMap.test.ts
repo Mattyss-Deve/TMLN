@@ -557,14 +557,14 @@ describe('ChronoMap v4.4.0 — 7×24 Weekly Spatial Rhythm & Sparse/Empty Datase
   });
 
   it('preserves v4.4.0 version invariants, 100% unlocked entitlements, and zero backdrop-filter / external chart bloat', () => {
-    expect(APP_VERSION).toBe('v4.5.0');
+    expect(APP_VERSION).toBe('v5.0.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(hasAccess('print_studio_4k')).toBe(true);
 
     const pkgJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')
     ) as { version: string; dependencies: Record<string, string> };
-    expect(pkgJson.version).toBe('4.5.0');
+    expect(pkgJson.version).toBe('5.0.0');
     expect(pkgJson.dependencies).not.toHaveProperty('d3');
     expect(pkgJson.dependencies).not.toHaveProperty('cytoscape');
     expect(pkgJson.dependencies).not.toHaveProperty('recharts');

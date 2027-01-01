@@ -1,51 +1,33 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type * as maplibregl from 'maplibre-gl';
 import { Flame, X } from 'lucide-react';
-import { AtmosphereOverlay } from './components/AtmosphereOverlay';
-import { CinemaOverlay } from './components/CinemaOverlay';
-import { CityVeinsDock } from './components/CityVeinsDock';
-import { CockpitHUD } from './components/CockpitHUD';
-import { GlobeAtlasDock } from './components/GlobeAtlasDock';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
-import { MapVisualsSheet } from './components/MapVisualsSheet';
-import { MetroMapModal } from './components/MetroMapModal';
-import { PerformanceHUD } from './components/PerformanceHUD';
-import { PhotoImportModal } from './components/PhotoImportModal';
-import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
 import { PlaybackDock } from './components/PlaybackDock';
-import { PrintStudioModal } from './components/PrintStudioModal';
-import {
-  RenderStudioModal,
-  type RenderStudioStage,
-} from './components/RenderStudioModal';
-import { SeasonalParticles } from './components/SeasonalParticles';
-import { SettingsModal } from './components/SettingsModal';
-import { SplitWipeDock } from './components/SplitWipeDock';
-import { SplitWipeOverlay } from './components/SplitWipeOverlay';
-import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
-import { TimeSwarmDock } from './components/TimeSwarmDock';
 import { ToastNotification } from './components/ToastNotification';
-import {
-  ToolsMenuSheet,
-  type ToolsMenuActionId,
-} from './components/ToolsMenuSheet';
-import { TripSidebar } from './components/TripSidebar';
-import { YearInMotionModal } from './components/YearInMotionModal';
-import { createPragueDemoTimelineJson } from './data/pragueDemo';
+import { DelayedChunkFallback } from './components/ui/SurfacePrimitives';
+import type { RenderStudioStage } from './components/RenderStudioModal';
+import type { ToolsMenuActionId } from './components/ToolsMenuSheet';
 import { AnimationController } from './engine/animationController';
+import {
+  resolveBackNavigationAction,
+  type BackNavigationSnapshot,
+} from './engine/backNavigation';
 import {
   DEFAULT_ORBIT_DEG_PER_SEC,
   generateAutoDirectorKeyframes,
   normalizeBearingDeg,
 } from './engine/keyframeSpline';
-import {
-  createDefaultRenderConfig,
-  downloadRenderedVideo,
-  runDeterministicRender,
-  shareRenderedVideo,
-} from './engine/renderEngine';
+import { playbackStore, usePlaybackIsPlaying } from './engine/playbackStore';
 import {
   buildSplitDayRouteGeoJson,
   clampSplitPct,
@@ -59,12 +41,156 @@ import {
   SPLIT_MODE_LABELS,
   SPLIT_RIGHT_DAY_COLOR,
 } from './engine/splitWipeEngine';
-import {
-  formatSwarmDayChip,
-  getSwarmPresetDays,
-  stageTimeSwarm,
-  type StagedTimeSwarm,
-} from './engine/timeSwarmEngine';
+import type { StagedTimeSwarm } from './engine/timeSwarmEngine';
+
+// Lazy-loaded Modals, Sheets, Overlays & Secondary Spatial Mode Docks (Zero cold-start parse cost)
+const AtmosphereOverlay = lazy(() =>
+  import('./components/AtmosphereOverlay').then((m) => ({
+    default: m.AtmosphereOverlay,
+  }))
+);
+const CinemaOverlay = lazy(() =>
+  import('./components/CinemaOverlay').then((m) => ({
+    default: m.CinemaOverlay,
+  }))
+);
+const CityVeinsDock = lazy(() =>
+  import('./components/CityVeinsDock').then((m) => ({
+    default: m.CityVeinsDock,
+  }))
+);
+const CockpitHUD = lazy(() =>
+  import('./components/CockpitHUD').then((m) => ({
+    default: m.CockpitHUD,
+  }))
+);
+const GlobeAtlasDock = lazy(() =>
+  import('./components/GlobeAtlasDock').then((m) => ({
+    default: m.GlobeAtlasDock,
+  }))
+);
+const MapVisualsSheet = lazy(() =>
+  import('./components/MapVisualsSheet').then((m) => ({
+    default: m.MapVisualsSheet,
+  }))
+);
+const MetroMapModal = lazy(() =>
+  import('./components/MetroMapModal').then((m) => ({
+    default: m.MetroMapModal,
+  }))
+);
+const PerformanceHUD = lazy(() =>
+  import('./components/PerformanceHUD').then((m) => ({
+    default: m.PerformanceHUD,
+  }))
+);
+const PhotoImportModal = lazy(() =>
+  import('./components/PhotoImportModal').then((m) => ({
+    default: m.PhotoImportModal,
+  }))
+);
+const PhotoMemoryLightbox = lazy(() =>
+  import('./components/PhotoMemoryLightbox').then((m) => ({
+    default: m.PhotoMemoryLightbox,
+  }))
+);
+const PrintStudioModal = lazy(() =>
+  import('./components/PrintStudioModal').then((m) => ({
+    default: m.PrintStudioModal,
+  }))
+);
+const RenderStudioModal = lazy(() =>
+  import('./components/RenderStudioModal').then((m) => ({
+    default: m.RenderStudioModal,
+  }))
+);
+const SeasonalParticles = lazy(() =>
+  import('./components/SeasonalParticles').then((m) => ({
+    default: m.SeasonalParticles,
+  }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({
+    default: m.SettingsModal,
+  }))
+);
+const SplitWipeDock = lazy(() =>
+  import('./components/SplitWipeDock').then((m) => ({
+    default: m.SplitWipeDock,
+  }))
+);
+const SplitWipeOverlay = lazy(() =>
+  import('./components/SplitWipeOverlay').then((m) => ({
+    default: m.SplitWipeOverlay,
+  }))
+);
+const StatsModal = lazy(() =>
+  import('./components/StatsModal').then((m) => ({
+    default: m.StatsModal,
+  }))
+);
+const TimeSwarmDock = lazy(() =>
+  import('./components/TimeSwarmDock').then((m) => ({
+    default: m.TimeSwarmDock,
+  }))
+);
+const ToolsMenuSheet = lazy(() =>
+  import('./components/ToolsMenuSheet').then((m) => ({
+    default: m.ToolsMenuSheet,
+  }))
+);
+const TripSidebar = lazy(() =>
+  import('./components/TripSidebar').then((m) => ({
+    default: m.TripSidebar,
+  }))
+);
+const YearInMotionModal = lazy(() =>
+  import('./components/YearInMotionModal').then((m) => ({
+    default: m.YearInMotionModal,
+  }))
+);
+
+function buildInitialRenderConfig(
+  currentEnable3D: boolean,
+  seasonOverride: AppSettings['seasonOverride'] = 'auto',
+  seasonalDecorations = true
+): RenderStudioConfig {
+  return {
+    durationSeconds: 15,
+    trimRange: 'FULL_DAY',
+    compressLongStops: true,
+    aspectRatio: '9:16',
+    resolution: '1080p',
+    bitrateBps: 12_000_000,
+    mapStyle: 'CURRENT',
+    enable3D: currentEnable3D,
+    bloomMultiplier: 1.0,
+    seasonOverride,
+    seasonalDecorations,
+    cameraRig: 'DRONE_CHASE',
+    animationScale: 1.0,
+    cameraPitch: 'AUTO',
+    motionCurve: 'SMOOTH_EASE',
+    fps: 30,
+    overlays: {
+      title: true,
+      clock: true,
+      speed: true,
+      distance: true,
+      modeBadge: true,
+      watermark: false,
+      photos: true,
+    },
+  };
+}
+
+function formatCompactDateChip(dateKey: string): string {
+  const parts = dateKey.split('-');
+  if (parts.length !== 3) return dateKey;
+  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(d.getTime())) return dateKey;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
 import type {
   AppSettings,
   CachedTimelineSummary,
@@ -94,7 +220,6 @@ import type {
   SplitCompareMode,
   SwarmPresetId,
   SwarmSpeedPresetId,
-  TelemetryFrame,
   TimelineSummaryIndex,
   TimelineViewMode,
   ToastMessage,
@@ -113,7 +238,6 @@ import {
   setDayCoverPhotoId,
   updatePhotoPinStatus,
 } from './utils/photoStore';
-import { exportRoutePostcard } from './utils/postcard';
 import { computeSeasonState } from './utils/seasons';
 import { loadSettings, saveSettings } from './utils/settings';
 import { computeSolarState } from './utils/solar';
@@ -229,7 +353,7 @@ export default function App() {
   const [renderStudioStage, setRenderStudioStage] =
     useState<RenderStudioStage>('CONFIG');
   const [renderConfig, setRenderConfig] = useState<RenderStudioConfig>(() =>
-    createDefaultRenderConfig(
+    buildInitialRenderConfig(
       settings.enable3D,
       settings.seasonOverride,
       settings.seasonalDecorations
@@ -358,7 +482,28 @@ export default function App() {
     loadGeocodeCache()
   );
 
-  const [frame, setFrame] = useState<TelemetryFrame | null>(null);
+  // Zero-Re-Render Playback Store: App subscribes ONLY to boolean play/pause flips
+  const isPlaying = usePlaybackIsPlaying();
+
+  // Coarse 10-minute solar/season sample for ambient overlays (0 re-renders/sec during playback)
+  const [coarseSolarSample, setCoarseSolarSample] = useState<{
+    bucket: number;
+    timeMs: number;
+    lat: number;
+    lng: number;
+  }>({ bucket: 0, timeMs: Date.now(), lat: 50, lng: 14.4 });
+
+  // Priority-1 inspector/popover state tracked for native Android Back navigation
+  const [mapInspectorState, setMapInspectorState] = useState({
+    stopInspectorOpen: false,
+    veinsHubOpen: false,
+  });
+  const [playbackPopoverOpen, setPlaybackPopoverOpen] = useState(false);
+  const [settingPreviewOpen, setSettingPreviewOpen] = useState(false);
+  const [closeInspectorNonce, setCloseInspectorNonce] = useState(0);
+  const [closePlaybackPopoverNonce, setClosePlaybackPopoverNonce] = useState(0);
+  const [closeSettingPreviewNonce, setCloseSettingPreviewNonce] = useState(0);
+
   const [autoPlayOnReady, setAutoPlayOnReady] = useState(false);
   const [staging, setStaging] = useState<CorridorStagingState>({
     active: false,
@@ -1172,13 +1317,14 @@ export default function App() {
     setDirectorEnabled(false);
   }, []);
 
-  // Subscribe to throttled HUD frames & destroy controller on unmount
+  // Subscribe to throttled HUD frames into external zero-re-render store & destroy on unmount
   useEffect(() => {
     const unsub = controller.subscribeHud((nextFrame) => {
-      setFrame(nextFrame);
+      playbackStore.publishFrame(nextFrame);
     });
     return () => {
       unsub();
+      playbackStore.reset();
       controller.destroy();
     };
   }, [controller]);
@@ -1533,6 +1679,7 @@ export default function App() {
 
   const handleLaunchPragueDemo = useCallback(async () => {
     try {
+      const { createPragueDemoTimelineJson } = await import('./data/pragueDemo');
       const demoJson = createPragueDemoTimelineJson();
       const result = await parseText(demoJson);
       setCachedFileName(null);
@@ -1628,6 +1775,7 @@ export default function App() {
         window.requestAnimationFrame(() => resolve());
       });
 
+      const { exportRoutePostcard } = await import('./utils/postcard');
       const outcome = await exportRoutePostcard({
         mapCanvas: map.getCanvas(),
         trip: activeTrip,
@@ -1759,6 +1907,7 @@ export default function App() {
     setSidebarOpen(false);
 
     try {
+      const { runDeterministicRender } = await import('./engine/renderEngine');
       const exportResult = await runDeterministicRender({
         trip: activeTrip,
         config: renderConfig,
@@ -1821,14 +1970,19 @@ export default function App() {
 
   const handleSaveRenderedVideo = useCallback(() => {
     if (!renderResult) return;
-    downloadRenderedVideo(renderResult);
-    triggerSuccessPulse();
-    pushToast('success', 'Video saved to device', renderResult.fileName);
+    void import('./engine/renderEngine').then(({ downloadRenderedVideo }) => {
+      downloadRenderedVideo(renderResult);
+      triggerSuccessPulse();
+      pushToast('success', 'Video saved to device', renderResult.fileName);
+    });
   }, [renderResult, pushToast]);
 
   const handleShareRenderedVideo = useCallback(async () => {
     if (!renderResult || !activeTrip) return;
     try {
+      const { shareRenderedVideo, downloadRenderedVideo } = await import(
+        './engine/renderEngine'
+      );
       const outcome = await shareRenderedVideo(renderResult, activeTrip.title);
       if (outcome === 'shared') {
         triggerSuccessPulse();
@@ -2235,43 +2389,37 @@ export default function App() {
     return summaryIndex.days.filter((d) => !isDayDeleted(userDaysMeta, d));
   }, [summaryIndex, userDaysMeta]);
 
-  const swarmSelectedDays = useMemo(
-    () =>
-      getSwarmPresetDays(
-        visibleDays,
-        activeTrip?.id ?? selectedTripId,
-        swarmPreset,
-        swarmCustomDayIds
-      ),
-    [visibleDays, activeTrip?.id, selectedTripId, swarmPreset, swarmCustomDayIds]
-  );
+  const [swarmSelectedDays, setSwarmSelectedDays] = useState<TripSummary[]>([]);
 
-  const swarmSelectedDayIds = useMemo(
-    () => swarmSelectedDays.map((d) => d.id),
-    [swarmSelectedDays]
-  );
-  const swarmSelectedIdsKey = swarmSelectedDayIds.join('|');
-
-  // Lazy-stage 2–7 selected trips for Multi-Day Time Swarm ONLY while `'swarm'` is active
+  // Lazily resolve swarm preset days & stage 2–7 trips ONLY while `'swarm'` is active
   useEffect(() => {
     if (!swarmModeActive || !summaryIndex) return;
-    if (swarmSelectedDayIds.length === 0) {
-      setStagedSwarm(null);
-      return;
-    }
 
     let cancelled = false;
     const seq = ++swarmStageSeqRef.current;
     setSwarmLoading(true);
 
-    void Promise.all(
-      swarmSelectedDayIds.map((id) =>
-        activeTrip && activeTrip.id === id
-          ? Promise.resolve(activeTrip)
-          : getTrip(id, 'DAY')
-      )
-    )
-      .then((loaded) => {
+    void import('./engine/timeSwarmEngine')
+      .then(async ({ getSwarmPresetDays, stageTimeSwarm }) => {
+        if (cancelled || seq !== swarmStageSeqRef.current) return;
+        const selected = getSwarmPresetDays(
+          visibleDays,
+          activeTrip?.id ?? selectedTripId,
+          swarmPreset,
+          swarmCustomDayIds
+        );
+        setSwarmSelectedDays(selected);
+        if (selected.length === 0) {
+          setStagedSwarm(null);
+          return;
+        }
+        const loaded = await Promise.all(
+          selected.map((d) =>
+            activeTrip && activeTrip.id === d.id
+              ? Promise.resolve(activeTrip)
+              : getTrip(d.id, 'DAY')
+          )
+        );
         if (cancelled || seq !== swarmStageSeqRef.current) return;
         const validTrips = loaded.filter((t): t is Trip => Boolean(t));
         if (validTrips.length === 0) {
@@ -2300,7 +2448,22 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [swarmModeActive, summaryIndex, swarmSelectedIdsKey, activeTrip, getTrip, pushToast]);
+  }, [
+    swarmModeActive,
+    summaryIndex,
+    visibleDays,
+    activeTrip,
+    selectedTripId,
+    swarmPreset,
+    swarmCustomDayIds,
+    getTrip,
+    pushToast,
+  ]);
+
+  const swarmSelectedDayIds = useMemo(
+    () => swarmSelectedDays.map((d) => d.id),
+    [swarmSelectedDays]
+  );
 
   const handleEnterSwarmMode = useCallback(() => {
     if (!summaryIndex || visibleDays.length === 0) {
@@ -2601,13 +2764,13 @@ export default function App() {
     if (splitCompareMode === 'days') {
       return {
         leftLabel: activeTrip
-          ? `${formatSwarmDayChip(activeTrip.dateKey)} · ${formatDistance(
+          ? `${formatCompactDateChip(activeTrip.dateKey)} · ${formatDistance(
               activeTrip.distanceM,
               effectiveSettings.units
             )}`
           : 'Left Day',
         rightLabel: splitRightTrip
-          ? `${formatSwarmDayChip(splitRightTrip.dateKey)} · ${formatDistance(
+          ? `${formatCompactDateChip(splitRightTrip.dateKey)} · ${formatDistance(
               splitRightTrip.distanceM,
               effectiveSettings.units
             )}`
@@ -2632,6 +2795,172 @@ export default function App() {
     effectiveSettings.units,
   ]);
 
+  // Layered 4-Tier Back-Navigation Dispatcher (Android Hardware/Gesture Back + Escape)
+  const backSnapshotRef = useRef<BackNavigationSnapshot>({
+    showLaunchHub: true,
+    hasStopInspector: false,
+    hasPlaybackPopover: false,
+    hasSettingPreview: false,
+    hasLightbox: false,
+    hasCityVeinsHubChip: false,
+    hasSelectedGlobePin: false,
+    isSettingsOpen: false,
+    isStatsOpen: false,
+    metroMapOpen: false,
+    printStudioOpen: false,
+    yearInMotionOpen: false,
+    renderStudioOpen: false,
+    renderStudioRendering: false,
+    isPhotoModalOpen: false,
+    isImportingPhotos: false,
+    sidebarOpen: false,
+    visualsSheetOpen: false,
+    toolsSheetOpen: false,
+    cinemaMode: false,
+    spatialMode: 'day',
+  });
+  backSnapshotRef.current = {
+    showLaunchHub,
+    hasStopInspector: mapInspectorState.stopInspectorOpen,
+    hasPlaybackPopover: playbackPopoverOpen,
+    hasSettingPreview: settingPreviewOpen,
+    hasLightbox: lightboxStack !== null,
+    hasCityVeinsHubChip: mapInspectorState.veinsHubOpen,
+    hasSelectedGlobePin: selectedGlobePin !== null,
+    isSettingsOpen,
+    isStatsOpen,
+    metroMapOpen,
+    printStudioOpen,
+    yearInMotionOpen,
+    renderStudioOpen,
+    renderStudioRendering: renderStudioStage === 'RENDERING',
+    isPhotoModalOpen,
+    isImportingPhotos,
+    sidebarOpen,
+    visualsSheetOpen,
+    toolsSheetOpen,
+    cinemaMode,
+    spatialMode,
+  };
+
+  const handleLayeredBack = useCallback((): boolean => {
+    const action = resolveBackNavigationAction(backSnapshotRef.current);
+    switch (action) {
+      case 'CLOSE_SETTING_PREVIEW':
+        setCloseSettingPreviewNonce((n) => n + 1);
+        return true;
+      case 'CLOSE_LIGHTBOX':
+        setLightboxStack(null);
+        return true;
+      case 'CLOSE_STOP_INSPECTOR':
+      case 'CLOSE_CITY_VEINS_HUB':
+        setCloseInspectorNonce((n) => n + 1);
+        return true;
+      case 'CLOSE_PLAYBACK_POPOVER':
+        setClosePlaybackPopoverNonce((n) => n + 1);
+        return true;
+      case 'CLEAR_GLOBE_PIN':
+        setSelectedGlobePin(null);
+        return true;
+      case 'CLOSE_VISUALS_SHEET':
+        setVisualsSheetOpen(false);
+        return true;
+      case 'CLOSE_TOOLS_SHEET':
+        setToolsSheetOpen(false);
+        return true;
+      case 'CLOSE_SETTINGS':
+        setIsSettingsOpen(false);
+        return true;
+      case 'CLOSE_STATS':
+        setIsStatsOpen(false);
+        return true;
+      case 'CLOSE_METRO_MAP':
+        setMetroMapOpen(false);
+        return true;
+      case 'CLOSE_PRINT_STUDIO':
+        setPrintStudioOpen(false);
+        return true;
+      case 'CLOSE_YEAR_IN_MOTION':
+        setYearInMotionOpen(false);
+        return true;
+      case 'CLOSE_RENDER_STUDIO':
+        handleCloseRenderStudio();
+        return true;
+      case 'CLOSE_PHOTO_MODAL':
+        setIsPhotoModalOpen(false);
+        return true;
+      case 'CLOSE_SIDEBAR':
+        setSidebarOpen(false);
+        return true;
+      case 'EXIT_CINEMA_MODE':
+        exitCinemaMode(false);
+        return true;
+      case 'EXIT_SPATIAL_MODE':
+        if (backSnapshotRef.current.spatialMode === 'veins') handleExitCityVeins();
+        else if (backSnapshotRef.current.spatialMode === 'globe') handleExitGlobeMode();
+        else if (backSnapshotRef.current.spatialMode === 'swarm') handleExitSwarmMode();
+        else if (backSnapshotRef.current.spatialMode === 'split') handleExitSplitMode();
+        return true;
+      case 'ALLOW_EXIT':
+      default:
+        return false;
+    }
+  }, [
+    handleCloseRenderStudio,
+    exitCinemaMode,
+    handleExitCityVeins,
+    handleExitGlobeMode,
+    handleExitSwarmMode,
+    handleExitSplitMode,
+  ]);
+
+  // Native Android Hardware/Gesture Back Button (Capacitor App plugin if installed + WebView event)
+  useEffect(() => {
+    const capWin = window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          App?: {
+            addListener?: (
+              eventName: 'backButton',
+              cb: (ev: { canGoBack?: boolean }) => void
+            ) => Promise<{ remove: () => void }> | { remove: () => void };
+            exitApp?: () => void;
+          };
+        };
+      };
+    };
+
+    let capHandle: { remove: () => void } | null = null;
+    const capApp = capWin.Capacitor?.Plugins?.App;
+    if (capApp?.addListener) {
+      const maybePromise = capApp.addListener('backButton', () => {
+        const consumed = handleLayeredBack();
+        if (!consumed && typeof capApp.exitApp === 'function') {
+          capApp.exitApp();
+        }
+      });
+      if (maybePromise && typeof (maybePromise as Promise<{ remove: () => void }>).then === 'function') {
+        void (maybePromise as Promise<{ remove: () => void }>).then((h) => {
+          capHandle = h;
+        });
+      } else if (maybePromise && 'remove' in maybePromise) {
+        capHandle = maybePromise;
+      }
+    }
+
+    const onCordovaBack = (e: Event) => {
+      if (handleLayeredBack()) {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('backbutton', onCordovaBack);
+
+    return () => {
+      capHandle?.remove();
+      document.removeEventListener('backbutton', onCordovaBack);
+    };
+  }, [handleLayeredBack]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2648,60 +2977,10 @@ export default function App() {
       }
 
       if (e.code === 'Escape') {
-        if (visualsSheetOpen) {
+        if (handleLayeredBack()) {
           e.preventDefault();
-          setVisualsSheetOpen(false);
-          return;
         }
-        if (toolsSheetOpen) {
-          e.preventDefault();
-          setToolsSheetOpen(false);
-          return;
-        }
-        if (lightboxStack) {
-          e.preventDefault();
-          setLightboxStack(null);
-          return;
-        }
-        if (isPhotoModalOpen && !isImportingPhotos) {
-          e.preventDefault();
-          setIsPhotoModalOpen(false);
-          return;
-        }
-        if (renderStudioOpen && renderStudioStage !== 'RENDERING') {
-          e.preventDefault();
-          handleCloseRenderStudio();
-          return;
-        }
-        if (cinemaMode) {
-          e.preventDefault();
-          exitCinemaMode(false);
-          return;
-        }
-        if (cityVeinsActive) {
-          e.preventDefault();
-          handleExitCityVeins();
-          return;
-        }
-        if (globeModeActive) {
-          e.preventDefault();
-          if (selectedGlobePin) {
-            setSelectedGlobePin(null);
-          } else {
-            handleExitGlobeMode();
-          }
-          return;
-        }
-        if (swarmModeActive) {
-          e.preventDefault();
-          handleExitSwarmMode();
-          return;
-        }
-        if (splitModeActive) {
-          e.preventDefault();
-          handleExitSplitMode();
-          return;
-        }
+        return;
       }
 
       if (cityVeinsActive && e.code === 'Space') {
@@ -2767,34 +3046,26 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     showLaunchHub,
+    handleLayeredBack,
     visualsSheetOpen,
     toolsSheetOpen,
     lightboxStack,
     isPhotoModalOpen,
-    isImportingPhotos,
     renderStudioOpen,
-    renderStudioStage,
-    handleCloseRenderStudio,
     controller,
     activeTrip,
     cinemaMode,
-    exitCinemaMode,
     handleCinemaPlayPause,
     cityVeinsActive,
-    handleExitCityVeins,
     globeModeActive,
-    selectedGlobePin,
-    handleExitGlobeMode,
     swarmModeActive,
-    handleExitSwarmMode,
     splitModeActive,
-    handleExitSplitMode,
   ]);
 
   // Subtle 3-second playback auto-dim for top-right action buttons
   useEffect(() => {
     const isActivelyPlaying =
-      Boolean(frame?.isPlaying) &&
+      isPlaying &&
       !showLaunchHub &&
       !sidebarOpen &&
       !visualsSheetOpen &&
@@ -2833,7 +3104,7 @@ export default function App() {
       window.removeEventListener('keydown', resetDim);
     };
   }, [
-    frame?.isPlaying,
+    isPlaying,
     showLaunchHub,
     sidebarOpen,
     visualsSheetOpen,
@@ -2920,20 +3191,35 @@ export default function App() {
   const activeSeasonalEnabled = isRenderConfigOpen
     ? renderConfig.seasonalDecorations
     : effectiveSettings.seasonalDecorations;
+  // Seed coarse solar sample when trip changes
+  useEffect(() => {
+    if (!activeTrip) return;
+    const t = activeTrip.startTimeMs;
+    const wp = activeTrip.waypoints[0];
+    setCoarseSolarSample({
+      bucket: Math.floor(t / 600_000),
+      timeMs: t,
+      lat: wp?.lat ?? 50,
+      lng: wp?.lng ?? 14.4,
+    });
+  }, [activeTrip]);
+
   const liveTimestampMs =
-    frame?.currentTimeMs ?? activeTrip?.startTimeMs ?? Date.now();
-  const liveLat = frame?.lat ?? activeTrip?.waypoints[0]?.lat ?? 50;
-  const liveLng = frame?.lng ?? activeTrip?.waypoints[0]?.lng ?? 14.4;
-  const liveSeason = computeSeasonState(
-    liveTimestampMs,
-    liveLat,
-    activeSeasonOverride
+    coarseSolarSample.timeMs || activeTrip?.startTimeMs || Date.now();
+  const liveLat = coarseSolarSample.lat;
+  const liveLng = coarseSolarSample.lng;
+  const liveSeason = useMemo(
+    () => computeSeasonState(liveTimestampMs, liveLat, activeSeasonOverride),
+    [liveTimestampMs, liveLat, activeSeasonOverride]
   );
   const effectiveSolarTimestampMs =
     effectiveSettings.mapStyle === 'DYNAMIC' && solarPreviewHour !== null
       ? buildPreviewSunTimestampMs(liveTimestampMs, liveLng, solarPreviewHour)
       : liveTimestampMs;
-  const liveSolar = computeSolarState(liveLat, liveLng, effectiveSolarTimestampMs);
+  const liveSolar = useMemo(
+    () => computeSolarState(liveLat, liveLng, effectiveSolarTimestampMs),
+    [liveLat, liveLng, effectiveSolarTimestampMs]
+  );
   const liveLocalSolarHour = useMemo(() => {
     const d = new Date(liveTimestampMs);
     const utcHours = d.getUTCHours() + d.getUTCMinutes() / 60;
@@ -2948,39 +3234,15 @@ export default function App() {
 
   const currentDayCompactLabel = useMemo(() => {
     if (!activeTrip) return undefined;
-    const parts = activeTrip.dateKey.split('-');
-    if (parts.length !== 3) return activeTrip.dateKey;
-    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-    return Number.isNaN(d.getTime())
-      ? activeTrip.dateKey
-      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return formatCompactDateChip(activeTrip.dateKey);
   }, [activeTrip]);
 
-  // Sync Dynamic Ambient Soundscape with active playback, speed & solar phase
-  useEffect(() => {
-    const canPlayLiveAudio =
-      Boolean(frame?.isPlaying) &&
-      !showLaunchHub &&
-      !isRenderActive &&
-      !yearInMotionOpen &&
-      !printStudioOpen;
+  // Strict 20Hz (`50ms`) zero-allocation control-rate DSP driver (Spatial Foley + Ambient Soundscape + Coarse Solar Bucket)
+  const solarPreviewHourRef = useRef<number | null>(solarPreviewHour);
+  solarPreviewHourRef.current = solarPreviewHour;
+  const mapStyleRef = useRef<MapStyleId>(effectiveSettings.mapStyle);
+  mapStyleRef.current = effectiveSettings.mapStyle;
 
-    updateAmbientSoundscape({
-      isPlaying: canPlayLiveAudio,
-      speedKmh: frame?.speedKmh ?? 0,
-      solarElevationDeg: liveSolar.elevationDeg,
-    });
-  }, [
-    frame?.isPlaying,
-    frame?.speedKmh,
-    liveSolar.elevationDeg,
-    showLaunchHub,
-    isRenderActive,
-    yearInMotionOpen,
-    printStudioOpen,
-  ]);
-
-  // Strict 20Hz (`50ms`) zero-allocation control-rate Spatial Foley DSP driver
   useEffect(() => {
     const muteLivePlayback =
       showLaunchHub ||
@@ -2989,6 +3251,11 @@ export default function App() {
       printStudioOpen;
 
     if (muteLivePlayback) {
+      updateAmbientSoundscape({
+        isPlaying: false,
+        speedKmh: 0,
+        solarElevationDeg: liveSolar.elevationDeg,
+      });
       if (!isRenderActive && !yearInMotionOpen) {
         updateSpatialFoleyTelemetry({
           isPlaying: false,
@@ -3001,6 +3268,34 @@ export default function App() {
     }
 
     return controller.subscribeControlRate((ctrlFrame) => {
+      const bucket = Math.floor(ctrlFrame.currentTimeMs / 600_000);
+      setCoarseSolarSample((prev) =>
+        prev.bucket === bucket
+          ? prev
+          : {
+              bucket,
+              timeMs: ctrlFrame.currentTimeMs,
+              lat: ctrlFrame.lat,
+              lng: ctrlFrame.lng,
+            }
+      );
+
+      const effTs =
+        mapStyleRef.current === 'DYNAMIC' && solarPreviewHourRef.current !== null
+          ? buildPreviewSunTimestampMs(
+              ctrlFrame.currentTimeMs,
+              ctrlFrame.lng,
+              solarPreviewHourRef.current
+            )
+          : ctrlFrame.currentTimeMs;
+      const solarNow = computeSolarState(ctrlFrame.lat, ctrlFrame.lng, effTs);
+
+      updateAmbientSoundscape({
+        isPlaying: ctrlFrame.isPlaying,
+        speedKmh: ctrlFrame.speedKmh,
+        solarElevationDeg: solarNow.elevationDeg,
+      });
+
       updateSpatialFoleyTelemetry({
         isPlaying: ctrlFrame.isPlaying,
         speedKmh: ctrlFrame.speedKmh,
@@ -3019,6 +3314,7 @@ export default function App() {
     isRenderActive,
     yearInMotionOpen,
     printStudioOpen,
+    liveSolar.elevationDeg,
   ]);
 
   return (
@@ -3098,66 +3394,74 @@ export default function App() {
         splitLeftGeoJson={splitLeftGeoJson}
         splitFitBounds={splitFitBounds}
         splitFitSeq={splitFitSeq}
+        onInspectorStateChange={setMapInspectorState}
+        closeInspectorNonce={closeInspectorNonce}
       />
 
       {/* Lazy-Mounted 120fps Live Split-Screen Wipe Overlay (Unmounts & calls compareMap.remove() when inactive) */}
       {splitModeActive && !hudHidden && !renderStudioOpen && (
-        <SplitWipeOverlay
-          primaryMap={mapInstanceRef.current}
-          compareMode={splitCompareMode}
-          rightStyle={
-            splitCompareMode === 'styles'
-              ? splitRightStyle
-              : effectiveSettings.mapStyle
-          }
-          rightGeoJson={splitRightGeoJson}
-          enable3D={effectiveSettings.enable3D}
-          building3dMinZoom={effectiveSettings.building3dMinZoom}
-          solarElevationDeg={liveSolar.elevationDeg}
-          solarAzimuthDeg={liveSolar.azimuthDeg}
-          nightIntensity={effectiveSettings.graphics.nightIntensity}
-          splitPct={splitPct}
-          onCommitSplitPct={(pct) => setSplitPct(clampSplitPct(pct))}
-          leftBadgeLabel={splitOverlayBadges.leftLabel}
-          rightBadgeLabel={splitOverlayBadges.rightLabel}
-          leftDotColor={splitOverlayBadges.leftDot}
-          rightDotColor={splitOverlayBadges.rightDot}
-        />
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <SplitWipeOverlay
+            primaryMap={mapInstanceRef.current}
+            compareMode={splitCompareMode}
+            rightStyle={
+              splitCompareMode === 'styles'
+                ? splitRightStyle
+                : effectiveSettings.mapStyle
+            }
+            rightGeoJson={splitRightGeoJson}
+            enable3D={effectiveSettings.enable3D}
+            building3dMinZoom={effectiveSettings.building3dMinZoom}
+            solarElevationDeg={liveSolar.elevationDeg}
+            solarAzimuthDeg={liveSolar.azimuthDeg}
+            nightIntensity={effectiveSettings.graphics.nightIntensity}
+            splitPct={splitPct}
+            onCommitSplitPct={(pct) => setSplitPct(clampSplitPct(pct))}
+            leftBadgeLabel={splitOverlayBadges.leftLabel}
+            rightBadgeLabel={splitOverlayBadges.rightLabel}
+            leftDotColor={splitOverlayBadges.leftDot}
+            rightDotColor={splitOverlayBadges.rightDot}
+          />
+        </Suspense>
       )}
 
       {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay */}
-      <AtmosphereOverlay
-        mapStyle={effectiveSettings.mapStyle}
-        enable3D={effectiveSettings.enable3D}
-        season={liveSeason.season}
-        solar={liveSolar}
-        enabled={
-          Boolean(activeTrip) &&
-          !globeModeActive &&
-          !swarmModeActive &&
-          !splitModeActive &&
-          !showLaunchHub &&
-          !isRenderActive &&
-          effectiveSettings.graphics.volumetricMist
-        }
-        intensity={effectiveSettings.graphics.mistIntensity}
-      />
+      {Boolean(activeTrip) &&
+        !globeModeActive &&
+        !swarmModeActive &&
+        !splitModeActive &&
+        !showLaunchHub &&
+        !isRenderActive &&
+        effectiveSettings.graphics.volumetricMist && (
+          <Suspense fallback={null}>
+            <AtmosphereOverlay
+              mapStyle={effectiveSettings.mapStyle}
+              enable3D={effectiveSettings.enable3D}
+              season={liveSeason.season}
+              solar={liveSolar}
+              enabled={true}
+              intensity={effectiveSettings.graphics.mistIntensity}
+            />
+          </Suspense>
+        )}
 
       {/* 60fps Hemisphere-Aware Seasonal Atmospheric Particles Overlay */}
-      <SeasonalParticles
-        season={liveSeason.season}
-        solarElevationDeg={liveSolar.elevationDeg}
-        density={effectiveSettings.graphics.particleDensity}
-        enabled={
-          Boolean(activeTrip) &&
-          !globeModeActive &&
-          !swarmModeActive &&
-          !splitModeActive &&
-          !showLaunchHub &&
-          !isRenderActive &&
-          activeSeasonalEnabled
-        }
-      />
+      {Boolean(activeTrip) &&
+        !globeModeActive &&
+        !swarmModeActive &&
+        !splitModeActive &&
+        !showLaunchHub &&
+        !isRenderActive &&
+        activeSeasonalEnabled && (
+          <Suspense fallback={null}>
+            <SeasonalParticles
+              season={liveSeason.season}
+              solarElevationDeg={liveSolar.elevationDeg}
+              density={effectiveSettings.graphics.particleDensity}
+              enabled={true}
+            />
+          </Suspense>
+        )}
 
       {/* Peripheral Diorama Lens Vignette (zero backdrop-filter blur) */}
       {!cinemaMode &&
@@ -3211,53 +3515,59 @@ export default function App() {
         />
       )}
 
-      {/* Director's Cinema Mode Overlay */}
-      <CinemaOverlay
-        active={cinemaMode && !showLaunchHub}
-        trip={activeTrip}
-        frame={frame}
-        accentTheme={effectiveSettings.accentTheme}
-        solarSync={effectiveSettings.solarSync}
-        pulseIcon={cinemaPulseIcon}
-        onExit={() => exitCinemaMode(false)}
-        onTogglePlay={handleCinemaPlayPause}
-        onScrubProgress={handleSeekProgress}
-      />
+      {/* Director's Cinema Mode Overlay (Lazy-mounted ONLY when active) */}
+      {cinemaMode && !showLaunchHub && (
+        <Suspense fallback={null}>
+          <CinemaOverlay
+            active={true}
+            trip={activeTrip}
+            accentTheme={effectiveSettings.accentTheme}
+            solarSync={effectiveSettings.solarSync}
+            pulseIcon={cinemaPulseIcon}
+            onExit={() => exitCinemaMode(false)}
+            onTogglePlay={handleCinemaPlayPause}
+            onScrubProgress={handleSeekProgress}
+          />
+        </Suspense>
+      )}
 
-      {/* Deterministic Render Studio Modal */}
-      <RenderStudioModal
-        isOpen={renderStudioOpen}
-        stage={renderStudioStage}
-        trip={activeTrip}
-        accentTheme={settings.accentTheme}
-        config={renderConfig}
-        diagnostics={renderDiagnostics}
-        result={renderResult}
-        onUpdateConfig={handleUpdateRenderConfig}
-        onStartRender={() => void handleStartRender()}
-        onCancelRender={handleCancelRender}
-        onSaveVideo={handleSaveRenderedVideo}
-        onShareVideo={() => void handleShareRenderedVideo()}
-        onResetToConfig={handleResetRenderToConfig}
-        onClose={handleCloseRenderStudio}
-        directorKeyframes={directorKeyframes}
-        directorEnabled={directorEnabled}
-        onToggleDirector={handleToggleDirector}
-        onAddKeyframe={handleAddKeyframe}
-        onAutoDirector={handleAutoDirector}
-        onDeleteKeyframe={handleDeleteKeyframe}
-        onJumpToKeyframe={handleJumpToKeyframe}
-      />
+      {/* Deterministic Render Studio Modal (Lazy-mounted ONLY when open) */}
+      {renderStudioOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <RenderStudioModal
+            isOpen={true}
+            stage={renderStudioStage}
+            trip={activeTrip}
+            accentTheme={settings.accentTheme}
+            config={renderConfig}
+            diagnostics={renderDiagnostics}
+            result={renderResult}
+            onUpdateConfig={handleUpdateRenderConfig}
+            onStartRender={() => void handleStartRender()}
+            onCancelRender={handleCancelRender}
+            onSaveVideo={handleSaveRenderedVideo}
+            onShareVideo={() => void handleShareRenderedVideo()}
+            onResetToConfig={handleResetRenderToConfig}
+            onClose={handleCloseRenderStudio}
+            directorKeyframes={directorKeyframes}
+            directorEnabled={directorEnabled}
+            onToggleDirector={handleToggleDirector}
+            onAddKeyframe={handleAddKeyframe}
+            onAutoDirector={handleAutoDirector}
+            onDeleteKeyframe={handleDeleteKeyframe}
+            onJumpToKeyframe={handleJumpToKeyframe}
+          />
+        </Suspense>
+      )}
 
       {/* Ultra-Clean 3-Element Top Bar */}
       <header
-        className={`fixed top-0 left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none safe-top-hud transition-opacity duration-300 ${
+        className={`fixed top-0 left-0 right-0 z-20 px-3 sm:px-4 pointer-events-none safe-top-hud transition-opacity duration-200 ${
           hudHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
       >
         <TelemetryHUD
           trip={activeTrip}
-          frame={frame}
           units={effectiveSettings.units}
           ghostMode={ghostMode}
           staging={staging}
@@ -3293,18 +3603,20 @@ export default function App() {
           }}
         />
 
-        {/* Optional Live 4Hz Performance Telemetry Pill (beneath top-left Journey Pill) */}
-        <PerformanceHUD
-          enabled={
-            effectiveSettings.graphics.performanceOverlay &&
-            !hudHidden &&
-            !showLaunchHub &&
-            !isRenderActive
-          }
-          mapInstanceRef={mapInstanceRef}
-          enable3D={effectiveSettings.enable3D}
-          building3dMinZoom={effectiveSettings.building3dMinZoom}
-        />
+        {/* Optional Live 4Hz Performance Telemetry Pill (Lazy-mounted ONLY when enabled) */}
+        {effectiveSettings.graphics.performanceOverlay &&
+          !hudHidden &&
+          !showLaunchHub &&
+          !isRenderActive && (
+            <Suspense fallback={null}>
+              <PerformanceHUD
+                enabled={true}
+                mapInstanceRef={mapInstanceRef}
+                enable3D={effectiveSettings.enable3D}
+                building3dMinZoom={effectiveSettings.building3dMinZoom}
+              />
+            </Suspense>
+          )}
 
         {/* Quiet contextual dismiss chip ONLY when All-Time Heatmap is active */}
         {showHeatmap && !hudHidden && (
@@ -3312,360 +3624,415 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowHeatmap(false)}
-              className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] instrument-surface text-[12px] font-medium text-[#F4F5F7] hover:bg-[#181B20] transition-colors"
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[9px] instrument-surface text-[12px] font-medium text-[#F4F5F7] hover:bg-[#181B20] transition-all duration-100 active:scale-[0.97]"
               title="Turn off all-time heatmap"
             >
-              <Flame className="w-3.5 h-3.5 text-rose-400" strokeWidth={1.5} />
+              <Flame className="w-3.5 h-3.5 text-rose-400" strokeWidth={1.6} />
               <span>Heatmap</span>
-              <X className="w-3.5 h-3.5 text-[#9CA3AF]" strokeWidth={1.5} />
+              <X className="w-3.5 h-3.5 text-[#8B92A0]" strokeWidth={1.6} />
             </button>
           </div>
         )}
       </header>
 
-      {/* Progressive-Disclosure Map Visuals Half-Sheet */}
-      <MapVisualsSheet
-        isOpen={visualsSheetOpen && !hudHidden}
-        onClose={() => setVisualsSheetOpen(false)}
-        settings={effectiveSettings}
-        onUpdateSettings={handleUpdateSettings}
-        cameraMode={cameraMode}
-        onSelectCameraMode={handleSelectCameraMode}
-        hasActiveTrip={Boolean(activeTrip)}
-        corridorMatch={corridorMatch}
-        ghostMode={ghostMode}
-        onSelectGhostMode={handleSelectGhostMode}
-        solarPreviewHour={solarPreviewHour}
-        onChangeSolarPreviewHour={setSolarPreviewHour}
-        liveSolarHour={liveLocalSolarHour}
-        liveSolarPhase={liveSolar.phase}
-        cityVeinsActive={cityVeinsActive}
-        onToggleCityVeins={handleToggleCityVeins}
-        globeModeActive={globeModeActive}
-        onToggleGlobeMode={handleToggleGlobeMode}
-        hasTimelineData={Boolean(summaryIndex)}
-      />
-
-      {/* Progressive-Disclosure Studio & Tools Action Sheet */}
-      <ToolsMenuSheet
-        isOpen={toolsSheetOpen && !hudHidden}
-        onClose={() => setToolsSheetOpen(false)}
-        hasActiveTrip={Boolean(activeTrip)}
-        pendingPhotoCount={pendingPhotoCount}
-        isExportingPostcard={isExportingPostcard}
-        onSelectAction={handleToolsMenuAction}
-      />
-
-      {/* Reworked 120Hz Virtualized Full-Width Day / Journey Selector */}
-      {!hudHidden && (
-        <TripSidebar
-          isOpen={sidebarOpen}
-          onToggleOpen={() => setSidebarOpen((v) => !v)}
-          index={summaryIndex}
-          viewMode={viewMode}
-          onViewModeChange={handleViewModeChange}
-          selectedTripId={selectedTripId}
-          onSelectTrip={handleSelectTrip}
-          onGetTripPreview={getTripPreview}
-          isLoadingTrip={isLoadingTrip}
-          onFileSelected={(file) => {
-            if (file.name.toLowerCase().endsWith('.chronomap')) {
-              void handleLoadChronoMapFile(file);
-            } else {
-              setShowLaunchHub(true);
-              void handleOptimizeRawFile(file);
-            }
-          }}
-          onLoadSample={() => void handleLaunchPragueDemo()}
-          isParsing={isParsing}
-          parseProgress={parseProgress}
-          parseStage={parseStage}
-          onCancelParse={cancelParse}
-          units={effectiveSettings.units}
-          accentTheme={effectiveSettings.accentTheme}
-          seasonOverride={effectiveSettings.seasonOverride}
-          userDaysMeta={userDaysMeta}
-          onToggleFavorite={handleToggleFavorite}
-          onRenameDay={handleRenameDay}
-          onDeleteDay={handleDeleteDay}
-          geocodeCache={geocodeCache}
-          cachedFileName={cachedFileName}
-          isRestoringCache={isRestoringCache}
-          photoPins={allPhotoPins}
-          dayCoverPhotoIds={dayCoverPhotoIds}
-          pendingPhotoCount={pendingPhotoCount}
-          onOpenPhotoImport={handleOpenPhotoImport}
-          onSelectPhotoStack={handleOpenPhotoLightbox}
-        />
+      {/* Progressive-Disclosure Map Visuals Half-Sheet (Lazy-mounted ONLY when open) */}
+      {visualsSheetOpen && !hudHidden && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <MapVisualsSheet
+            isOpen={true}
+            onClose={() => setVisualsSheetOpen(false)}
+            settings={effectiveSettings}
+            onUpdateSettings={handleUpdateSettings}
+            cameraMode={cameraMode}
+            onSelectCameraMode={handleSelectCameraMode}
+            hasActiveTrip={Boolean(activeTrip)}
+            corridorMatch={corridorMatch}
+            ghostMode={ghostMode}
+            onSelectGhostMode={handleSelectGhostMode}
+            solarPreviewHour={solarPreviewHour}
+            onChangeSolarPreviewHour={setSolarPreviewHour}
+            liveSolarHour={liveLocalSolarHour}
+            liveSolarPhase={liveSolar.phase}
+            cityVeinsActive={cityVeinsActive}
+            onToggleCityVeins={handleToggleCityVeins}
+            globeModeActive={globeModeActive}
+            onToggleGlobeMode={handleToggleGlobeMode}
+            hasTimelineData={Boolean(summaryIndex)}
+          />
+        </Suspense>
       )}
 
-      {/* Glass-Cockpit Avionics Heading Tape & Live Terrain Cross-Section HUD */}
-      <CockpitHUD
-        controller={controller}
-        trip={activeTrip}
-        frame={frame}
-        units={effectiveSettings.units}
-        accentTheme={effectiveSettings.accentTheme}
-        sidebarOpen={sidebarOpen}
-        visible={
-          effectiveSettings.graphics.cockpitHud &&
-          !cityVeinsActive &&
-          !globeModeActive &&
-          !swarmModeActive &&
-          !splitModeActive &&
-          !hudHidden &&
-          !renderStudioOpen
-        }
-      />
+      {/* Progressive-Disclosure Studio & Tools Action Sheet (Lazy-mounted ONLY when open) */}
+      {toolsSheetOpen && !hudHidden && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <ToolsMenuSheet
+            isOpen={true}
+            onClose={() => setToolsSheetOpen(false)}
+            hasActiveTrip={Boolean(activeTrip)}
+            pendingPhotoCount={pendingPhotoCount}
+            isExportingPostcard={isExportingPostcard}
+            onSelectAction={handleToolsMenuAction}
+          />
+        </Suspense>
+      )}
 
-      {/* Minimal 3D Earth Globe & Life Constellation Dock (Replaces PlaybackDock ONLY in 'globe' mode) */}
+      {/* 120Hz Virtualized Full-Width Day / Journey Selector (Lazy-mounted ONLY when open) */}
+      {sidebarOpen && !hudHidden && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <TripSidebar
+            isOpen={true}
+            onToggleOpen={() => setSidebarOpen((v) => !v)}
+            index={summaryIndex}
+            viewMode={viewMode}
+            onViewModeChange={handleViewModeChange}
+            selectedTripId={selectedTripId}
+            onSelectTrip={handleSelectTrip}
+            onGetTripPreview={getTripPreview}
+            isLoadingTrip={isLoadingTrip}
+            onFileSelected={(file) => {
+              if (file.name.toLowerCase().endsWith('.chronomap')) {
+                void handleLoadChronoMapFile(file);
+              } else {
+                setShowLaunchHub(true);
+                void handleOptimizeRawFile(file);
+              }
+            }}
+            onLoadSample={() => void handleLaunchPragueDemo()}
+            isParsing={isParsing}
+            parseProgress={parseProgress}
+            parseStage={parseStage}
+            onCancelParse={cancelParse}
+            units={effectiveSettings.units}
+            accentTheme={effectiveSettings.accentTheme}
+            seasonOverride={effectiveSettings.seasonOverride}
+            userDaysMeta={userDaysMeta}
+            onToggleFavorite={handleToggleFavorite}
+            onRenameDay={handleRenameDay}
+            onDeleteDay={handleDeleteDay}
+            geocodeCache={geocodeCache}
+            cachedFileName={cachedFileName}
+            isRestoringCache={isRestoringCache}
+            photoPins={allPhotoPins}
+            dayCoverPhotoIds={dayCoverPhotoIds}
+            pendingPhotoCount={pendingPhotoCount}
+            onOpenPhotoImport={handleOpenPhotoImport}
+            onSelectPhotoStack={handleOpenPhotoLightbox}
+          />
+        </Suspense>
+      )}
+
+      {/* Glass-Cockpit Avionics Heading Tape & Live Terrain Cross-Section HUD (Lazy) */}
+      {effectiveSettings.graphics.cockpitHud &&
+        !cityVeinsActive &&
+        !globeModeActive &&
+        !swarmModeActive &&
+        !splitModeActive &&
+        !hudHidden &&
+        !renderStudioOpen && (
+          <Suspense fallback={null}>
+            <CockpitHUD
+              controller={controller}
+              trip={activeTrip}
+              units={effectiveSettings.units}
+              accentTheme={effectiveSettings.accentTheme}
+              sidebarOpen={sidebarOpen}
+              visible={true}
+            />
+          </Suspense>
+        )}
+
+      {/* Minimal 3D Earth Globe & Life Constellation Dock (Lazy, replaces PlaybackDock in 'globe' mode) */}
       {!hudHidden && !renderStudioOpen && globeModeActive && (
-        <GlobeAtlasDock
-          atlas={globeAtlas}
-          isLoading={globeAtlasLoading}
-          units={effectiveSettings.units}
-          autoSpin={globeAutoSpin}
-          onToggleAutoSpin={() => setGlobeAutoSpin((s) => !s)}
-          solarUtcHour={globeSolarUtcHour}
-          liveUtcHour={liveUtcHour}
-          onChangeSolarUtcHour={setGlobeSolarUtcHour}
-          selectedPin={selectedGlobePin}
-          onClearSelectedPin={() => setSelectedGlobePin(null)}
-          hasActiveTrip={Boolean(activeTrip)}
-          currentDayLabel={currentDayCompactLabel}
-          onDiveToCurrentDay={handleDiveToCurrentDay}
-          onDiveToDay={(dayId, autoPlay) => void handleDiveToDay(dayId, autoPlay)}
-          onExit={handleExitGlobeMode}
-          sidebarOpen={sidebarOpen}
-        />
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <GlobeAtlasDock
+            key="dock-globe"
+            atlas={globeAtlas}
+            isLoading={globeAtlasLoading}
+            units={effectiveSettings.units}
+            autoSpin={globeAutoSpin}
+            onToggleAutoSpin={() => setGlobeAutoSpin((s) => !s)}
+            solarUtcHour={globeSolarUtcHour}
+            liveUtcHour={liveUtcHour}
+            onChangeSolarUtcHour={setGlobeSolarUtcHour}
+            selectedPin={selectedGlobePin}
+            onClearSelectedPin={() => setSelectedGlobePin(null)}
+            hasActiveTrip={Boolean(activeTrip)}
+            currentDayLabel={currentDayCompactLabel}
+            onDiveToCurrentDay={handleDiveToCurrentDay}
+            onDiveToDay={(dayId, autoPlay) => void handleDiveToDay(dayId, autoPlay)}
+            onExit={handleExitGlobeMode}
+            sidebarOpen={sidebarOpen}
+          />
+        </Suspense>
       )}
 
-      {/* Minimal, Tactile City Veins Dock (Replaces PlaybackDock ONLY while City Veins is active) */}
+      {/* Minimal, Tactile City Veins Dock (Lazy, replaces PlaybackDock in 'veins' mode) */}
       {!hudHidden && !renderStudioOpen && cityVeinsActive && (
-        <CityVeinsDock
-          network={cityVeinsNetwork}
-          isLoading={cityVeinsLoading}
-          timeframe={cityVeinsTimeframe}
-          onChangeTimeframe={setCityVeinsTimeframe}
-          modeFilter={cityVeinsModeFilter}
-          onChangeModeFilter={setCityVeinsModeFilter}
-          playbackMode={cityVeinsPlaybackMode}
-          onChangePlaybackMode={setCityVeinsPlaybackMode}
-          isPlaying={cityVeinsPlaying}
-          onTogglePlay={() => setCityVeinsPlaying((p) => !p)}
-          heartbeatHour={cityVeinsHeartbeatHour}
-          onScrubHeartbeatHour={setCityVeinsHeartbeatHour}
-          onExit={handleExitCityVeins}
-          sidebarOpen={sidebarOpen}
-        />
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <CityVeinsDock
+            key="dock-veins"
+            network={cityVeinsNetwork}
+            isLoading={cityVeinsLoading}
+            timeframe={cityVeinsTimeframe}
+            onChangeTimeframe={setCityVeinsTimeframe}
+            modeFilter={cityVeinsModeFilter}
+            onChangeModeFilter={setCityVeinsModeFilter}
+            playbackMode={cityVeinsPlaybackMode}
+            onChangePlaybackMode={setCityVeinsPlaybackMode}
+            isPlaying={cityVeinsPlaying}
+            onTogglePlay={() => setCityVeinsPlaying((p) => !p)}
+            heartbeatHour={cityVeinsHeartbeatHour}
+            onScrubHeartbeatHour={setCityVeinsHeartbeatHour}
+            onExit={handleExitCityVeins}
+            sidebarOpen={sidebarOpen}
+          />
+        </Suspense>
       )}
 
-      {/* Minimal Multi-Day Time Swarm Dock (Replaces PlaybackDock ONLY in 'swarm' mode) */}
+      {/* Minimal Multi-Day Time Swarm Dock (Lazy, replaces PlaybackDock in 'swarm' mode) */}
       {!hudHidden && !renderStudioOpen && swarmModeActive && (
-        <TimeSwarmDock
-          stagedSwarm={stagedSwarm}
-          isLoading={swarmLoading}
-          allDays={visibleDays}
-          preset={swarmPreset}
-          selectedDayIds={swarmSelectedDayIds}
-          onSelectPreset={(p) => setSwarmPreset(p)}
-          onApplyCustomDays={handleApplyCustomSwarmDays}
-          clockSec={swarmClockSec}
-          movingDayIds={swarmMovingDayIds}
-          isPlaying={swarmPlaying}
-          onTogglePlay={() => setSwarmPlaying((p) => !p)}
-          onScrubClockSec={handleScrubSwarmClock}
-          speedPreset={swarmSpeedPreset}
-          onSelectSpeedPreset={setSwarmSpeedPreset}
-          focusedDayId={swarmFocusedDayId}
-          onToggleFocusDay={handleToggleSwarmFocusDay}
-          units={effectiveSettings.units}
-          onExit={handleExitSwarmMode}
-          sidebarOpen={sidebarOpen}
-        />
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <TimeSwarmDock
+            key="dock-swarm"
+            stagedSwarm={stagedSwarm}
+            isLoading={swarmLoading}
+            allDays={visibleDays}
+            preset={swarmPreset}
+            selectedDayIds={swarmSelectedDayIds}
+            onSelectPreset={(p) => setSwarmPreset(p)}
+            onApplyCustomDays={handleApplyCustomSwarmDays}
+            clockSec={swarmClockSec}
+            movingDayIds={swarmMovingDayIds}
+            isPlaying={swarmPlaying}
+            onTogglePlay={() => setSwarmPlaying((p) => !p)}
+            onScrubClockSec={handleScrubSwarmClock}
+            speedPreset={swarmSpeedPreset}
+            onSelectSpeedPreset={setSwarmSpeedPreset}
+            focusedDayId={swarmFocusedDayId}
+            onToggleFocusDay={handleToggleSwarmFocusDay}
+            units={effectiveSettings.units}
+            onExit={handleExitSwarmMode}
+            sidebarOpen={sidebarOpen}
+          />
+        </Suspense>
       )}
 
-      {/* Minimal Live Split-Screen Wipe Dock (Replaces PlaybackDock ONLY in 'split' mode) */}
+      {/* Minimal Live Split-Screen Wipe Dock (Lazy, replaces PlaybackDock in 'split' mode) */}
       {!hudHidden && !renderStudioOpen && splitModeActive && (
-        <SplitWipeDock
-          compareMode={splitCompareMode}
-          onChangeCompareMode={(m) => {
-            setSplitCompareMode(m);
-            setSplitFitSeq((s) => s + 1);
-          }}
-          leftStyle={splitLeftStyle}
-          rightStyle={splitRightStyle}
-          onChangeLeftStyle={setSplitLeftStyle}
-          onChangeRightStyle={setSplitRightStyle}
-          onSwapStyles={handleSwapSplitStyles}
-          eraResolution={splitEraResolution}
-          erasLoading={splitErasLoading}
-          onSelectLeftYear={setSplitLeftYear}
-          onSelectRightYear={setSplitRightYear}
-          allDays={visibleDays}
-          leftDay={activeTrip}
-          rightDay={splitRightTrip}
-          rightDayLoading={splitRightDayLoading}
-          onSelectRightDayId={setSplitRightDayId}
-          onRecenterSplit={handleRecenterSplit}
-          units={effectiveSettings.units}
-          onExit={handleExitSplitMode}
-          sidebarOpen={sidebarOpen}
-        />
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <SplitWipeDock
+            key="dock-split"
+            compareMode={splitCompareMode}
+            onChangeCompareMode={(m) => {
+              setSplitCompareMode(m);
+              setSplitFitSeq((s) => s + 1);
+            }}
+            leftStyle={splitLeftStyle}
+            rightStyle={splitRightStyle}
+            onChangeLeftStyle={setSplitLeftStyle}
+            onChangeRightStyle={setSplitRightStyle}
+            onSwapStyles={handleSwapSplitStyles}
+            eraResolution={splitEraResolution}
+            erasLoading={splitErasLoading}
+            onSelectLeftYear={setSplitLeftYear}
+            onSelectRightYear={setSplitRightYear}
+            allDays={visibleDays}
+            leftDay={activeTrip}
+            rightDay={splitRightTrip}
+            rightDayLoading={splitRightDayLoading}
+            onSelectRightDayId={setSplitRightDayId}
+            onRecenterSplit={handleRecenterSplit}
+            units={effectiveSettings.units}
+            onExit={handleExitSplitMode}
+            sidebarOpen={sidebarOpen}
+          />
+        </Suspense>
       )}
 
-      {/* Calm, Focused Bottom Media Playback Dock */}
+      {/* Calm, Focused Bottom Media Playback Dock (Subscribes directly to playbackStore) */}
       {!hudHidden &&
         !renderStudioOpen &&
         !cityVeinsActive &&
         !globeModeActive &&
         !swarmModeActive &&
         !splitModeActive && (
-        <PlaybackDock
-          trip={activeTrip}
-          frame={frame}
-          sidebarOpen={sidebarOpen}
-          units={effectiveSettings.units}
-          accentTheme={effectiveSettings.accentTheme}
-          onTogglePlay={handleTogglePlay}
-          onSeekProgress={handleSeekProgress}
-          onSeekStoryProgress={handleSeekStoryProgress}
-          onStepSegment={handleStepSegment}
-          onStepTrip={handleStepTrip}
-          onSelectSpeed={handleSelectSpeed}
-          smartPacing={settings.smartPacing}
-          onToggleSmartPacing={() =>
-            handleUpdateSettings({ smartPacing: !settings.smartPacing })
-          }
-          timelineScaleMode={settings.timelineScaleMode ?? 'story'}
-          onChangeTimelineScaleMode={(mode) =>
-            handleUpdateSettings({ timelineScaleMode: mode })
-          }
-          onToggleLoop={handleToggleLoop}
-          isDetachedCamera={cameraMode === 'FREE'}
-          onRecenterCamera={handleRecenterCamera}
-          directorEnabled={directorEnabled}
-          directorKeyframes={directorKeyframes}
-          onToggleDirector={handleToggleDirector}
-          onAddKeyframe={handleAddKeyframe}
-          onAutoDirector={handleAutoDirector}
-          onUpdateKeyframeAngle={handleUpdateKeyframeAngle}
-          onToggleKeyframeOrbit={handleToggleKeyframeOrbit}
-          onDeleteKeyframe={handleDeleteKeyframe}
-          onJumpToKeyframe={handleJumpToKeyframe}
-        />
+          <PlaybackDock
+            key="dock-day"
+            trip={activeTrip}
+            sidebarOpen={sidebarOpen}
+            units={effectiveSettings.units}
+            accentTheme={effectiveSettings.accentTheme}
+            onTogglePlay={handleTogglePlay}
+            onSeekProgress={handleSeekProgress}
+            onSeekStoryProgress={handleSeekStoryProgress}
+            onStepSegment={handleStepSegment}
+            onStepTrip={handleStepTrip}
+            onSelectSpeed={handleSelectSpeed}
+            smartPacing={settings.smartPacing}
+            onToggleSmartPacing={() =>
+              handleUpdateSettings({ smartPacing: !settings.smartPacing })
+            }
+            timelineScaleMode={settings.timelineScaleMode ?? 'story'}
+            onChangeTimelineScaleMode={(mode) =>
+              handleUpdateSettings({ timelineScaleMode: mode })
+            }
+            onToggleLoop={handleToggleLoop}
+            isDetachedCamera={cameraMode === 'FREE'}
+            onRecenterCamera={handleRecenterCamera}
+            directorEnabled={directorEnabled}
+            directorKeyframes={directorKeyframes}
+            onToggleDirector={handleToggleDirector}
+            onAddKeyframe={handleAddKeyframe}
+            onAutoDirector={handleAutoDirector}
+            onUpdateKeyframeAngle={handleUpdateKeyframeAngle}
+            onToggleKeyframeOrbit={handleToggleKeyframeOrbit}
+            onDeleteKeyframe={handleDeleteKeyframe}
+            onJumpToKeyframe={handleJumpToKeyframe}
+            onPopoverOpenChange={setPlaybackPopoverOpen}
+            closePopoverNonce={closePlaybackPopoverNonce}
+          />
+        )}
+
+      {/* Settings Modal (Lazy-mounted ONLY when open) */}
+      {isSettingsOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <SettingsModal
+            isOpen={true}
+            onClose={() => setIsSettingsOpen(false)}
+            settings={settings}
+            onUpdateSettings={handleUpdateSettings}
+            deletedDayCount={userDaysMeta.deletedDayIds.length}
+            onRestoreDeletedDays={handleRestoreDeletedDays}
+            savedFileName={cachedFileName}
+            savedFormat={savedFormat}
+            savedFileSizeBytes={savedFileSizeBytes}
+            hasCompiledArchiveReady={Boolean(compiledArchiveResult)}
+            isExportingArchive={isExportingArchive}
+            onOpenOptimizerStudio={() => {
+              clearCompiledResult();
+              setShowLaunchHub(true);
+            }}
+            onUpgradeCachedTimeline={() => void handleUpgradeCachedTimeline()}
+            onExportChronoMapArchive={() => void handleSaveChronoMapFile()}
+            onPreviewOpenChange={setSettingPreviewOpen}
+            closePreviewNonce={closeSettingPreviewNonce}
+          />
+        </Suspense>
       )}
 
-      {/* Settings Modal (General + Graphics + Sounds Tabs) */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        deletedDayCount={userDaysMeta.deletedDayIds.length}
-        onRestoreDeletedDays={handleRestoreDeletedDays}
-        savedFileName={cachedFileName}
-        savedFormat={savedFormat}
-        savedFileSizeBytes={savedFileSizeBytes}
-        hasCompiledArchiveReady={Boolean(compiledArchiveResult)}
-        isExportingArchive={isExportingArchive}
-        onOpenOptimizerStudio={() => {
-          clearCompiledResult();
-          setShowLaunchHub(true);
-        }}
-        onUpgradeCachedTimeline={() => void handleUpgradeCachedTimeline()}
-        onExportChronoMapArchive={() => void handleSaveChronoMapFile()}
-      />
+      {/* Lifetime Stats & All-Time Heatmap Modal (Lazy-mounted ONLY when open) */}
+      {isStatsOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <StatsModal
+            isOpen={true}
+            onClose={() => setIsStatsOpen(false)}
+            stats={summaryIndex?.lifetimeStats ?? null}
+            units={effectiveSettings.units}
+            accentTheme={effectiveSettings.accentTheme}
+            showHeatmap={showHeatmap}
+            isLoadingHeatmap={isLoadingHeatmap}
+            onToggleHeatmap={() => void handleToggleHeatmap()}
+            nicknames={nicknames}
+            geocodeCache={geocodeCache}
+            onSaveNickname={handleSaveNickname}
+            onOpenYearInMotion={handleOpenYearInMotion}
+            onOpenPrintStudio={handleOpenPrintStudio}
+            onOpenMetroMap={handleOpenMetroMap}
+          />
+        </Suspense>
+      )}
 
-      {/* Lifetime Stats & All-Time Heatmap Modal */}
-      <StatsModal
-        isOpen={isStatsOpen}
-        onClose={() => setIsStatsOpen(false)}
-        stats={summaryIndex?.lifetimeStats ?? null}
-        units={effectiveSettings.units}
-        accentTheme={effectiveSettings.accentTheme}
-        showHeatmap={showHeatmap}
-        isLoadingHeatmap={isLoadingHeatmap}
-        onToggleHeatmap={() => void handleToggleHeatmap()}
-        nicknames={nicknames}
-        geocodeCache={geocodeCache}
-        onSaveNickname={handleSaveNickname}
-        onOpenYearInMotion={handleOpenYearInMotion}
-        onOpenPrintStudio={handleOpenPrintStudio}
-        onOpenMetroMap={handleOpenMetroMap}
-      />
+      {/* Personal Metro Map & Weekly Spatial Rhythm Studio (Lazy-mounted ONLY when open) */}
+      {metroMapOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <MetroMapModal
+            isOpen={true}
+            onClose={() => setMetroMapOpen(false)}
+            units={effectiveSettings.units}
+            customPlaces={metroCustomPlaces}
+            datasetVersion={metroDatasetVersion}
+            getMetroMap={getMetroMap}
+            onSelectDay={handleSelectMetroDay}
+            onNotify={pushToast}
+          />
+        </Suspense>
+      )}
 
-      {/* Personal Metro Map & Weekly Spatial Rhythm Studio (v4.4.0) */}
-      <MetroMapModal
-        isOpen={metroMapOpen}
-        onClose={() => setMetroMapOpen(false)}
-        units={effectiveSettings.units}
-        customPlaces={metroCustomPlaces}
-        datasetVersion={metroDatasetVersion}
-        getMetroMap={getMetroMap}
-        onSelectDay={handleSelectMetroDay}
-        onNotify={pushToast}
-      />
+      {/* Year-in-Motion 60s Hyperlapse Montage Modal (Lazy-mounted ONLY when open) */}
+      {yearInMotionOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <YearInMotionModal
+            isOpen={true}
+            onClose={() => setYearInMotionOpen(false)}
+            index={summaryIndex}
+            favoriteDayIds={userDaysMeta.favoriteDayIds}
+            units={effectiveSettings.units}
+            accentTheme={effectiveSettings.accentTheme}
+            mapStyle={effectiveSettings.mapStyle}
+            getTrip={getTrip}
+            onNotify={pushToast}
+          />
+        </Suspense>
+      )}
 
-      {/* Year-in-Motion 60s Hyperlapse Montage Modal */}
-      <YearInMotionModal
-        isOpen={yearInMotionOpen}
-        onClose={() => setYearInMotionOpen(false)}
-        index={summaryIndex}
-        favoriteDayIds={userDaysMeta.favoriteDayIds}
-        units={effectiveSettings.units}
-        accentTheme={effectiveSettings.accentTheme}
-        mapStyle={effectiveSettings.mapStyle}
-        getTrip={getTrip}
-        onNotify={pushToast}
-      />
+      {/* 4K Cartographic Print Studio Modal (Lazy-mounted ONLY when open) */}
+      {printStudioOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <PrintStudioModal
+            isOpen={true}
+            onClose={() => setPrintStudioOpen(false)}
+            activeTrip={activeTrip}
+            index={summaryIndex}
+            units={effectiveSettings.units}
+            accentTheme={effectiveSettings.accentTheme}
+            getTrip={getTrip}
+            onNotify={pushToast}
+          />
+        </Suspense>
+      )}
 
-      {/* 4K Cartographic Print Studio Modal */}
-      <PrintStudioModal
-        isOpen={printStudioOpen}
-        onClose={() => setPrintStudioOpen(false)}
-        activeTrip={activeTrip}
-        index={summaryIndex}
-        units={effectiveSettings.units}
-        accentTheme={effectiveSettings.accentTheme}
-        getTrip={getTrip}
-        onNotify={pushToast}
-      />
+      {/* Google Takeout Photo Co-Import & Burst-Moment Triage Modal (Lazy-mounted ONLY when open) */}
+      {isPhotoModalOpen && (
+        <Suspense fallback={<DelayedChunkFallback />}>
+          <PhotoImportModal
+            isOpen={true}
+            onClose={() => setIsPhotoModalOpen(false)}
+            accentTheme={effectiveSettings.accentTheme}
+            hasTimelineLoaded={Boolean(summaryIndex)}
+            activeDayId={activeTrip?.dateKey ?? null}
+            allPins={allPhotoPins}
+            dayCoverPhotoIds={dayCoverPhotoIds}
+            isImporting={isImportingPhotos}
+            importProgress={photoImportProgress}
+            lastSummary={lastPhotoImportSummary}
+            onImportTakeoutZip={(file, inc) =>
+              void handleImportTakeoutZip(file, inc)
+            }
+            onImportPhotoFiles={(files, inc) =>
+              void handleImportPhotoFiles(files, inc)
+            }
+            onCancelImport={cancelPhotoImport}
+            onUpdateStatus={handleUpdatePhotoStatus}
+            onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
+            onJumpToPhoto={(pin) => void handleJumpToPhoto(pin)}
+          />
+        </Suspense>
+      )}
 
-      {/* Google Takeout Photo Co-Import & Burst-Moment Triage Modal */}
-      <PhotoImportModal
-        isOpen={isPhotoModalOpen}
-        onClose={() => setIsPhotoModalOpen(false)}
-        accentTheme={effectiveSettings.accentTheme}
-        hasTimelineLoaded={Boolean(summaryIndex)}
-        activeDayId={activeTrip?.dateKey ?? null}
-        allPins={allPhotoPins}
-        dayCoverPhotoIds={dayCoverPhotoIds}
-        isImporting={isImportingPhotos}
-        importProgress={photoImportProgress}
-        lastSummary={lastPhotoImportSummary}
-        onImportTakeoutZip={(file, inc) =>
-          void handleImportTakeoutZip(file, inc)
-        }
-        onImportPhotoFiles={(files, inc) =>
-          void handleImportPhotoFiles(files, inc)
-        }
-        onCancelImport={cancelPhotoImport}
-        onUpdateStatus={handleUpdatePhotoStatus}
-        onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
-        onJumpToPhoto={(pin) => void handleJumpToPhoto(pin)}
-      />
-
-      {/* 3D Photo Memory Burst Gallery Lightbox */}
-      <PhotoMemoryLightbox
-        stack={lightboxStack}
-        accentTheme={effectiveSettings.accentTheme}
-        dayCoverPhotoIds={dayCoverPhotoIds}
-        onClose={() => setLightboxStack(null)}
-        onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
-        onUpdateStatus={handleUpdatePhotoStatus}
-        onSeekToPhoto={(pin) => void handleJumpToPhoto(pin)}
-      />
+      {/* 3D Photo Memory Burst Gallery Lightbox (Lazy-mounted ONLY when active) */}
+      {lightboxStack && (
+        <Suspense fallback={null}>
+          <PhotoMemoryLightbox
+            stack={lightboxStack}
+            accentTheme={effectiveSettings.accentTheme}
+            dayCoverPhotoIds={dayCoverPhotoIds}
+            onClose={() => setLightboxStack(null)}
+            onSetDayCover={(dayId, pinId) => void handleSetDayCover(dayId, pinId)}
+            onUpdateStatus={handleUpdatePhotoStatus}
+            onSeekToPhoto={(pin) => void handleJumpToPhoto(pin)}
+          />
+        </Suspense>
+      )}
 
       {/* Toast Notifications */}
       <ToastNotification toasts={toasts} onDismiss={dismissToast} />

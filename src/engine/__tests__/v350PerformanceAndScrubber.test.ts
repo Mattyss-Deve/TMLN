@@ -260,7 +260,7 @@ function buildMultiStopTrip(): Trip {
 
 describe('ChronoMap v3.5.0+ — Tile Cache Priority Ordering & 2,400 RAM LRU', () => {
   it('enforces priority order: Base Pyramid (z11-13, 3-tile margin) -> Start/End Destination 3-tile blocks -> Chronological Corridor', async () => {
-    expect(APP_VERSION).toBe('v4.5.0');
+    expect(APP_VERSION).toBe('v5.0.0');
     expect(MAX_RAM_TILE_ENTRIES).toBe(2400);
     expect(BASE_PYRAMID_MARGIN_TILES).toBe(3);
     expect(DESTINATION_ANCHOR_BUFFER_TILES).toBe(3);

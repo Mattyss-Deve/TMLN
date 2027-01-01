@@ -6,6 +6,8 @@ import type {
   Trip,
   UnitSystem,
 } from '../types/timeline';
+import { usePlaybackFrame } from '../engine/playbackStore';
+import { ICON_STROKE_WIDTH, SURFACE_TOKENS } from '../theme/designTokens';
 import { formatSplitDelta } from '../workers/corridorMatcher';
 import {
   formatClock,
@@ -15,7 +17,8 @@ import {
 
 interface TelemetryHUDProps {
   trip: Trip | null;
-  frame: TelemetryFrame | null;
+  /** Optional override frame (defaults to live zero-rerender `playbackStore`). */
+  frame?: TelemetryFrame | null;
   units: UnitSystem;
   ghostMode: GhostMode;
   staging: CorridorStagingState;
@@ -42,13 +45,12 @@ function formatCompactMonthDay(dateKey: string): string {
 
 /**
  * Ultra-Clean 3-Element Progressive-Disclosure Top Bar:
- * 1. Top-Left: Journey Pill ([List] Jan 5 · 15:04:28 + subtle live speed when moving)
- * 2. Top-Center: Contextual Status Only (hidden by default; shown ONLY for active Chrono-Ghost split or corridor staging)
- * 3. Top-Right: Two Clear Action Buttons (Layers + Studio/Menu) with 3s playback auto-dim
+ * Subscribes directly to `playbackStore` so live 20Hz clock & speed ticks
+ * never trigger root `App` or `MapCanvas` re-renders.
  */
 export function TelemetryHUD({
   trip,
-  frame,
+  frame: frameProp,
   units,
   ghostMode,
   staging,
@@ -65,6 +67,9 @@ export function TelemetryHUD({
   onOpenVisuals,
   onOpenTools,
 }: TelemetryHUDProps) {
+  const storeFrame = usePlaybackFrame();
+  const frame = frameProp !== undefined ? frameProp : storeFrame;
+
   const dateShort = trip ? formatCompactMonthDay(trip.dateKey) : 'Journeys';
   const clockStr = frame ? formatClock(frame.currentTimeMs) : null;
   const isMoving = Boolean(frame && frame.mode !== 'STILL' && frame.speedKmh >= 1.5);
@@ -76,49 +81,55 @@ export function TelemetryHUD({
 
   return (
     <div className="pt-2.5 flex items-center justify-between gap-2 min-w-0 select-none">
-      {/* 1. Top-Left — Journey Pill */}
+      {/* 1. Top-Left — Journey Pill (44px touch target) */}
       <button
         type="button"
         onClick={onOpenDaySelector}
-        className="pointer-events-auto h-10 px-3 rounded-[12px] flex items-center gap-2 text-left transition-colors hover:bg-[#181B20] active:scale-[0.98] min-w-0 max-w-[66vw] sm:max-w-[360px]"
+        className="pointer-events-auto h-11 px-3.5 rounded-[13px] flex items-center gap-2 text-left transition-all duration-100 hover:bg-[#181B20] active:scale-[0.97] min-w-0 max-w-[66vw] sm:max-w-[360px]"
         style={{
-          backgroundColor: 'rgba(17, 19, 23, 0.88)',
-          border: '1px solid rgba(255, 255, 255, 0.10)',
+          backgroundColor: SURFACE_TOKENS.hud,
+          border: `1px solid ${SURFACE_TOKENS.borderSubtle}`,
         }}
         title={
           isSpecialMode
-            ? 'Back to Single-Day Replay'
-            : 'Open Day & Journey Selector'
+            ? 'Back to day replay'
+            : 'Open day and journey selector'
         }
         aria-label={
           isSpecialMode
-            ? 'Back to Single-Day Replay'
-            : 'Open Day Selector'
+            ? 'Back to day replay'
+            : 'Open day selector'
         }
       >
         {isSpecialMode ? (
-          <ArrowLeft className="w-4 h-4 text-[#38BDF8] shrink-0" strokeWidth={1.5} />
+          <ArrowLeft
+            className="w-4 h-4 text-[#38BDF8] shrink-0"
+            strokeWidth={ICON_STROKE_WIDTH}
+          />
         ) : (
-          <List className="w-4 h-4 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
+          <List
+            className="w-4 h-4 text-[#8B92A0] shrink-0"
+            strokeWidth={ICON_STROKE_WIDTH}
+          />
         )}
         <span className="text-[13px] font-medium text-[#F4F5F7] truncate tabular-nums">
           {globeModeActive ? (
             <>
               <span>Earth Globe</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
-              <span className="text-[#9CA3AF]">Atlas</span>
+              <span className="text-[#8B92A0]">Atlas</span>
             </>
           ) : cityVeinsActive ? (
             <>
               <span>City Veins</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
-              <span className="text-[#9CA3AF]">{dateShort}</span>
+              <span className="text-[#8B92A0]">{dateShort}</span>
             </>
           ) : swarmModeActive ? (
             <>
               <span>Time Swarm</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
-              <span className="text-[#9CA3AF]">
+              <span className="text-[#8B92A0]">
                 {swarmDayCount > 0 ? `${swarmDayCount}d` : 'Multi-Day'}
               </span>
             </>
@@ -126,7 +137,7 @@ export function TelemetryHUD({
             <>
               <span>Split Wipe</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
-              <span className="text-[#9CA3AF]">{splitModeLabel}</span>
+              <span className="text-[#8B92A0]">{splitModeLabel}</span>
             </>
           ) : (
             <>
@@ -134,15 +145,15 @@ export function TelemetryHUD({
               {clockStr && (
                 <>
                   <span className="text-[#6B7280] mx-1.5">·</span>
-                  <span className="font-mono">{clockStr}</span>
+                  <span className="font-mono tabular-nums">{clockStr}</span>
                 </>
               )}
             </>
           )}
         </span>
         {!isSpecialMode && isMoving && frame && (
-          <span className="hidden xs:inline-flex sm:inline-flex items-baseline gap-0.5 text-[12px] text-[#9CA3AF] tabular-nums shrink-0 pl-1 border-l border-white/[0.10]">
-            <span className="font-mono text-[#D1D5DB]">
+          <span className="hidden xs:inline-flex sm:inline-flex items-baseline gap-0.5 text-[12px] text-[#8B92A0] tabular-nums shrink-0 pl-1.5 border-l border-white/[0.08]">
+            <span className="font-mono text-[#D1D5DB] tabular-nums">
               {formatSpeed(frame.speedKmh, units)}
             </span>
             <span className="text-[10px] text-[#6B7280]">
@@ -157,29 +168,29 @@ export function TelemetryHUD({
         <div className="pointer-events-none flex-1 flex justify-center min-w-0">
           {showStagingPill ? (
             <div
-              className="h-9 px-3 rounded-[10px] flex items-center gap-2 max-w-[210px]"
+              className="h-9 px-3 rounded-[11px] flex items-center gap-2 max-w-[210px]"
               style={{
-                backgroundColor: 'rgba(17, 19, 23, 0.90)',
-                border: '1px solid rgba(255, 255, 255, 0.10)',
+                backgroundColor: SURFACE_TOKENS.dock,
+                border: `1px solid ${SURFACE_TOKENS.borderSubtle}`,
               }}
             >
               <Loader2
                 className="w-3.5 h-3.5 animate-spin text-[#38BDF8] shrink-0"
-                strokeWidth={1.5}
+                strokeWidth={ICON_STROKE_WIDTH}
               />
               <span className="text-[12px] text-[#D1D5DB] truncate">
                 {staging.label || 'Staging'}
               </span>
-              <span className="text-[11px] font-mono tabular-nums text-[#9CA3AF] shrink-0">
+              <span className="text-[11px] font-mono tabular-nums text-[#8B92A0] shrink-0">
                 {Math.round(staging.percent)}%
               </span>
             </div>
           ) : showGhostPill && frame ? (
             <div
-              className="h-9 px-3 rounded-[10px] flex items-center gap-2 shrink-0"
+              className="h-9 px-3 rounded-[11px] flex items-center gap-2 shrink-0"
               style={{
-                backgroundColor: 'rgba(17, 19, 23, 0.90)',
-                border: '1px solid rgba(255, 255, 255, 0.10)',
+                backgroundColor: SURFACE_TOKENS.dock,
+                border: `1px solid ${SURFACE_TOKENS.borderSubtle}`,
               }}
               title={
                 frame.ghostDeltaSeconds <= 0
@@ -187,7 +198,10 @@ export function TelemetryHUD({
                   : 'Behind Chrono-Ghost pace'
               }
             >
-              <Ghost className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" strokeWidth={1.5} />
+              <Ghost
+                className="w-3.5 h-3.5 text-[#8B92A0] shrink-0"
+                strokeWidth={ICON_STROKE_WIDTH}
+              />
               <span
                 className={`text-[13px] font-mono font-semibold tabular-nums ${
                   frame.ghostDeltaSeconds <= 0
@@ -202,47 +216,49 @@ export function TelemetryHUD({
         </div>
       )}
 
-      {/* 3. Top-Right — Two Clear Action Buttons (Layers & Studio Menu) with Auto-Dim */}
+      {/* 3. Top-Right — Two Clear 44px Action Buttons (Layers & Studio Menu) with Auto-Dim */}
       <div
-        className="pointer-events-auto flex items-center gap-2 shrink-0 transition-opacity duration-300"
+        className="pointer-events-auto flex items-center gap-2 shrink-0 transition-opacity duration-200"
         style={{ opacity: controlsDimmed ? 0.55 : 1 }}
       >
         <button
           type="button"
           onClick={onOpenVisuals}
-          className="w-10 h-10 rounded-[12px] flex items-center justify-center transition-colors hover:bg-[#181B20] active:scale-[0.97]"
+          className="w-11 h-11 rounded-[13px] flex items-center justify-center transition-all duration-100 hover:bg-[#181B20] active:scale-[0.97]"
           style={{
             backgroundColor: visualsOpen
-              ? '#21252C'
-              : 'rgba(17, 19, 23, 0.88)',
+              ? SURFACE_TOKENS.segmentedActive
+              : SURFACE_TOKENS.hud,
             border: visualsOpen
-              ? '1px solid rgba(56, 189, 248, 0.50)'
-              : '1px solid rgba(255, 255, 255, 0.10)',
+              ? '1px solid rgba(56, 189, 248, 0.45)'
+              : `1px solid ${SURFACE_TOKENS.borderSubtle}`,
             color: visualsOpen ? '#38BDF8' : '#F4F5F7',
           }}
-          title="Map Layers & Visuals"
-          aria-label="Map Layers and Visuals"
+          title="Map visuals"
+          aria-label="Map layers and visuals"
           aria-expanded={visualsOpen}
         >
-          <Layers className="w-4 h-4" strokeWidth={1.5} />
+          <Layers className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
         </button>
 
         <button
           type="button"
           onClick={onOpenTools}
-          className="w-10 h-10 rounded-[12px] flex items-center justify-center transition-colors hover:bg-[#181B20] active:scale-[0.97]"
+          className="w-11 h-11 rounded-[13px] flex items-center justify-center transition-all duration-100 hover:bg-[#181B20] active:scale-[0.97]"
           style={{
-            backgroundColor: toolsOpen ? '#21252C' : 'rgba(17, 19, 23, 0.88)',
+            backgroundColor: toolsOpen
+              ? SURFACE_TOKENS.segmentedActive
+              : SURFACE_TOKENS.hud,
             border: toolsOpen
-              ? '1px solid rgba(56, 189, 248, 0.50)'
-              : '1px solid rgba(255, 255, 255, 0.10)',
+              ? '1px solid rgba(56, 189, 248, 0.45)'
+              : `1px solid ${SURFACE_TOKENS.borderSubtle}`,
             color: toolsOpen ? '#38BDF8' : '#F4F5F7',
           }}
-          title="Studio & Tools"
-          aria-label="Open Studio and Tools Menu"
+          title="Studio and tools"
+          aria-label="Open studio and tools menu"
           aria-expanded={toolsOpen}
         >
-          <LayoutGrid className="w-4 h-4" strokeWidth={1.5} />
+          <LayoutGrid className="w-4 h-4" strokeWidth={ICON_STROKE_WIDTH} />
         </button>
       </div>
     </div>

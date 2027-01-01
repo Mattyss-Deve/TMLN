@@ -228,8 +228,8 @@ export function LaunchScreen({
                   {APP_VERSION}
                 </span>
               </div>
-              <p className="text-[14px] text-[#9CA3AF] leading-relaxed">
-                Your Google Timeline, reimagined in 3D.
+              <p className="text-[14px] text-[#8B92A0] leading-relaxed">
+                Your journeys, mapped.
               </p>
             </div>
           </header>
@@ -294,7 +294,7 @@ export function LaunchScreen({
                 type="button"
                 disabled={anyBusy}
                 onClick={onResumeSaved}
-                className="w-full text-left group rounded-[14px] bg-[#111317] hover:bg-[#181B20] p-4 border border-white/[0.12] transition-colors disabled:opacity-50"
+                className="w-full text-left group rounded-[16px] bg-[#111317] hover:bg-[#181B20] p-4 border border-white/[0.10] transition-all duration-100 active:scale-[0.98] disabled:opacity-50"
               >
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5 min-w-0">
@@ -348,25 +348,25 @@ export function LaunchScreen({
                 type="button"
                 disabled={anyBusy}
                 onClick={onLaunchPragueDemo}
-                className="w-full text-left group rounded-[14px] bg-[#111317] hover:bg-[#181B20] p-4 border border-white/[0.08] transition-colors disabled:opacity-50"
+                className="w-full text-left group rounded-[16px] bg-[#111317] hover:bg-[#181B20] p-4 border border-white/[0.08] transition-all duration-100 active:scale-[0.98] disabled:opacity-50"
               >
                 <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-10 h-10 rounded-[10px] bg-[#181B20] border border-white/[0.08] flex items-center justify-center shrink-0">
-                      <MapPin className="w-4 h-4 text-[#9CA3AF]" strokeWidth={1.5} />
+                    <div className="w-10 h-10 rounded-[10px] bg-[#181B20] border border-white/[0.07] flex items-center justify-center shrink-0">
+                      <MapPin className="w-4 h-4 text-[#8B92A0]" strokeWidth={1.6} />
                     </div>
                     <div className="min-w-0 space-y-0.5">
                       <div className="text-[14px] font-medium text-[#F4F5F7] leading-snug">
                         Explore Demo
                       </div>
-                      <div className="text-[12px] text-[#9CA3AF] truncate">
-                        Preview sample 3D Prague journey
+                      <div className="text-[12px] text-[#8B92A0] truncate">
+                        Sample Prague day in 3D
                       </div>
                     </div>
                   </div>
                   <ArrowRight
                     className="w-4 h-4 text-[#6B7280] group-hover:text-[#F4F5F7] shrink-0 transition-colors"
-                    strokeWidth={1.5}
+                    strokeWidth={1.6}
                   />
                 </div>
               </button>
@@ -376,7 +376,7 @@ export function LaunchScreen({
           {/* Quiet Privacy Footer */}
           <footer className="pt-2 text-center">
             <p className="text-[12px] text-[#6B7280]">
-              100% private · Runs offline on your device
+              Private by design · Runs offline on device
             </p>
           </footer>
         </div>

@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { AnimationController } from '../engine/animationController';
+import { usePlaybackFrame } from '../engine/playbackStore';
 import type {
   AccentThemeId,
   FlightArcSegment,
@@ -13,7 +14,7 @@ import { ACCENT_THEMES } from '../utils/settings';
 interface CockpitHUDProps {
   controller: AnimationController;
   trip: Trip | null;
-  frame: TelemetryFrame | null;
+  frame?: TelemetryFrame | null;
   units: UnitSystem;
   accentTheme: AccentThemeId;
   sidebarOpen: boolean;
@@ -180,12 +181,14 @@ function buildTerrainCrossSection(
 export function CockpitHUD({
   controller,
   trip,
-  frame,
+  frame: frameProp,
   units,
   accentTheme,
   sidebarOpen,
   visible,
 }: CockpitHUDProps) {
+  const storeFrame = usePlaybackFrame();
+  const frame = frameProp !== undefined ? frameProp : storeFrame;
   const elevations = controller.getElevationProfile();
   const flightArcs = controller.getFlightArcs();
 

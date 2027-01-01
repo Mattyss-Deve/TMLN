@@ -16,23 +16,50 @@ import {
   MODE_INDEX_TO_MODE,
 } from '../utils/chronomapFormat';
 import { MODE_COLORS } from '../utils/geo';
-import {
-  buildCityVeinsFromBinaryArchive,
-  buildCityVeinsFromTrips,
-  clearCityVeinsCache,
-} from './cityVeinsBuilder';
-import {
-  buildGlobeAtlasFromBinaryArchive,
-  buildGlobeAtlasFromTrips,
-  clearGlobeAtlasCache,
-} from './globeAtlasBuilder';
-import {
-  buildPersonalMetroMap,
-  buildPersonalMetroMapFromBinaryArchive,
-  clearMetroMapCache,
-} from './metroMapBuilder';
 import { matchRecurringCorridors } from './corridorMatcher';
 import { parseTimelineText } from './timelineParser';
+
+// Lazy on-demand spatial builders (only loaded when the user invokes that mode)
+type CityVeinsMod = typeof import('./cityVeinsBuilder');
+type GlobeAtlasMod = typeof import('./globeAtlasBuilder');
+type MetroMapMod = typeof import('./metroMapBuilder');
+
+let cityVeinsModPromise: Promise<CityVeinsMod> | null = null;
+let globeAtlasModPromise: Promise<GlobeAtlasMod> | null = null;
+let metroMapModPromise: Promise<MetroMapMod> | null = null;
+
+function loadCityVeinsBuilder(): Promise<CityVeinsMod> {
+  if (!cityVeinsModPromise) {
+    cityVeinsModPromise = import('./cityVeinsBuilder');
+  }
+  return cityVeinsModPromise;
+}
+
+function loadGlobeAtlasBuilder(): Promise<GlobeAtlasMod> {
+  if (!globeAtlasModPromise) {
+    globeAtlasModPromise = import('./globeAtlasBuilder');
+  }
+  return globeAtlasModPromise;
+}
+
+function loadMetroMapBuilder(): Promise<MetroMapMod> {
+  if (!metroMapModPromise) {
+    metroMapModPromise = import('./metroMapBuilder');
+  }
+  return metroMapModPromise;
+}
+
+function clearLoadedSpatialBuilderCaches(): void {
+  if (cityVeinsModPromise) {
+    void cityVeinsModPromise.then((m) => m.clearCityVeinsCache());
+  }
+  if (globeAtlasModPromise) {
+    void globeAtlasModPromise.then((m) => m.clearGlobeAtlasCache());
+  }
+  if (metroMapModPromise) {
+    void metroMapModPromise.then((m) => m.clearMetroMapCache());
+  }
+}
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -292,9 +319,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       journeyTripCache = new Map();
       cachedHeatmapGeoJson = { type: 'FeatureCollection', features: [] };
       datasetRevision++;
-      clearCityVeinsCache();
-      clearGlobeAtlasCache();
-      clearMetroMapCache();
+      clearLoadedSpatialBuilderCaches();
 
       const index = archive.buildSummaryIndex();
       const firstDateKey = archive.toc[0]?.dateKey ?? null;
@@ -451,6 +476,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (req.type === 'GET_CITY_VEINS') {
     const datasetKey = `ds-${datasetRevision}`;
+    const { buildCityVeinsFromBinaryArchive, buildCityVeinsFromTrips } =
+      await loadCityVeinsBuilder();
     const network = activeBinaryArchive
       ? buildCityVeinsFromBinaryArchive(activeBinaryArchive, {
           datasetKey,
@@ -475,6 +502,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (req.type === 'GET_GLOBE_ATLAS') {
     const datasetKey = `ds-${datasetRevision}`;
+    const { buildGlobeAtlasFromBinaryArchive, buildGlobeAtlasFromTrips } =
+      await loadGlobeAtlasBuilder();
     const atlas = activeBinaryArchive
       ? buildGlobeAtlasFromBinaryArchive(activeBinaryArchive, {
           datasetKey,
@@ -495,6 +524,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (req.type === 'GET_METRO_MAP') {
     const datasetKey = `ds-${datasetRevision}`;
+    const { buildPersonalMetroMap, buildPersonalMetroMapFromBinaryArchive } =
+      await loadMetroMapBuilder();
     const metroMap = activeBinaryArchive
       ? buildPersonalMetroMapFromBinaryArchive(
           activeBinaryArchive,
@@ -630,8 +661,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           journeyTripCache = new Map();
           cachedHeatmapGeoJson = { type: 'FeatureCollection', features: [] };
           datasetRevision++;
-          clearCityVeinsCache();
-          clearGlobeAtlasCache();
+          clearLoadedSpatialBuilderCaches();
 
           const index = archive.buildSummaryIndex();
           const firstDateKey = archive.toc[0]?.dateKey ?? null;
@@ -665,8 +695,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     journeyTripCache = new Map(result.trips.map((t) => [t.id, t]));
     cachedHeatmapGeoJson = result.heatmapGeoJson;
     datasetRevision++;
-    clearCityVeinsCache();
-    clearGlobeAtlasCache();
+    clearLoadedSpatialBuilderCaches();
 
     const initialViewMode: TimelineViewMode =
       result.dayTrips.length > 0 ? 'DAY' : 'JOURNEY';
