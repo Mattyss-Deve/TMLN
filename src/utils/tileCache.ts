@@ -1937,3 +1937,138 @@ export async function precacheGlobeOverviewTiles(
     skipped: false,
   };
 }
+
+/**
+ * Pre-warms `z = 11..13` overview tiles covering `bounds` into L1 `RAM_TILE_LRU`
+ * + L2 `CacheStorage` for instant zero-pop-in city overview framing (e.g. Time Swarm).
+ */
+export async function precacheBoundsOverviewTiles(
+  bounds: [[number, number], [number, number]],
+  options: PrecacheGlobeOverviewOptions & {
+    zoomLevels?: number[];
+    marginTiles?: number;
+  } = {}
+): Promise<{
+  total: number;
+  cachedHits: number;
+  downloaded: number;
+}> {
+  const fetchFn =
+    options.fetchFn ??
+    (typeof window !== 'undefined' && typeof window.fetch === 'function'
+      ? window.fetch.bind(window)
+      : fetch);
+  const cacheStorage =
+    options.cacheStorage ??
+    (typeof window !== 'undefined' && 'caches' in window ? window.caches : undefined);
+  const ramCache = options.ramCache ?? RAM_TILE_LRU;
+  const maxRamEntries = options.maxRamEntries ?? MAX_RAM_TILE_ENTRIES;
+  const mapStyle = options.mapStyle ?? 'DARK';
+
+  if (options.signal?.aborted) {
+    return { total: 0, cachedHits: 0, downloaded: 0 };
+  }
+
+  let resolvedLiveTemplates = options.liveTemplates;
+  if (options.map && (!resolvedLiveTemplates || resolvedLiveTemplates.length === 0)) {
+    resolvedLiveTemplates = extractLiveStyleTileTemplates(options.map);
+  }
+
+  const effectiveSources =
+    options.map?.getStyle?.()?.sources as Record<string, unknown> | undefined;
+
+  const templates = await resolveStyleTileTemplates(
+    mapStyle,
+    effectiveSources,
+    fetchFn,
+    options.signal,
+    resolvedLiveTemplates
+  );
+
+  if (templates.length === 0 || options.signal?.aborted) {
+    return { total: 0, cachedHits: 0, downloaded: 0 };
+  }
+
+  const coords = computeBoundsTileCoords(
+    bounds,
+    options.zoomLevels ?? [11, 12, 13],
+    options.marginTiles ?? 1,
+    120
+  );
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (let t = 0; t < coords.length; t++) {
+    for (let s = 0; s < templates.length; s++) {
+      const u = formatTileUrl(templates[s], coords[t]);
+      if (!seen.has(u)) {
+        seen.add(u);
+        urls.push(u);
+      }
+    }
+  }
+
+  if (urls.length === 0) {
+    return { total: 0, cachedHits: 0, downloaded: 0 };
+  }
+
+  const cache = cacheStorage
+    ? await cacheStorage.open(TILE_CACHE_NAME).catch(() => null)
+    : null;
+
+  let cachedHits = 0;
+  let downloaded = 0;
+  let cursor = 0;
+  const workerCount = Math.min(Math.max(1, options.concurrency ?? 8), urls.length);
+
+  const worker = async () => {
+    while (!options.signal?.aborted) {
+      const idx = cursor++;
+      if (idx >= urls.length) return;
+      const url = urls[idx];
+      try {
+        if (ramCache.has(url)) {
+          getRamTile(url, ramCache);
+          cachedHits += 1;
+          continue;
+        }
+        if (cache) {
+          const hit = await cache.match(url).catch(() => undefined);
+          if (hit) {
+            const buf = await hit.arrayBuffer();
+            if (buf.byteLength > 0) {
+              setRamTile(url, buf, maxRamEntries, ramCache);
+              cachedHits += 1;
+              continue;
+            }
+          }
+        }
+        const res = await fetchFn(url, { signal: options.signal });
+        if (res && res.ok && res.status !== 204) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > 0) {
+            setRamTile(url, buf, maxRamEntries, ramCache);
+            if (cache) {
+              const headers = new Headers();
+              const cc = res.headers?.get?.('cache-control');
+              if (cc) headers.set('cache-control', cc);
+              void cache
+                .put(url, new Response(buf.slice(0), { status: res.status, headers }))
+                .catch(() => {});
+            }
+            downloaded += 1;
+          }
+        }
+      } catch {
+        // Non-critical overview tile pre-warm error
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  return {
+    total: urls.length,
+    cachedHits,
+    downloaded,
+  };
+}

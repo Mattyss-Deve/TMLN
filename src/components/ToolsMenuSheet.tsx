@@ -10,10 +10,12 @@ import {
   Globe,
   Home,
   Image as ImageIcon,
+  Layers2,
   LayoutGrid,
   Loader2,
   Settings,
   Sparkles,
+  SplitSquareHorizontal,
   Waypoints,
   X,
 } from 'lucide-react';
@@ -21,6 +23,8 @@ import {
 export type ToolsMenuActionId =
   | 'EARTH_GLOBE'
   | 'CITY_VEINS'
+  | 'TIME_SWARM'
+  | 'SPLIT_WIPE'
   | 'LIFE_METRO_MAP'
   | 'RENDER_STUDIO'
   | 'YEAR_IN_MOTION'
@@ -49,6 +53,16 @@ export const PRIMARY_TOOLS_ITEMS: readonly ToolsMenuItemMeta[] = [
     id: 'CITY_VEINS',
     title: 'City Veins',
     subtitle: 'All-time arterial flow & 24h life heartbeat',
+  },
+  {
+    id: 'TIME_SWARM',
+    title: 'Multi-Day Time Swarm',
+    subtitle: 'Replay 2–7 days together on one shared clock',
+  },
+  {
+    id: 'SPLIT_WIPE',
+    title: 'Split-Screen Wipe',
+    subtitle: 'Swipe between map styles, eras, or days',
   },
   {
     id: 'LIFE_METRO_MAP',
@@ -105,6 +119,10 @@ function ToolRowIcon({ id }: { id: ToolsMenuActionId }) {
       return <Globe className={cls} strokeWidth={1.5} />;
     case 'CITY_VEINS':
       return <Activity className={cls} strokeWidth={1.5} />;
+    case 'TIME_SWARM':
+      return <Layers2 className={cls} strokeWidth={1.5} />;
+    case 'SPLIT_WIPE':
+      return <SplitSquareHorizontal className={cls} strokeWidth={1.5} />;
     case 'LIFE_METRO_MAP':
       return <Waypoints className={cls} strokeWidth={1.5} />;
     case 'RENDER_STUDIO':

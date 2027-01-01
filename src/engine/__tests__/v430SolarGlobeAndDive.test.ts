@@ -106,7 +106,7 @@ function makeTrip(params: {
 
 describe('ChronoMap v4.3.0 — Antimeridian-Proof Solar Terminator (`solarTerminator`)', () => {
   it('computes accurate subsolar declination & longitude bounds across solstices & equinoxes with zero NaN', () => {
-    expect(APP_VERSION).toBe('v4.4.0');
+    expect(APP_VERSION).toBe('v4.5.0');
     expect(DEFAULT_SETTINGS.globeProjection).toBe(true);
 
     const testDates = [

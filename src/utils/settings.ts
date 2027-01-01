@@ -10,7 +10,7 @@ import type {
   SoundSettings,
 } from '../types/timeline';
 
-export const APP_VERSION = 'v4.4.0';
+export const APP_VERSION = 'v4.5.0';
 export const DEFAULT_COCKPIT_HUD_ENABLED = false;
 export const DEFAULT_BUILDING_3D_MIN_ZOOM = 13.4;
 export const BUILDING_3D_SOURCE_MINZOOM = 13.0;

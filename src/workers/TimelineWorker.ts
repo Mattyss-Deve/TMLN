@@ -217,11 +217,12 @@ export class TimelineWorkerClient {
 
   public getCityVeins(
     timeframe: CityVeinsTimeframe,
-    modeFilter: CityVeinsModeFilter
+    modeFilter: CityVeinsModeFilter,
+    dateRange?: [string, string]
   ): Promise<CityVeinsNetworkResult> {
     const id = this.nextRequestId++;
     return this.dispatch<CityVeinsNetworkResult>(
-      { id, type: 'GET_CITY_VEINS', timeframe, modeFilter },
+      { id, type: 'GET_CITY_VEINS', timeframe, modeFilter, dateRange },
       'GET_CITY_VEINS'
     );
   }
@@ -408,10 +409,11 @@ export function useTimelineWorker() {
   const getCityVeins = useCallback(
     async (
       timeframe: CityVeinsTimeframe,
-      modeFilter: CityVeinsModeFilter
+      modeFilter: CityVeinsModeFilter,
+      dateRange?: [string, string]
     ): Promise<CityVeinsNetworkResult | null> => {
       if (!clientRef.current) return null;
-      return clientRef.current.getCityVeins(timeframe, modeFilter);
+      return clientRef.current.getCityVeins(timeframe, modeFilter, dateRange);
     },
     []
   );

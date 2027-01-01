@@ -64,6 +64,7 @@ export interface CityVeinsBuildOptions {
   datasetKey?: string;
   timeframe?: CityVeinsTimeframe;
   modeFilter?: CityVeinsModeFilter;
+  dateRange?: [string, string];
   maxEdges?: number;
   maxHubs?: number;
   maxPulses?: number;
@@ -78,9 +79,11 @@ export function clearCityVeinsCache(): void {
 export function getCityVeinsCacheKey(
   datasetKey: string,
   timeframe: CityVeinsTimeframe,
-  modeFilter: CityVeinsModeFilter
+  modeFilter: CityVeinsModeFilter,
+  dateRange?: [string, string]
 ): string {
-  return `${datasetKey}|${timeframe}|${modeFilter}`;
+  const rangePart = dateRange ? `|${dateRange[0]}..${dateRange[1]}` : '';
+  return `${datasetKey}|${timeframe}|${modeFilter}${rangePart}`;
 }
 
 /**
@@ -428,21 +431,28 @@ class CityVeinsAccumulator {
 
   private readonly timeframe: CityVeinsTimeframe;
   private readonly modeFilter: CityVeinsModeFilter;
+  private readonly dateRange?: [string, string];
   private readonly maxEdges: number;
   private readonly maxHubs: number;
   private readonly maxPulses: number;
   private readonly cacheKey: string;
 
-  constructor(options: Required<CityVeinsBuildOptions>) {
+  constructor(
+    options: Omit<Required<CityVeinsBuildOptions>, 'dateRange'> & {
+      dateRange?: [string, string];
+    }
+  ) {
     this.timeframe = options.timeframe;
     this.modeFilter = options.modeFilter;
+    this.dateRange = options.dateRange;
     this.maxEdges = options.maxEdges;
     this.maxHubs = options.maxHubs;
     this.maxPulses = options.maxPulses;
     this.cacheKey = getCityVeinsCacheKey(
       options.datasetKey,
       options.timeframe,
-      options.modeFilter
+      options.modeFilter,
+      options.dateRange
     );
   }
 
@@ -451,7 +461,11 @@ class CityVeinsAccumulator {
     if (/^\d{4}$/.test(year)) {
       this.yearsSet.add(year);
     }
-    if (this.timeframe !== 'all' && year !== this.timeframe) {
+    if (this.dateRange) {
+      if (dateKey < this.dateRange[0] || dateKey > this.dateRange[1]) {
+        return false;
+      }
+    } else if (this.timeframe !== 'all' && year !== this.timeframe) {
       return false;
     }
     this.dayCount++;
@@ -905,11 +919,16 @@ function packGpuPulseBuffer(
   return { pulseBuffer, pulseCount };
 }
 
-function resolveOptions(options?: CityVeinsBuildOptions): Required<CityVeinsBuildOptions> {
+function resolveOptions(
+  options?: CityVeinsBuildOptions
+): Omit<Required<CityVeinsBuildOptions>, 'dateRange'> & {
+  dateRange?: [string, string];
+} {
   return {
     datasetKey: options?.datasetKey ?? 'default',
     timeframe: options?.timeframe ?? 'all',
     modeFilter: options?.modeFilter ?? 'all',
+    dateRange: options?.dateRange,
     maxEdges: options?.maxEdges ?? VEINS_MAX_EDGES,
     maxHubs: options?.maxHubs ?? VEINS_MAX_HUBS,
     maxPulses: options?.maxPulses ?? VEINS_MAX_PULSES,
@@ -940,7 +959,8 @@ export function buildCityVeinsFromTrips(
   const cacheKey = getCityVeinsCacheKey(
     opts.datasetKey,
     opts.timeframe,
-    opts.modeFilter
+    opts.modeFilter,
+    opts.dateRange
   );
   if (useMemoCache) {
     const cached = networkMemoCache.get(cacheKey);
@@ -1029,7 +1049,8 @@ export function buildCityVeinsFromBinaryArchive(
   const cacheKey = getCityVeinsCacheKey(
     opts.datasetKey,
     opts.timeframe,
-    opts.modeFilter
+    opts.modeFilter,
+    opts.dateRange
   );
   if (useMemoCache) {
     const cached = networkMemoCache.get(cacheKey);

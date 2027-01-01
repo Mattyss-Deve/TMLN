@@ -24,6 +24,10 @@ interface TelemetryHUDProps {
   toolsOpen: boolean;
   cityVeinsActive?: boolean;
   globeModeActive?: boolean;
+  swarmModeActive?: boolean;
+  swarmDayCount?: number;
+  splitModeActive?: boolean;
+  splitModeLabel?: string;
   onOpenDaySelector: () => void;
   onOpenVisuals: () => void;
   onOpenTools: () => void;
@@ -53,6 +57,10 @@ export function TelemetryHUD({
   toolsOpen,
   cityVeinsActive = false,
   globeModeActive = false,
+  swarmModeActive = false,
+  swarmDayCount = 0,
+  splitModeActive = false,
+  splitModeLabel = 'Styles',
   onOpenDaySelector,
   onOpenVisuals,
   onOpenTools,
@@ -63,7 +71,8 @@ export function TelemetryHUD({
   const showGhostPill = Boolean(ghostMode !== 'OFF' && frame?.ghostActive);
   const showStagingPill = Boolean(staging.active);
 
-  const isSpecialMode = cityVeinsActive || globeModeActive;
+  const isSpecialMode =
+    cityVeinsActive || globeModeActive || swarmModeActive || splitModeActive;
 
   return (
     <div className="pt-2.5 flex items-center justify-between gap-2 min-w-0 select-none">
@@ -104,6 +113,20 @@ export function TelemetryHUD({
               <span>City Veins</span>
               <span className="text-[#6B7280] mx-1.5">·</span>
               <span className="text-[#9CA3AF]">{dateShort}</span>
+            </>
+          ) : swarmModeActive ? (
+            <>
+              <span>Time Swarm</span>
+              <span className="text-[#6B7280] mx-1.5">·</span>
+              <span className="text-[#9CA3AF]">
+                {swarmDayCount > 0 ? `${swarmDayCount}d` : 'Multi-Day'}
+              </span>
+            </>
+          ) : splitModeActive ? (
+            <>
+              <span>Split Wipe</span>
+              <span className="text-[#6B7280] mx-1.5">·</span>
+              <span className="text-[#9CA3AF]">{splitModeLabel}</span>
             </>
           ) : (
             <>

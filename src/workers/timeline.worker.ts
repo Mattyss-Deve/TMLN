@@ -456,11 +456,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           datasetKey,
           timeframe: req.timeframe,
           modeFilter: req.modeFilter,
+          dateRange: req.dateRange,
         })
       : buildCityVeinsFromTrips(dayTripCache.values(), {
           datasetKey,
           timeframe: req.timeframe,
           modeFilter: req.modeFilter,
+          dateRange: req.dateRange,
         });
     const response: WorkerResponse = {
       id: req.id,

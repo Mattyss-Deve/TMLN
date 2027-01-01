@@ -54,6 +54,23 @@ import {
   SpaceTimeCubeWebGLLayer,
 } from '../engine/spaceTimeCubeLayer';
 import {
+  SWARM_CRAFTS_LAYER_ID,
+  SWARM_ROUTES_LAYER_ID,
+  SWARM_ROUTES_SOURCE_ID,
+  SwarmCraftsWebGLLayer,
+} from '../engine/swarmLayer';
+import {
+  createSwarmPosePool,
+  evaluateSwarmAtTime,
+  resolveSwarmClockRateSecPerRealSec,
+  type StagedTimeSwarm,
+  type SwarmCraftPose,
+} from '../engine/timeSwarmEngine';
+import {
+  SPLIT_LEFT_ROUTE_LAYER_ID,
+  SPLIT_LEFT_ROUTE_SOURCE_ID,
+} from '../engine/splitWipeEngine';
+import {
   GLOBE_ARCS_CORE_LAYER_ID,
   GLOBE_ARCS_GLOW_LAYER_ID,
   GLOBE_ARCS_SOURCE_ID,
@@ -111,6 +128,8 @@ import type {
   RenderResolutionTier,
   SeasonId,
   SeasonOverride,
+  SplitCompareMode,
+  SwarmSpeedPresetId,
   TelemetryFrame,
   TransportMode,
   Trip,
@@ -181,6 +200,7 @@ import {
   formatTileUrl,
   isCacheableTileUrl,
   OPENFREEMAP_VECTOR_MAXZOOM,
+  precacheBoundsOverviewTiles,
   precacheCorridorTiles,
   precacheGlobeOverviewTiles,
   registerChronomapTileProtocol,
@@ -731,6 +751,20 @@ interface MapCanvasProps {
   orbitalDiveRequest?: { seq: number; trip: Trip; autoPlay: boolean } | null;
   onOrbitalDiveComplete?: (info: { tripId: string; autoPlay: boolean }) => void;
   onOrbitalDiveCancel?: () => void;
+  swarmActive?: boolean;
+  stagedSwarm?: StagedTimeSwarm | null;
+  swarmPlaying?: boolean;
+  swarmSpeedPreset?: SwarmSpeedPresetId;
+  swarmSeekRequest?: { seq: number; clockSec: number } | null;
+  swarmFocusedDayId?: string | null;
+  onClearSwarmFocus?: () => void;
+  onSwarmClockTick?: (clockSec: number, movingDayIds: string[]) => void;
+  splitActive?: boolean;
+  splitCompareMode?: SplitCompareMode;
+  splitLeftStyleOverride?: MapStyleId | null;
+  splitLeftGeoJson?: GeoJSON.FeatureCollection | null;
+  splitFitBounds?: [[number, number], [number, number]] | null;
+  splitFitSeq?: number;
 }
 
 interface PhotoMarkerHandle {
@@ -799,6 +833,20 @@ export function MapCanvas({
   orbitalDiveRequest = null,
   onOrbitalDiveComplete,
   onOrbitalDiveCancel,
+  swarmActive = false,
+  stagedSwarm = null,
+  swarmPlaying = true,
+  swarmSpeedPreset = 'fit30s',
+  swarmSeekRequest = null,
+  swarmFocusedDayId = null,
+  onClearSwarmFocus,
+  onSwarmClockTick,
+  splitActive = false,
+  splitCompareMode = 'styles',
+  splitLeftStyleOverride = null,
+  splitLeftGeoJson = null,
+  splitFitBounds = null,
+  splitFitSeq = 0,
 }: MapCanvasProps) {
   // Engine-level Free vs Pro enforcement: even if raw settings hold Pro values,
   // MapCanvas automatically downgrades Satellite/Dynamic -> Daylight, disables
@@ -1000,6 +1048,47 @@ export function MapCanvas({
   const exitedGlobeViaDiveRef = useRef<boolean>(false);
   const requestedZoomOutAtlasRef = useRef<boolean>(false);
 
+  // v4.5.0 Multi-Day Time Swarm & Live Split-Screen Wipe refs
+  const swarmLayerRef = useRef<SwarmCraftsWebGLLayer>(
+    new SwarmCraftsWebGLLayer()
+  );
+  const swarmPosePoolRef = useRef<SwarmCraftPose[]>(createSwarmPosePool());
+  const swarmActiveRef = useRef<boolean>(swarmActive);
+  swarmActiveRef.current = swarmActive;
+  const stagedSwarmRef = useRef<StagedTimeSwarm | null>(stagedSwarm);
+  stagedSwarmRef.current = stagedSwarm;
+  const swarmPlayingRef = useRef<boolean>(swarmPlaying);
+  swarmPlayingRef.current = swarmPlaying;
+  const swarmSpeedPresetRef = useRef<SwarmSpeedPresetId>(swarmSpeedPreset);
+  swarmSpeedPresetRef.current = swarmSpeedPreset;
+  const swarmFocusedDayIdRef = useRef<string | null>(swarmFocusedDayId);
+  swarmFocusedDayIdRef.current = swarmFocusedDayId;
+  const onClearSwarmFocusRef = useRef(onClearSwarmFocus);
+  onClearSwarmFocusRef.current = onClearSwarmFocus;
+  const onSwarmClockTickRef = useRef(onSwarmClockTick);
+  onSwarmClockTickRef.current = onSwarmClockTick;
+  const swarmClockSecRef = useRef<number>(7 * 3600);
+  const lastSwarmSeekSeqRef = useRef<number>(0);
+  const lastUploadedSwarmKeyRef = useRef<string | null>(null);
+  const wasSwarmActiveRef = useRef<boolean>(false);
+  const swarmFocusEaseUntilRef = useRef<number>(0);
+
+  const splitActiveRef = useRef<boolean>(splitActive);
+  splitActiveRef.current = splitActive;
+  const splitCompareModeRef = useRef<SplitCompareMode>(splitCompareMode);
+  splitCompareModeRef.current = splitCompareMode;
+  const splitLeftStyleOverrideRef = useRef<MapStyleId | null>(splitLeftStyleOverride);
+  splitLeftStyleOverrideRef.current = splitLeftStyleOverride;
+  const splitLeftGeoJsonRef = useRef<GeoJSON.FeatureCollection | null>(splitLeftGeoJson);
+  splitLeftGeoJsonRef.current = splitLeftGeoJson;
+  const wasSplitActiveRef = useRef<boolean>(false);
+  const lastSplitFitSeqRef = useRef<number>(-1);
+
+  const effectiveBaseMapStyle: MapStyleId =
+    splitActive && splitLeftStyleOverride
+      ? splitLeftStyleOverride
+      : settings.mapStyle;
+
   const ghostModeRef = useRef<GhostMode>(ghostMode);
   ghostModeRef.current = ghostMode;
   const lastGhostOvertakeSeqRef = useRef(0);
@@ -1147,7 +1236,11 @@ export function MapCanvas({
         2.0
       );
 
-      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const effectiveStyle =
+        renderStyleOverrideRef.current ??
+        (splitActiveRef.current && splitLeftStyleOverrideRef.current
+          ? splitLeftStyleOverrideRef.current
+          : curSettings.mapStyle);
       const isClayRibbon = effectiveStyle === 'clay';
       const isPlayingNow = frame.isPlaying;
       const subwayConduitActive = isProRef.current && frame.isSubway;
@@ -1366,7 +1459,15 @@ export function MapCanvas({
     (frame: TelemetryFrame) => {
       const map = mapRef.current;
       if (!map || !styleLoadedRef.current) return;
-      if (cityVeinsActiveRef.current || globeModeActiveRef.current || activeDiveRef.current) return;
+      if (
+        cityVeinsActiveRef.current ||
+        globeModeActiveRef.current ||
+        swarmActiveRef.current ||
+        splitActiveRef.current ||
+        activeDiveRef.current
+      ) {
+        return;
+      }
 
       const currentTrip = tripRef.current;
       if (!currentTrip || currentTrip.id !== frame.tripId) return;
@@ -1941,7 +2042,11 @@ export function MapCanvas({
         // Ignore environments without projection support
       }
 
-      const effectiveStyle = renderStyleOverrideRef.current ?? curSettings.mapStyle;
+      const effectiveStyle =
+        renderStyleOverrideRef.current ??
+        (splitActiveRef.current && splitLeftStyleOverrideRef.current
+          ? splitLeftStyleOverrideRef.current
+          : curSettings.mapStyle);
       const effectiveEnable3D = render3DOverrideRef.current ?? curSettings.enable3D;
       const gfx = curSettings.graphics;
       const isLidarMap = effectiveStyle === 'lidar';
@@ -2588,6 +2693,101 @@ export function MapCanvas({
       }
       cityVeinsPulseLayerRef.current.setIsLightStyle(veinsIsLight);
       lastUploadedVeinsKeyRef.current = veinsNetNow?.cacheKey ?? null;
+
+      // 2b-2. Multi-Day Time Swarm Static Routes & 2-Draw-Call WebGL2 Layer (v4.5.0 — zero FBOs)
+      const swarmActiveNow = swarmActiveRef.current;
+      const swarmVis = swarmActiveNow ? 'visible' : 'none';
+      const stagedSwarmNow = stagedSwarmRef.current;
+
+      if (!map.getSource(SWARM_ROUTES_SOURCE_ID)) {
+        map.addSource(SWARM_ROUTES_SOURCE_ID, {
+          type: 'geojson',
+          data: stagedSwarmNow?.staticRoutesGeoJSON ?? EMPTY_FC,
+        });
+      }
+      if (!map.getLayer(SWARM_ROUTES_LAYER_ID)) {
+        map.addLayer(
+          {
+            id: SWARM_ROUTES_LAYER_ID,
+            type: 'line',
+            source: SWARM_ROUTES_SOURCE_ID,
+            layout: {
+              visibility: swarmVis,
+              'line-cap': 'round',
+              'line-join': 'round',
+            },
+            paint: {
+              'line-color': ['coalesce', ['get', 'swarmColor'], '#38BDF8'],
+              'line-width': 2.2,
+              'line-opacity': 0.24,
+            },
+          },
+          beforeBuildingsId
+        );
+      }
+      if (!map.getLayer(SWARM_CRAFTS_LAYER_ID)) {
+        try {
+          map.addLayer(swarmLayerRef.current);
+        } catch {
+          // Ignore headless WebGL context errors
+        }
+      }
+      lastUploadedSwarmKeyRef.current = stagedSwarmNow?.cacheKey ?? null;
+
+      // 2b-3. Live Split-Screen Wipe Static Left Comparison Layer (v4.5.0 — zero FBOs)
+      const splitActiveNow = splitActiveRef.current;
+      const splitVis = splitActiveNow ? 'visible' : 'none';
+      const splitModeNow = splitCompareModeRef.current;
+      const splitIsLight = isCityVeinsLightStyle(effectiveStyle, initialPalette.darkness);
+
+      if (!map.getSource(SPLIT_LEFT_ROUTE_SOURCE_ID)) {
+        map.addSource(SPLIT_LEFT_ROUTE_SOURCE_ID, {
+          type: 'geojson',
+          data: splitLeftGeoJsonRef.current ?? EMPTY_FC,
+        });
+      }
+      if (!map.getLayer(SPLIT_LEFT_ROUTE_LAYER_ID)) {
+        map.addLayer({
+          id: SPLIT_LEFT_ROUTE_LAYER_ID,
+          type: 'line',
+          source: SPLIT_LEFT_ROUTE_SOURCE_ID,
+          layout: {
+            visibility: splitVis,
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color':
+              splitModeNow === 'eras'
+                ? buildCityVeinsLineColorExpression(splitIsLight)
+                : ['coalesce', ['get', 'routeColor'], '#38BDF8'],
+            'line-width':
+              splitModeNow === 'eras'
+                ? [
+                    'interpolate',
+                    ['linear'],
+                    ['coalesce', ['get', 'weight'], 0.4],
+                    0.08,
+                    1.4,
+                    1.0,
+                    4.2,
+                  ]
+                : 4.2,
+            'line-opacity':
+              splitModeNow === 'eras'
+                ? [
+                    'interpolate',
+                    ['linear'],
+                    ['coalesce', ['get', 'weight'], 0.4],
+                    0.08,
+                    0.42,
+                    1.0,
+                    0.94,
+                  ]
+                : 0.94,
+          },
+        });
+      }
 
       // 2c. Antimeridian-Proof Real-Time Solar Terminator (v4.3.0 — zero FBOs, GPU zoom-faded 5.2->7.2)
       const terminatorDate =
@@ -3755,6 +3955,10 @@ export function MapCanvas({
       if (globeModeActiveRef.current && globeAutoSpinRef.current) {
         onPauseGlobeAutoSpinRef.current?.();
       }
+      // Release Time Swarm craft focus back to free overview without fighting user drag
+      if (swarmActiveRef.current && swarmFocusedDayIdRef.current !== null) {
+        onClearSwarmFocusRef.current?.();
+      }
       // Immediately yield the 0.85s World Awakening entry sweep if the user touches the map
       entrySweepCancelRef.current?.();
       if (directorEnabledRef.current) {
@@ -3974,7 +4178,7 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     const prevStyle = appliedStyleIdRef.current;
-    const nextStyle = settings.mapStyle;
+    const nextStyle = effectiveBaseMapStyle;
     if (!map || prevStyle === nextStyle) return;
     appliedStyleIdRef.current = nextStyle;
 
@@ -4078,7 +4282,12 @@ export function MapCanvas({
       }
       cityVeinsPulseLayerRef.current.setIsLightStyle(veinsLight);
 
-      if (snap && !cityVeinsActiveRef.current) {
+      if (
+        snap &&
+        !cityVeinsActiveRef.current &&
+        !swarmActiveRef.current &&
+        !splitActiveRef.current
+      ) {
         updateActiveRouteTrail(map, snap, true);
       }
       return;
@@ -4121,7 +4330,7 @@ export function MapCanvas({
     return () => {
       cancelled = true;
     };
-  }, [settings.mapStyle, controller, syncCustomSourcesAndLayers, updateActiveRouteTrail]);
+  }, [effectiveBaseMapStyle, controller, syncCustomSourcesAndLayers, updateActiveRouteTrail]);
 
   // Apply Render Resolution Cap with Thermal DPR Ceiling Guard (`<= 2.25` High, `<= 1.75` Medium)
   useEffect(() => {
@@ -4467,8 +4676,12 @@ export function MapCanvas({
       }
     }
 
-    // Cleanly hide single-day route/craft/stop layers while City Veins or Globe mode is active
-    const hideSingleDay = cityVeinsActive || globeModeActiveRef.current;
+    // Cleanly hide single-day route/craft/stop layers while City Veins, Globe, Swarm, or Split mode is active
+    const hideSingleDay =
+      cityVeinsActive ||
+      globeModeActiveRef.current ||
+      swarmActiveRef.current ||
+      splitActiveRef.current;
     const resolvedSingleDayVis = hideSingleDay ? 'none' : 'visible';
     for (const id of [
       'ghost-route-line',
@@ -4574,7 +4787,13 @@ export function MapCanvas({
       if (wasCityVeinsActiveRef.current) {
         wasCityVeinsActiveRef.current = false;
         const snap = controller.getSnapshot();
-        if (snap && tripRef.current) {
+        if (
+          snap &&
+          tripRef.current &&
+          !globeModeActiveRef.current &&
+          !swarmActiveRef.current &&
+          !splitActiveRef.current
+        ) {
           updateActiveRouteTrail(map, snap, true);
           applyFrameToMap(snap);
           snapToActiveViewpoint(map, tripRef.current, true);
@@ -4619,7 +4838,8 @@ export function MapCanvas({
     const map = mapRef.current;
     if (!map || !styleLoadedRef.current) return;
 
-    const useGlobeProj = Boolean(settings.globeProjection ?? true) || globeModeActive;
+    const useGlobeProj =
+      !splitActive && (Boolean(settings.globeProjection ?? true) || globeModeActive);
     try {
       if (typeof map.setProjection === 'function') {
         map.setProjection({ type: useGlobeProj ? 'globe' : 'mercator' });
@@ -4662,7 +4882,11 @@ export function MapCanvas({
     }
 
     const constellationVis =
-      globeModeActive || (useGlobeProj && !cityVeinsActive) ? 'visible' : 'none';
+      !splitActive &&
+      !swarmActive &&
+      (globeModeActive || (useGlobeProj && !cityVeinsActive))
+        ? 'visible'
+        : 'none';
     for (const id of [
       GLOBE_ARCS_GLOW_LAYER_ID,
       GLOBE_ARCS_CORE_LAYER_ID,
@@ -4680,6 +4904,8 @@ export function MapCanvas({
     settings.graphics.nightIntensity,
     globeModeActive,
     cityVeinsActive,
+    swarmActive,
+    splitActive,
     styleRevision,
     controller,
   ]);
@@ -4712,7 +4938,8 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleLoadedRef.current) return;
-    const useGlobeProj = Boolean(settings.globeProjection ?? true) || globeModeActive;
+    const useGlobeProj =
+      !splitActive && (Boolean(settings.globeProjection ?? true) || globeModeActive);
     if (!useGlobeProj || settings.mapStyle === 'clay') return;
 
     const pushIfNeeded = (force = false) => {
@@ -4757,7 +4984,11 @@ export function MapCanvas({
     const map = mapRef.current;
     if (!map || !styleLoadedRef.current) return;
 
-    const hideSingleDay = globeModeActive || cityVeinsActiveRef.current;
+    const hideSingleDay =
+      globeModeActive ||
+      cityVeinsActiveRef.current ||
+      swarmActiveRef.current ||
+      splitActiveRef.current;
     const singleDayVis = hideSingleDay ? 'none' : 'visible';
 
     for (const id of [
@@ -4841,7 +5072,12 @@ export function MapCanvas({
       wasGlobeModeActiveRef.current = false;
       const exitedViaDive = exitedGlobeViaDiveRef.current;
       exitedGlobeViaDiveRef.current = false;
-      if (!exitedViaDive && !cityVeinsActiveRef.current) {
+      if (
+        !exitedViaDive &&
+        !cityVeinsActiveRef.current &&
+        !swarmActiveRef.current &&
+        !splitActiveRef.current
+      ) {
         const snap = controller.getSnapshot();
         if (snap && tripRef.current) {
           updateActiveRouteTrail(map, snap, true);
@@ -4852,6 +5088,431 @@ export function MapCanvas({
     }
   }, [
     globeModeActive,
+    styleRevision,
+    controller,
+    updateActiveRouteTrail,
+    applyFrameToMap,
+    snapToActiveViewpoint,
+  ]);
+
+  // v4.5.0: Multi-Day Time Swarm static routes upload, tile pre-warm, overview framing & single-day isolation
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+
+    const swarmVis = swarmActive ? 'visible' : 'none';
+    if (map.getLayer(SWARM_ROUTES_LAYER_ID)) {
+      map.setLayoutProperty(SWARM_ROUTES_LAYER_ID, 'visibility', swarmVis);
+    }
+
+    const hideSingleDay =
+      swarmActive ||
+      splitActiveRef.current ||
+      cityVeinsActiveRef.current ||
+      globeModeActiveRef.current;
+    const singleDayVis = hideSingleDay ? 'none' : 'visible';
+    for (const id of [
+      'ghost-route-line',
+      'chronomap-route-casing',
+      'chronomap-route-glow',
+      'chronomap-route-core',
+      'chronomap-subway-portals',
+      'chronomap-subway-portals-core',
+      STOP_ANCHORS_LAYER_ID,
+      STOP_ANCHOR_RINGS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', singleDayVis);
+      }
+    }
+    if (map.getLayer(STOP_LABELS_LAYER_ID)) {
+      const showStopLabels =
+        !hideSingleDay &&
+        isProRef.current &&
+        settingsRef.current.graphics.stopDioramas3D &&
+        !cinemaModeRef.current &&
+        Boolean(tripRef.current);
+      map.setLayoutProperty(
+        STOP_LABELS_LAYER_ID,
+        'visibility',
+        showStopLabels ? 'visible' : 'none'
+      );
+    }
+
+    const swarmLayer = swarmLayerRef.current;
+    const rawDpr =
+      typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio)
+        ? window.devicePixelRatio
+        : 1.5;
+    swarmLayer.setDpr(resolveEffectivePixelRatio(rawDpr, settings.graphics));
+    swarmLayer.setFocusedDayId(swarmFocusedDayId);
+
+    if (swarmActive) {
+      setInspectedVisit(null);
+      setInspectedHub(null);
+      entrySweepCancelRef.current?.();
+      craftPoseScratchRef.current.visible = false;
+      craftPoseScratchRef.current.ghostVisible = false;
+      craft3dLayerRef.current.updatePose(craftPoseScratchRef.current, false);
+      if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        flightArcLayerRef.current.setProgress(0, '#38BDF8', false);
+      }
+      if (map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+        spaceTimeCubeLayerRef.current.setLiveState(0, 0, 0, 'STILL', false);
+      }
+
+      if (stagedSwarm) {
+        const datasetChanged =
+          lastUploadedSwarmKeyRef.current !== stagedSwarm.cacheKey;
+        if (datasetChanged || !wasSwarmActiveRef.current) {
+          const src = map.getSource(SWARM_ROUTES_SOURCE_ID) as
+            | maplibregl.GeoJSONSource
+            | undefined;
+          src?.setData(stagedSwarm.staticRoutesGeoJSON);
+          lastUploadedSwarmKeyRef.current = stagedSwarm.cacheKey;
+
+          // Pre-warm z=11..13 overview tiles across coreBounds into RAM_TILE_LRU
+          void precacheBoundsOverviewTiles(stagedSwarm.coreBounds, {
+            mapStyle: effectiveBaseMapStyle,
+            map,
+            zoomLevels: [11, 12, 13],
+            marginTiles: 1,
+          });
+
+          // Smooth 700ms ease onto coreBounds (pitch: 44°)
+          map.fitBounds(stagedSwarm.coreBounds, {
+            duration: 700,
+            pitch: 44,
+            bearing: 0,
+            maxZoom: 14.4,
+            padding: { top: 84, bottom: 215, left: 32, right: 32 },
+          });
+
+          swarmClockSecRef.current = stagedSwarm.activeStartSec;
+        }
+
+        const pool = swarmPosePoolRef.current;
+        evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
+        swarmLayer.setPoses(pool, stagedSwarm.members.length, false);
+        swarmLayer.setActive(true);
+        map.triggerRepaint();
+
+        const movingIds: string[] = [];
+        for (let i = 0; i < stagedSwarm.members.length; i++) {
+          if (pool[i]?.isMoving) movingIds.push(pool[i].dayId);
+        }
+        onSwarmClockTickRef.current?.(swarmClockSecRef.current, movingIds);
+      } else {
+        swarmLayer.setActive(false);
+      }
+      wasSwarmActiveRef.current = true;
+    } else {
+      swarmLayer.setActive(false);
+      if (wasSwarmActiveRef.current) {
+        wasSwarmActiveRef.current = false;
+        const snap = controller.getSnapshot();
+        if (
+          snap &&
+          tripRef.current &&
+          !cityVeinsActiveRef.current &&
+          !globeModeActiveRef.current &&
+          !splitActiveRef.current
+        ) {
+          updateActiveRouteTrail(map, snap, true);
+          applyFrameToMap(snap);
+          snapToActiveViewpoint(map, tripRef.current, true);
+        }
+      }
+    }
+  }, [
+    swarmActive,
+    stagedSwarm,
+    swarmFocusedDayId,
+    settings.graphics,
+    effectiveBaseMapStyle,
+    styleRevision,
+    controller,
+    updateActiveRouteTrail,
+    applyFrameToMap,
+    snapToActiveViewpoint,
+  ]);
+
+  // v4.5.0: Time Swarm 1-Tap Focus Camera Ease (zoom: 14.8, pitch: 48°)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current || !swarmActive || !stagedSwarm) return;
+    swarmLayerRef.current.setFocusedDayId(swarmFocusedDayId);
+    if (!swarmFocusedDayId) return;
+
+    const pool = swarmPosePoolRef.current;
+    evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
+    const targetPose = pool.find(
+      (p) => p.visible && p.dayId === swarmFocusedDayId
+    );
+    if (targetPose) {
+      swarmFocusEaseUntilRef.current = performance.now() + 580;
+      map.easeTo({
+        center: [targetPose.lng, targetPose.lat],
+        zoom: 14.8,
+        pitch: 48,
+        duration: 550,
+      });
+    }
+  }, [swarmActive, stagedSwarm, swarmFocusedDayId]);
+
+  // v4.5.0: Time Swarm Explicit Scrubber Seek Handler
+  useEffect(() => {
+    const map = mapRef.current;
+    if (
+      !map ||
+      !styleLoadedRef.current ||
+      !swarmActive ||
+      !stagedSwarm ||
+      !swarmSeekRequest ||
+      swarmSeekRequest.seq === lastSwarmSeekSeqRef.current
+    ) {
+      return;
+    }
+    lastSwarmSeekSeqRef.current = swarmSeekRequest.seq;
+    swarmClockSecRef.current = swarmSeekRequest.clockSec;
+
+    const pool = swarmPosePoolRef.current;
+    evaluateSwarmAtTime(stagedSwarm, swarmClockSecRef.current, pool);
+    swarmLayerRef.current.setPoses(pool, stagedSwarm.members.length, true);
+
+    if (swarmFocusedDayIdRef.current) {
+      const target = pool.find(
+        (p) => p.visible && p.dayId === swarmFocusedDayIdRef.current
+      );
+      if (target) {
+        map.jumpTo({ center: [target.lng, target.lat] });
+      }
+    }
+
+    const movingIds: string[] = [];
+    for (let i = 0; i < stagedSwarm.members.length; i++) {
+      if (pool[i]?.isMoving) movingIds.push(pool[i].dayId);
+    }
+    onSwarmClockTickRef.current?.(swarmClockSecRef.current, movingIds);
+  }, [swarmActive, stagedSwarm, swarmSeekRequest]);
+
+  // v4.5.0: 120Hz Zero-Allocation Multi-Day Time Swarm Playback Loop
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current || !swarmActive || !stagedSwarm || !swarmPlaying) {
+      return;
+    }
+
+    let rafId: number | null = null;
+    let lastPerf = performance.now();
+    let lastHudCommit = lastPerf;
+
+    const tick = (now: number) => {
+      if (
+        !swarmActiveRef.current ||
+        !swarmPlayingRef.current ||
+        !stagedSwarmRef.current
+      ) {
+        return;
+      }
+      const swarm = stagedSwarmRef.current;
+      const dtSec = Math.min(0.1, Math.max(0, (now - lastPerf) * 0.001));
+      lastPerf = now;
+
+      if (document.visibilityState === 'visible') {
+        const rate = resolveSwarmClockRateSecPerRealSec(
+          swarmSpeedPresetRef.current,
+          swarm.activeStartSec,
+          swarm.activeEndSec
+        );
+        let nextClock = swarmClockSecRef.current + dtSec * rate;
+        if (nextClock > swarm.activeEndSec) {
+          nextClock = swarm.activeStartSec;
+        }
+        swarmClockSecRef.current = nextClock;
+
+        const pool = swarmPosePoolRef.current;
+        evaluateSwarmAtTime(swarm, nextClock, pool);
+        swarmLayerRef.current.setPoses(pool, swarm.members.length, true);
+
+        // Smoothly follow focused craft without fighting user drag
+        const focusedId = swarmFocusedDayIdRef.current;
+        if (focusedId && now >= swarmFocusEaseUntilRef.current) {
+          for (let i = 0; i < swarm.members.length; i++) {
+            const p = pool[i];
+            if (p.visible && p.dayId === focusedId) {
+              map.jumpTo({
+                center: [p.lng, p.lat],
+                zoom: Math.max(13.5, Math.min(16.2, map.getZoom())),
+              });
+              break;
+            }
+          }
+        }
+
+        // Throttle React HUD readout updates to ~15Hz
+        if (now - lastHudCommit >= 65) {
+          lastHudCommit = now;
+          const movingIds: string[] = [];
+          for (let i = 0; i < swarm.members.length; i++) {
+            if (pool[i]?.isMoving) movingIds.push(pool[i].dayId);
+          }
+          onSwarmClockTickRef.current?.(nextClock, movingIds);
+        }
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [swarmActive, stagedSwarm, swarmPlaying]);
+
+  // v4.5.0: Live Split-Screen Wipe Left Static Layer, Single-Day Isolation & Combined Bounds Framing
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleLoadedRef.current) return;
+
+    const splitVis = splitActive ? 'visible' : 'none';
+    if (map.getLayer(SPLIT_LEFT_ROUTE_LAYER_ID)) {
+      map.setLayoutProperty(SPLIT_LEFT_ROUTE_LAYER_ID, 'visibility', splitVis);
+    }
+
+    const hideSingleDay =
+      splitActive ||
+      swarmActiveRef.current ||
+      cityVeinsActiveRef.current ||
+      globeModeActiveRef.current;
+    const singleDayVis = hideSingleDay ? 'none' : 'visible';
+    for (const id of [
+      'ghost-route-line',
+      'chronomap-route-casing',
+      'chronomap-route-glow',
+      'chronomap-route-core',
+      'chronomap-subway-portals',
+      'chronomap-subway-portals-core',
+      STOP_ANCHORS_LAYER_ID,
+      STOP_ANCHOR_RINGS_LAYER_ID,
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', singleDayVis);
+      }
+    }
+    if (map.getLayer(STOP_LABELS_LAYER_ID)) {
+      const showStopLabels =
+        !hideSingleDay &&
+        isProRef.current &&
+        settingsRef.current.graphics.stopDioramas3D &&
+        !cinemaModeRef.current &&
+        Boolean(tripRef.current);
+      map.setLayoutProperty(
+        STOP_LABELS_LAYER_ID,
+        'visibility',
+        showStopLabels ? 'visible' : 'none'
+      );
+    }
+
+    if (splitActive) {
+      setInspectedVisit(null);
+      setInspectedHub(null);
+      entrySweepCancelRef.current?.();
+      craftPoseScratchRef.current.visible = false;
+      craftPoseScratchRef.current.ghostVisible = false;
+      craft3dLayerRef.current.updatePose(craftPoseScratchRef.current, false);
+      if (map.getLayer(FLIGHT_ARC_LAYER_ID)) {
+        flightArcLayerRef.current.setProgress(0, '#38BDF8', false);
+      }
+      if (map.getLayer(SPACE_TIME_CUBE_LAYER_ID)) {
+        spaceTimeCubeLayerRef.current.setLiveState(0, 0, 0, 'STILL', false);
+      }
+
+      const src = map.getSource(SPLIT_LEFT_ROUTE_SOURCE_ID) as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      src?.setData(splitLeftGeoJson ?? EMPTY_FC);
+
+      const isLight = isCityVeinsLightStyle(
+        effectiveBaseMapStyle,
+        lastSolarDarknessRef.current
+      );
+      if (map.getLayer(SPLIT_LEFT_ROUTE_LAYER_ID)) {
+        map.setPaintProperty(
+          SPLIT_LEFT_ROUTE_LAYER_ID,
+          'line-color',
+          splitCompareMode === 'eras'
+            ? buildCityVeinsLineColorExpression(isLight)
+            : ['coalesce', ['get', 'routeColor'], '#38BDF8']
+        );
+        map.setPaintProperty(
+          SPLIT_LEFT_ROUTE_LAYER_ID,
+          'line-width',
+          splitCompareMode === 'eras'
+            ? [
+                'interpolate',
+                ['linear'],
+                ['coalesce', ['get', 'weight'], 0.4],
+                0.08,
+                1.4,
+                1.0,
+                4.2,
+              ]
+            : 4.2
+        );
+        map.setPaintProperty(
+          SPLIT_LEFT_ROUTE_LAYER_ID,
+          'line-opacity',
+          splitCompareMode === 'eras'
+            ? [
+                'interpolate',
+                ['linear'],
+                ['coalesce', ['get', 'weight'], 0.4],
+                0.08,
+                0.42,
+                1.0,
+                0.94,
+              ]
+            : 0.94
+        );
+      }
+
+      if (splitFitBounds && lastSplitFitSeqRef.current !== splitFitSeq) {
+        lastSplitFitSeqRef.current = splitFitSeq;
+        map.fitBounds(splitFitBounds, {
+          duration: 700,
+          pitch: settingsRef.current.enable3D ? 42 : 0,
+          bearing: 0,
+          maxZoom: 14.5,
+          padding: { top: 96, bottom: 200, left: 32, right: 32 },
+        });
+      }
+      wasSplitActiveRef.current = true;
+    } else {
+      lastSplitFitSeqRef.current = -1;
+      if (wasSplitActiveRef.current) {
+        wasSplitActiveRef.current = false;
+        const snap = controller.getSnapshot();
+        if (
+          snap &&
+          tripRef.current &&
+          !cityVeinsActiveRef.current &&
+          !globeModeActiveRef.current &&
+          !swarmActiveRef.current
+        ) {
+          updateActiveRouteTrail(map, snap, true);
+          applyFrameToMap(snap);
+          snapToActiveViewpoint(map, tripRef.current, true);
+        }
+      }
+    }
+  }, [
+    splitActive,
+    splitCompareMode,
+    splitLeftGeoJson,
+    splitFitBounds,
+    splitFitSeq,
+    effectiveBaseMapStyle,
     styleRevision,
     controller,
     updateActiveRouteTrail,

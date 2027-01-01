@@ -21,8 +21,11 @@ import {
 } from './components/RenderStudioModal';
 import { SeasonalParticles } from './components/SeasonalParticles';
 import { SettingsModal } from './components/SettingsModal';
+import { SplitWipeDock } from './components/SplitWipeDock';
+import { SplitWipeOverlay } from './components/SplitWipeOverlay';
 import { StatsModal } from './components/StatsModal';
 import { TelemetryHUD } from './components/TelemetryHUD';
+import { TimeSwarmDock } from './components/TimeSwarmDock';
 import { ToastNotification } from './components/ToastNotification';
 import {
   ToolsMenuSheet,
@@ -43,6 +46,25 @@ import {
   runDeterministicRender,
   shareRenderedVideo,
 } from './engine/renderEngine';
+import {
+  buildSplitDayRouteGeoJson,
+  clampSplitPct,
+  combineBounds,
+  getDefaultContrastingStyle,
+  getMapStyleDisplayName,
+  pickDefaultRightDay,
+  resolveSplitEras,
+  SPLIT_DEFAULT_PCT,
+  SPLIT_LEFT_DAY_COLOR,
+  SPLIT_MODE_LABELS,
+  SPLIT_RIGHT_DAY_COLOR,
+} from './engine/splitWipeEngine';
+import {
+  formatSwarmDayChip,
+  getSwarmPresetDays,
+  stageTimeSwarm,
+  type StagedTimeSwarm,
+} from './engine/timeSwarmEngine';
 import type {
   AppSettings,
   CachedTimelineSummary,
@@ -58,6 +80,7 @@ import type {
   GlobeAtlasPin,
   GlobeAtlasResult,
   MapCanvasRenderHandle,
+  MapStyleId,
   PhotoBurstStack,
   PhotoImportSummary,
   PhotoPin,
@@ -68,6 +91,9 @@ import type {
   RenderStudioConfig,
   SpatialViewMode,
   SpeedPreset,
+  SplitCompareMode,
+  SwarmPresetId,
+  SwarmSpeedPresetId,
   TelemetryFrame,
   TimelineSummaryIndex,
   TimelineViewMode,
@@ -227,10 +253,56 @@ export default function App() {
     useState<GeoJSON.FeatureCollection | null>(null);
   const [isLoadingHeatmap, setIsLoadingHeatmap] = useState(false);
 
-  // Mutually exclusive spatial modes (`'day' | 'veins' | 'globe'`)
+  // Mutually exclusive spatial modes (`'day' | 'veins' | 'globe' | 'swarm' | 'split'`)
   const [spatialMode, setSpatialMode] = useState<SpatialViewMode>('day');
   const cityVeinsActive = spatialMode === 'veins';
   const globeModeActive = spatialMode === 'globe';
+  const swarmModeActive = spatialMode === 'swarm';
+  const splitModeActive = spatialMode === 'split';
+
+  // v4.5.0 Multi-Day "Time Swarm" Synchronized 3D Replay state
+  const [swarmPreset, setSwarmPreset] = useState<SwarmPresetId>('week');
+  const [swarmCustomDayIds, setSwarmCustomDayIds] = useState<string[]>([]);
+  const [stagedSwarm, setStagedSwarm] = useState<StagedTimeSwarm | null>(null);
+  const [swarmLoading, setSwarmLoading] = useState(false);
+  const [swarmPlaying, setSwarmPlaying] = useState(true);
+  const [swarmSpeedPreset, setSwarmSpeedPreset] =
+    useState<SwarmSpeedPresetId>('fit30s');
+  const [swarmClockSec, setSwarmClockSec] = useState(7 * 3600);
+  const [swarmMovingDayIds, setSwarmMovingDayIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [swarmFocusedDayId, setSwarmFocusedDayId] = useState<string | null>(null);
+  const [swarmSeekRequest, setSwarmSeekRequest] = useState<{
+    seq: number;
+    clockSec: number;
+  } | null>(null);
+  const swarmStageSeqRef = useRef(0);
+  const swarmSeekSeqRef = useRef(0);
+
+  // v4.5.0 Live Split-Screen Wipe state
+  const [splitCompareMode, setSplitCompareMode] =
+    useState<SplitCompareMode>('styles');
+  const [splitPct, setSplitPct] = useState<number>(SPLIT_DEFAULT_PCT);
+  const [splitLeftStyle, setSplitLeftStyle] = useState<MapStyleId>(
+    () => loadSettings().mapStyle
+  );
+  const [splitRightStyle, setSplitRightStyle] = useState<MapStyleId>(() =>
+    getDefaultContrastingStyle(loadSettings().mapStyle)
+  );
+  const [splitLeftYear, setSplitLeftYear] = useState<string | null>(null);
+  const [splitRightYear, setSplitRightYear] = useState<string | null>(null);
+  const [splitEraLeftNet, setSplitEraLeftNet] =
+    useState<CityVeinsNetworkResult | null>(null);
+  const [splitEraRightNet, setSplitEraRightNet] =
+    useState<CityVeinsNetworkResult | null>(null);
+  const [splitErasLoading, setSplitErasLoading] = useState(false);
+  const [splitRightDayId, setSplitRightDayId] = useState<string | null>(null);
+  const [splitRightTrip, setSplitRightTrip] = useState<Trip | null>(null);
+  const [splitRightDayLoading, setSplitRightDayLoading] = useState(false);
+  const [splitFitSeq, setSplitFitSeq] = useState(0);
+  const splitEraFetchSeqRef = useRef(0);
+  const splitDayFetchSeqRef = useRef(0);
 
   // v4.2.0 City Veins — All-Time Arterial Flow Network & 24-Hour Life Heartbeat
   const [cityVeinsNetwork, setCityVeinsNetwork] =
@@ -859,7 +931,9 @@ export default function App() {
       toolsSheetOpen ||
       showLaunchHub ||
       cityVeinsActive ||
-      globeModeActive
+      globeModeActive ||
+      swarmModeActive ||
+      splitModeActive
     ) {
       return;
     }
@@ -882,6 +956,8 @@ export default function App() {
     showLaunchHub,
     cityVeinsActive,
     globeModeActive,
+    swarmModeActive,
+    splitModeActive,
     cinemaMode,
     activeTrip,
     enterCinemaMode,
@@ -1871,6 +1947,8 @@ export default function App() {
 
   const handleOpenLaunchHub = useCallback(() => {
     controller.pause();
+    setSwarmPlaying(false);
+    setSwarmFocusedDayId(null);
     setSpatialMode('day');
     setSelectedGlobePin(null);
     setOrbitalDiveRequest(null);
@@ -1878,7 +1956,7 @@ export default function App() {
     setShowLaunchHub(true);
   }, [controller]);
 
-  // Reset City Veins & Globe Atlas caches when a different timeline dataset is loaded
+  // Reset spatial mode caches when a different timeline dataset is loaded
   useEffect(() => {
     setSpatialMode('day');
     setCityVeinsNetwork(null);
@@ -1887,6 +1965,16 @@ export default function App() {
     setGlobeAtlas(null);
     setSelectedGlobePin(null);
     setOrbitalDiveRequest(null);
+    setStagedSwarm(null);
+    setSwarmFocusedDayId(null);
+    setSwarmCustomDayIds([]);
+    setSwarmPreset('week');
+    setSplitEraLeftNet(null);
+    setSplitEraRightNet(null);
+    setSplitLeftYear(null);
+    setSplitRightYear(null);
+    setSplitRightDayId(null);
+    setSplitRightTrip(null);
   }, [summaryIndex]);
 
   // Lazy Life Constellation & Geodesic Arc Atlas builder (runs in Web Worker once per dataset)
@@ -2010,6 +2098,8 @@ export default function App() {
     setToolsSheetOpen(false);
     setSelectedGlobePin(null);
     setOrbitalDiveRequest(null);
+    setSwarmPlaying(false);
+    setSwarmFocusedDayId(null);
     setCityVeinsPlaying(true);
     setSpatialMode('veins');
   }, [controller, summaryIndex, pushToast]);
@@ -2036,6 +2126,8 @@ export default function App() {
     setToolsSheetOpen(false);
     setSelectedGlobePin(null);
     setOrbitalDiveRequest(null);
+    setSwarmPlaying(false);
+    setSwarmFocusedDayId(null);
     setGlobeAutoSpin(true);
     setSpatialMode('globe');
     if (summaryIndex && !globeAtlas) {
@@ -2137,6 +2229,409 @@ export default function App() {
     setCameraMode('FREE');
   }, []);
 
+  // v4.5.0: Visible recorded days pool for Multi-Day Time Swarm & Live Split-Screen Wipe
+  const visibleDays = useMemo(() => {
+    if (!summaryIndex) return [];
+    return summaryIndex.days.filter((d) => !isDayDeleted(userDaysMeta, d));
+  }, [summaryIndex, userDaysMeta]);
+
+  const swarmSelectedDays = useMemo(
+    () =>
+      getSwarmPresetDays(
+        visibleDays,
+        activeTrip?.id ?? selectedTripId,
+        swarmPreset,
+        swarmCustomDayIds
+      ),
+    [visibleDays, activeTrip?.id, selectedTripId, swarmPreset, swarmCustomDayIds]
+  );
+
+  const swarmSelectedDayIds = useMemo(
+    () => swarmSelectedDays.map((d) => d.id),
+    [swarmSelectedDays]
+  );
+  const swarmSelectedIdsKey = swarmSelectedDayIds.join('|');
+
+  // Lazy-stage 2–7 selected trips for Multi-Day Time Swarm ONLY while `'swarm'` is active
+  useEffect(() => {
+    if (!swarmModeActive || !summaryIndex) return;
+    if (swarmSelectedDayIds.length === 0) {
+      setStagedSwarm(null);
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++swarmStageSeqRef.current;
+    setSwarmLoading(true);
+
+    void Promise.all(
+      swarmSelectedDayIds.map((id) =>
+        activeTrip && activeTrip.id === id
+          ? Promise.resolve(activeTrip)
+          : getTrip(id, 'DAY')
+      )
+    )
+      .then((loaded) => {
+        if (cancelled || seq !== swarmStageSeqRef.current) return;
+        const validTrips = loaded.filter((t): t is Trip => Boolean(t));
+        if (validTrips.length === 0) {
+          setStagedSwarm(null);
+          return;
+        }
+        const staged = stageTimeSwarm(validTrips);
+        setStagedSwarm(staged);
+        setSwarmClockSec(staged.activeStartSec);
+        setSwarmFocusedDayId(null);
+      })
+      .catch((err) => {
+        if (cancelled || seq !== swarmStageSeqRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to stage Multi-Day Time Swarm.';
+        pushToast('error', 'Time Swarm error', msg);
+      })
+      .finally(() => {
+        if (!cancelled && seq === swarmStageSeqRef.current) {
+          setSwarmLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [swarmModeActive, summaryIndex, swarmSelectedIdsKey, activeTrip, getTrip, pushToast]);
+
+  const handleEnterSwarmMode = useCallback(() => {
+    if (!summaryIndex || visibleDays.length === 0) {
+      pushToast(
+        'info',
+        'Load a timeline first',
+        'Import a Google Timeline or launch the Prague demo.'
+      );
+      return;
+    }
+    controller.pause();
+    setCinemaMode(false);
+    setShowHeatmap(false);
+    setSidebarOpen(false);
+    setVisualsSheetOpen(false);
+    setToolsSheetOpen(false);
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
+    setSwarmFocusedDayId(null);
+    setSwarmPlaying(true);
+    setSpatialMode('swarm');
+  }, [controller, summaryIndex, visibleDays.length, pushToast]);
+
+  const handleExitSwarmMode = useCallback(() => {
+    setSwarmPlaying(false);
+    setSwarmFocusedDayId(null);
+    setSpatialMode('day');
+  }, []);
+
+  const handleSwarmClockTick = useCallback(
+    (clockSec: number, movingDayIds: string[]) => {
+      setSwarmClockSec(clockSec);
+      setSwarmMovingDayIds(new Set(movingDayIds));
+    },
+    []
+  );
+
+  const handleScrubSwarmClock = useCallback((clockSec: number) => {
+    setSwarmClockSec(clockSec);
+    const seq = ++swarmSeekSeqRef.current;
+    setSwarmSeekRequest({ seq, clockSec });
+  }, []);
+
+  const handleToggleSwarmFocusDay = useCallback((dayId: string) => {
+    setSwarmFocusedDayId((prev) => (prev === dayId ? null : dayId));
+  }, []);
+
+  const handleClearSwarmFocus = useCallback(() => {
+    setSwarmFocusedDayId(null);
+  }, []);
+
+  const handleApplyCustomSwarmDays = useCallback((dayIds: string[]) => {
+    setSwarmCustomDayIds(dayIds);
+    setSwarmPreset('custom');
+  }, []);
+
+  // v4.5.0: Live Split-Screen Wipe Era resolution & lazy comparisons
+  const splitEraResolution = useMemo(
+    () => resolveSplitEras(visibleDays, splitLeftYear, splitRightYear),
+    [visibleDays, splitLeftYear, splitRightYear]
+  );
+
+  // Lazily build Left & Right Era arterial GeoJSONs via memoized cityVeinsBuilder ONLY in Split Eras mode
+  useEffect(() => {
+    if (!splitModeActive || splitCompareMode !== 'eras' || !summaryIndex) return;
+
+    let cancelled = false;
+    const seq = ++splitEraFetchSeqRef.current;
+    setSplitErasLoading(true);
+
+    const leftEra = splitEraResolution.leftEra;
+    const rightEra = splitEraResolution.rightEra;
+
+    void Promise.all([
+      getCityVeins(leftEra.timeframe, 'all', leftEra.dateRange),
+      getCityVeins(rightEra.timeframe, 'all', rightEra.dateRange),
+    ])
+      .then(([leftNet, rightNet]) => {
+        if (cancelled || seq !== splitEraFetchSeqRef.current) return;
+        setSplitEraLeftNet(leftNet);
+        setSplitEraRightNet(rightNet);
+        setSplitFitSeq((s) => s + 1);
+      })
+      .catch((err) => {
+        if (cancelled || seq !== splitEraFetchSeqRef.current) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to load Era comparison routes.';
+        pushToast('error', 'Split Eras error', msg);
+      })
+      .finally(() => {
+        if (!cancelled && seq === splitEraFetchSeqRef.current) {
+          setSplitErasLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    splitModeActive,
+    splitCompareMode,
+    summaryIndex,
+    splitEraResolution.leftEra.id,
+    splitEraResolution.rightEra.id,
+    splitEraResolution.leftEra.timeframe,
+    splitEraResolution.rightEra.timeframe,
+    getCityVeins,
+    pushToast,
+  ]);
+
+  // Lazily load Right comparison day ONLY in Split Days mode
+  useEffect(() => {
+    if (!splitModeActive || splitCompareMode !== 'days' || !summaryIndex) return;
+
+    const targetId =
+      splitRightDayId ??
+      pickDefaultRightDay(visibleDays, activeTrip?.id)?.id ??
+      null;
+    if (!targetId) {
+      setSplitRightTrip(null);
+      return;
+    }
+    if (splitRightDayId !== targetId) {
+      setSplitRightDayId(targetId);
+    }
+
+    let cancelled = false;
+    const seq = ++splitDayFetchSeqRef.current;
+    setSplitRightDayLoading(true);
+
+    const loader =
+      activeTrip && activeTrip.id === targetId
+        ? Promise.resolve(activeTrip)
+        : getTrip(targetId, 'DAY');
+
+    void loader
+      .then((loaded) => {
+        if (cancelled || seq !== splitDayFetchSeqRef.current) return;
+        setSplitRightTrip(loaded);
+        setSplitFitSeq((s) => s + 1);
+      })
+      .catch(() => {
+        if (!cancelled && seq === splitDayFetchSeqRef.current) {
+          setSplitRightTrip(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled && seq === splitDayFetchSeqRef.current) {
+          setSplitRightDayLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    splitModeActive,
+    splitCompareMode,
+    summaryIndex,
+    splitRightDayId,
+    visibleDays,
+    activeTrip,
+    getTrip,
+  ]);
+
+  const handleEnterSplitMode = useCallback(() => {
+    if (!summaryIndex) {
+      pushToast(
+        'info',
+        'Load a timeline first',
+        'Import a Google Timeline or launch the Prague demo.'
+      );
+      return;
+    }
+    controller.pause();
+    setCinemaMode(false);
+    setShowHeatmap(false);
+    setSidebarOpen(false);
+    setVisualsSheetOpen(false);
+    setToolsSheetOpen(false);
+    setSelectedGlobePin(null);
+    setOrbitalDiveRequest(null);
+    setSwarmPlaying(false);
+    setSwarmFocusedDayId(null);
+
+    const curStyle = effectiveSettings.mapStyle;
+    setSplitLeftStyle(curStyle);
+    setSplitRightStyle(getDefaultContrastingStyle(curStyle));
+    setSplitPct(SPLIT_DEFAULT_PCT);
+    setSplitCompareMode('styles');
+    setSplitFitSeq((s) => s + 1);
+    setSpatialMode('split');
+  }, [controller, summaryIndex, effectiveSettings.mapStyle, pushToast]);
+
+  const handleExitSplitMode = useCallback(() => {
+    setSpatialMode('day');
+  }, []);
+
+  const handleSwapSplitStyles = useCallback(() => {
+    setSplitLeftStyle(splitRightStyle);
+    setSplitRightStyle(splitLeftStyle);
+  }, [splitLeftStyle, splitRightStyle]);
+
+  const handleRecenterSplit = useCallback(() => {
+    setSplitPct(SPLIT_DEFAULT_PCT);
+  }, []);
+
+  const splitActiveDayGeoJsonLeft = useMemo(
+    () => buildSplitDayRouteGeoJson(activeTrip, SPLIT_LEFT_DAY_COLOR),
+    [activeTrip]
+  );
+
+  const splitRightDayGeoJson = useMemo(
+    () => buildSplitDayRouteGeoJson(splitRightTrip, SPLIT_RIGHT_DAY_COLOR),
+    [splitRightTrip]
+  );
+
+  const splitLeftGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!splitModeActive) return { type: 'FeatureCollection', features: [] };
+    if (splitCompareMode === 'eras') {
+      return (
+        splitEraLeftNet?.edgesGeoJson ?? {
+          type: 'FeatureCollection',
+          features: [],
+        }
+      );
+    }
+    return splitActiveDayGeoJsonLeft;
+  }, [
+    splitModeActive,
+    splitCompareMode,
+    splitEraLeftNet,
+    splitActiveDayGeoJsonLeft,
+  ]);
+
+  const splitRightGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!splitModeActive) return { type: 'FeatureCollection', features: [] };
+    if (splitCompareMode === 'eras') {
+      return (
+        splitEraRightNet?.edgesGeoJson ?? {
+          type: 'FeatureCollection',
+          features: [],
+        }
+      );
+    }
+    if (splitCompareMode === 'days') {
+      return splitRightDayGeoJson;
+    }
+    return splitActiveDayGeoJsonLeft;
+  }, [
+    splitModeActive,
+    splitCompareMode,
+    splitEraRightNet,
+    splitRightDayGeoJson,
+    splitActiveDayGeoJsonLeft,
+  ]);
+
+  const splitFitBounds = useMemo<[[number, number], [number, number]] | null>(() => {
+    if (!splitModeActive) return null;
+    if (splitCompareMode === 'eras') {
+      return combineBounds(
+        splitEraLeftNet?.coreBounds,
+        splitEraRightNet?.coreBounds
+      );
+    }
+    if (splitCompareMode === 'days') {
+      return combineBounds(activeTrip?.bounds, splitRightTrip?.bounds);
+    }
+    return activeTrip?.bounds ?? null;
+  }, [
+    splitModeActive,
+    splitCompareMode,
+    splitEraLeftNet?.coreBounds,
+    splitEraRightNet?.coreBounds,
+    activeTrip?.bounds,
+    splitRightTrip?.bounds,
+  ]);
+
+  const splitOverlayBadges = useMemo(() => {
+    if (splitCompareMode === 'eras') {
+      const l = splitEraResolution.leftEra;
+      const r = splitEraResolution.rightEra;
+      return {
+        leftLabel: `${l.label} · ${l.dayCount}d · ${formatDistance(
+          l.totalDistanceM,
+          effectiveSettings.units
+        )}`,
+        rightLabel: `${r.label} · ${r.dayCount}d · ${formatDistance(
+          r.totalDistanceM,
+          effectiveSettings.units
+        )}`,
+        leftDot: undefined as string | undefined,
+        rightDot: undefined as string | undefined,
+      };
+    }
+    if (splitCompareMode === 'days') {
+      return {
+        leftLabel: activeTrip
+          ? `${formatSwarmDayChip(activeTrip.dateKey)} · ${formatDistance(
+              activeTrip.distanceM,
+              effectiveSettings.units
+            )}`
+          : 'Left Day',
+        rightLabel: splitRightTrip
+          ? `${formatSwarmDayChip(splitRightTrip.dateKey)} · ${formatDistance(
+              splitRightTrip.distanceM,
+              effectiveSettings.units
+            )}`
+          : 'Right Day',
+        leftDot: SPLIT_LEFT_DAY_COLOR,
+        rightDot: SPLIT_RIGHT_DAY_COLOR,
+      };
+    }
+    return {
+      leftLabel: `Left: ${getMapStyleDisplayName(splitLeftStyle)}`,
+      rightLabel: `Right: ${getMapStyleDisplayName(splitRightStyle)}`,
+      leftDot: undefined as string | undefined,
+      rightDot: undefined as string | undefined,
+    };
+  }, [
+    splitCompareMode,
+    splitEraResolution,
+    activeTrip,
+    splitRightTrip,
+    splitLeftStyle,
+    splitRightStyle,
+    effectiveSettings.units,
+  ]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2197,6 +2692,16 @@ export default function App() {
           }
           return;
         }
+        if (swarmModeActive) {
+          e.preventDefault();
+          handleExitSwarmMode();
+          return;
+        }
+        if (splitModeActive) {
+          e.preventDefault();
+          handleExitSplitMode();
+          return;
+        }
       }
 
       if (cityVeinsActive && e.code === 'Space') {
@@ -2211,10 +2716,18 @@ export default function App() {
         return;
       }
 
+      if (swarmModeActive && e.code === 'Space') {
+        e.preventDefault();
+        setSwarmPlaying((p) => !p);
+        return;
+      }
+
       if (
         !activeTrip ||
         cityVeinsActive ||
         globeModeActive ||
+        swarmModeActive ||
+        splitModeActive ||
         renderStudioOpen ||
         isPhotoModalOpen ||
         lightboxStack ||
@@ -2272,6 +2785,10 @@ export default function App() {
     globeModeActive,
     selectedGlobePin,
     handleExitGlobeMode,
+    swarmModeActive,
+    handleExitSwarmMode,
+    splitModeActive,
+    handleExitSplitMode,
   ]);
 
   // Subtle 3-second playback auto-dim for top-right action buttons
@@ -2339,6 +2856,12 @@ export default function App() {
         case 'CITY_VEINS':
           handleEnterCityVeins();
           break;
+        case 'TIME_SWARM':
+          handleEnterSwarmMode();
+          break;
+        case 'SPLIT_WIPE':
+          handleEnterSplitMode();
+          break;
         case 'LIFE_METRO_MAP':
           handleOpenMetroMap();
           break;
@@ -2375,6 +2898,8 @@ export default function App() {
       handleEnterGlobeMode,
       handleOpenRenderStudio,
       handleEnterCityVeins,
+      handleEnterSwarmMode,
+      handleEnterSplitMode,
       handleOpenMetroMap,
       handleOpenYearInMotion,
       handleOpenPrintStudio,
@@ -2555,7 +3080,50 @@ export default function App() {
         orbitalDiveRequest={orbitalDiveRequest}
         onOrbitalDiveComplete={handleOrbitalDiveComplete}
         onOrbitalDiveCancel={handleOrbitalDiveCancel}
+        swarmActive={swarmModeActive}
+        stagedSwarm={stagedSwarm}
+        swarmPlaying={swarmPlaying}
+        swarmSpeedPreset={swarmSpeedPreset}
+        swarmSeekRequest={swarmSeekRequest}
+        swarmFocusedDayId={swarmFocusedDayId}
+        onClearSwarmFocus={handleClearSwarmFocus}
+        onSwarmClockTick={handleSwarmClockTick}
+        splitActive={splitModeActive}
+        splitCompareMode={splitCompareMode}
+        splitLeftStyleOverride={
+          splitModeActive && splitCompareMode === 'styles'
+            ? splitLeftStyle
+            : null
+        }
+        splitLeftGeoJson={splitLeftGeoJson}
+        splitFitBounds={splitFitBounds}
+        splitFitSeq={splitFitSeq}
       />
+
+      {/* Lazy-Mounted 120fps Live Split-Screen Wipe Overlay (Unmounts & calls compareMap.remove() when inactive) */}
+      {splitModeActive && !hudHidden && !renderStudioOpen && (
+        <SplitWipeOverlay
+          primaryMap={mapInstanceRef.current}
+          compareMode={splitCompareMode}
+          rightStyle={
+            splitCompareMode === 'styles'
+              ? splitRightStyle
+              : effectiveSettings.mapStyle
+          }
+          rightGeoJson={splitRightGeoJson}
+          enable3D={effectiveSettings.enable3D}
+          building3dMinZoom={effectiveSettings.building3dMinZoom}
+          solarElevationDeg={liveSolar.elevationDeg}
+          solarAzimuthDeg={liveSolar.azimuthDeg}
+          nightIntensity={effectiveSettings.graphics.nightIntensity}
+          splitPct={splitPct}
+          onCommitSplitPct={(pct) => setSplitPct(clampSplitPct(pct))}
+          leftBadgeLabel={splitOverlayBadges.leftLabel}
+          rightBadgeLabel={splitOverlayBadges.rightLabel}
+          leftDotColor={splitOverlayBadges.leftDot}
+          rightDotColor={splitOverlayBadges.rightDot}
+        />
+      )}
 
       {/* Volumetric Valley Mist & Drifting Cloud Shadows Overlay */}
       <AtmosphereOverlay
@@ -2566,6 +3134,8 @@ export default function App() {
         enabled={
           Boolean(activeTrip) &&
           !globeModeActive &&
+          !swarmModeActive &&
+          !splitModeActive &&
           !showLaunchHub &&
           !isRenderActive &&
           effectiveSettings.graphics.volumetricMist
@@ -2581,6 +3151,8 @@ export default function App() {
         enabled={
           Boolean(activeTrip) &&
           !globeModeActive &&
+          !swarmModeActive &&
+          !splitModeActive &&
           !showLaunchHub &&
           !isRenderActive &&
           activeSeasonalEnabled
@@ -2694,11 +3266,19 @@ export default function App() {
           toolsOpen={toolsSheetOpen}
           cityVeinsActive={cityVeinsActive}
           globeModeActive={globeModeActive}
+          swarmModeActive={swarmModeActive}
+          swarmDayCount={stagedSwarm?.members.length ?? swarmSelectedDays.length}
+          splitModeActive={splitModeActive}
+          splitModeLabel={SPLIT_MODE_LABELS[splitCompareMode]}
           onOpenDaySelector={() => {
             if (globeModeActive) {
               handleExitGlobeMode();
             } else if (cityVeinsActive) {
               handleExitCityVeins();
+            } else if (swarmModeActive) {
+              handleExitSwarmMode();
+            } else if (splitModeActive) {
+              handleExitSplitMode();
             } else {
               setSidebarOpen(true);
             }
@@ -2831,6 +3411,8 @@ export default function App() {
           effectiveSettings.graphics.cockpitHud &&
           !cityVeinsActive &&
           !globeModeActive &&
+          !swarmModeActive &&
+          !splitModeActive &&
           !hudHidden &&
           !renderStudioOpen
         }
@@ -2878,8 +3460,67 @@ export default function App() {
         />
       )}
 
+      {/* Minimal Multi-Day Time Swarm Dock (Replaces PlaybackDock ONLY in 'swarm' mode) */}
+      {!hudHidden && !renderStudioOpen && swarmModeActive && (
+        <TimeSwarmDock
+          stagedSwarm={stagedSwarm}
+          isLoading={swarmLoading}
+          allDays={visibleDays}
+          preset={swarmPreset}
+          selectedDayIds={swarmSelectedDayIds}
+          onSelectPreset={(p) => setSwarmPreset(p)}
+          onApplyCustomDays={handleApplyCustomSwarmDays}
+          clockSec={swarmClockSec}
+          movingDayIds={swarmMovingDayIds}
+          isPlaying={swarmPlaying}
+          onTogglePlay={() => setSwarmPlaying((p) => !p)}
+          onScrubClockSec={handleScrubSwarmClock}
+          speedPreset={swarmSpeedPreset}
+          onSelectSpeedPreset={setSwarmSpeedPreset}
+          focusedDayId={swarmFocusedDayId}
+          onToggleFocusDay={handleToggleSwarmFocusDay}
+          units={effectiveSettings.units}
+          onExit={handleExitSwarmMode}
+          sidebarOpen={sidebarOpen}
+        />
+      )}
+
+      {/* Minimal Live Split-Screen Wipe Dock (Replaces PlaybackDock ONLY in 'split' mode) */}
+      {!hudHidden && !renderStudioOpen && splitModeActive && (
+        <SplitWipeDock
+          compareMode={splitCompareMode}
+          onChangeCompareMode={(m) => {
+            setSplitCompareMode(m);
+            setSplitFitSeq((s) => s + 1);
+          }}
+          leftStyle={splitLeftStyle}
+          rightStyle={splitRightStyle}
+          onChangeLeftStyle={setSplitLeftStyle}
+          onChangeRightStyle={setSplitRightStyle}
+          onSwapStyles={handleSwapSplitStyles}
+          eraResolution={splitEraResolution}
+          erasLoading={splitErasLoading}
+          onSelectLeftYear={setSplitLeftYear}
+          onSelectRightYear={setSplitRightYear}
+          allDays={visibleDays}
+          leftDay={activeTrip}
+          rightDay={splitRightTrip}
+          rightDayLoading={splitRightDayLoading}
+          onSelectRightDayId={setSplitRightDayId}
+          onRecenterSplit={handleRecenterSplit}
+          units={effectiveSettings.units}
+          onExit={handleExitSplitMode}
+          sidebarOpen={sidebarOpen}
+        />
+      )}
+
       {/* Calm, Focused Bottom Media Playback Dock */}
-      {!hudHidden && !renderStudioOpen && !cityVeinsActive && !globeModeActive && (
+      {!hudHidden &&
+        !renderStudioOpen &&
+        !cityVeinsActive &&
+        !globeModeActive &&
+        !swarmModeActive &&
+        !splitModeActive && (
         <PlaybackDock
           trip={activeTrip}
           frame={frame}

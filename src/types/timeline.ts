@@ -765,7 +765,11 @@ export interface CityVeinsNetworkResult {
   pulseCount: number;
 }
 
-export type SpatialViewMode = 'day' | 'veins' | 'globe';
+export type SpatialViewMode = 'day' | 'veins' | 'globe' | 'swarm' | 'split';
+
+export type SwarmPresetId = 'week' | 'recent5' | 'busiest5' | 'custom';
+export type SwarmSpeedPresetId = 'fit30s' | '60x' | '180x' | '360x';
+export type SplitCompareMode = 'styles' | 'eras' | 'days';
 
 export interface GlobeAtlasDayRef {
   id: string;
@@ -972,6 +976,7 @@ export type WorkerRequest =
       type: 'GET_CITY_VEINS';
       timeframe: CityVeinsTimeframe;
       modeFilter: CityVeinsModeFilter;
+      dateRange?: [string, string];
     }
   | {
       id: number;
