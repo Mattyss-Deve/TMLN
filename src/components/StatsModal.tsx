@@ -2,12 +2,14 @@ import { useState } from 'react';
 import {
   BarChart3,
   Check,
+  ChevronRight,
   Edit3,
   Film,
   Flame,
   Frame,
   Loader2,
   MapPin,
+  Waypoints,
   X,
 } from 'lucide-react';
 import type {
@@ -35,6 +37,7 @@ interface StatsModalProps {
   onSaveNickname: (lat: number, lng: number, nickname: string) => void;
   onOpenYearInMotion?: () => void;
   onOpenPrintStudio?: () => void;
+  onOpenMetroMap?: () => void;
 }
 
 export function StatsModal({
@@ -51,6 +54,7 @@ export function StatsModal({
   onSaveNickname,
   onOpenYearInMotion,
   onOpenPrintStudio,
+  onOpenMetroMap,
 }: StatsModalProps) {
   const [editingCoordKey, setEditingCoordKey] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -225,6 +229,39 @@ export function StatsModal({
                 </button>
               )}
             </div>
+          )}
+
+          {/* Life Metro Map & Weekly Rhythm Single-Row Launcher */}
+          {onOpenMetroMap && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenMetroMap();
+              }}
+              className="w-full px-3.5 py-3 rounded-xl border border-white/[0.08] bg-[#181B20] hover:bg-[#21252C] transition-colors flex items-center justify-between gap-3 text-left group"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-[#111317] border border-white/[0.08] flex items-center justify-center shrink-0">
+                  <Waypoints
+                    className="w-4 h-4 text-[#D1D5DB]"
+                    strokeWidth={1.5}
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#F4F5F7]">
+                    Life Metro Map &amp; Weekly Rhythm
+                  </div>
+                  <div className="text-[11px] text-[#9CA3AF] truncate">
+                    Personal transit schematic, corridor speeds &amp; 7×24 cadence
+                  </div>
+                </div>
+              </div>
+              <ChevronRight
+                className="w-4 h-4 text-[#6B7280] group-hover:text-[#F4F5F7] shrink-0 transition-colors"
+                strokeWidth={1.5}
+              />
+            </button>
           )}
 
           {/* Lifetime KPIs — Unified Open Hairline Bar */}

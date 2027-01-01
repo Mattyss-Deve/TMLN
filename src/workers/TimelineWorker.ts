@@ -5,6 +5,10 @@ import type {
   CityVeinsTimeframe,
   CorridorMatchResult,
   GlobeAtlasResult,
+  MetroCustomPlacesInput,
+  MetroDensity,
+  MetroTimeframe,
+  PersonalMetroMapResult,
   TimelineFusionDay,
   TimelineSummaryIndex,
   TimelineViewMode,
@@ -35,6 +39,7 @@ interface PendingEntry {
     | 'GET_HEATMAP'
     | 'GET_CITY_VEINS'
     | 'GET_GLOBE_ATLAS'
+    | 'GET_METRO_MAP'
     | 'MATCH_CORRIDORS';
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -89,6 +94,8 @@ export class TimelineWorkerClient {
           entry.resolve(msg.network);
         } else if (msg.type === 'GLOBE_ATLAS_DATA') {
           entry.resolve(msg.atlas);
+        } else if (msg.type === 'METRO_MAP_DATA') {
+          entry.resolve(msg.metroMap);
         } else if (msg.type === 'CORRIDOR_MATCHES_DATA') {
           entry.resolve(msg.result);
         } else if (msg.type === 'ERROR') {
@@ -226,6 +233,18 @@ export class TimelineWorkerClient {
     return this.dispatch<GlobeAtlasResult>(
       { id, type: 'GET_GLOBE_ATLAS', placeNicknames },
       'GET_GLOBE_ATLAS'
+    );
+  }
+
+  public getMetroMap(
+    timeframe: MetroTimeframe,
+    density: MetroDensity,
+    customPlaces?: MetroCustomPlacesInput
+  ): Promise<PersonalMetroMapResult> {
+    const id = this.nextRequestId++;
+    return this.dispatch<PersonalMetroMapResult>(
+      { id, type: 'GET_METRO_MAP', timeframe, density, customPlaces },
+      'GET_METRO_MAP'
     );
   }
 
@@ -407,6 +426,18 @@ export function useTimelineWorker() {
     []
   );
 
+  const getMetroMap = useCallback(
+    async (
+      timeframe: MetroTimeframe,
+      density: MetroDensity,
+      customPlaces?: MetroCustomPlacesInput
+    ): Promise<PersonalMetroMapResult | null> => {
+      if (!clientRef.current) return null;
+      return clientRef.current.getMetroMap(timeframe, density, customPlaces);
+    },
+    []
+  );
+
   const matchCorridors = useCallback(
     async (
       tripId: string,
@@ -443,6 +474,7 @@ export function useTimelineWorker() {
     getHeatmap,
     getCityVeins,
     getGlobeAtlas,
+    getMetroMap,
     matchCorridors,
     cancel,
   };

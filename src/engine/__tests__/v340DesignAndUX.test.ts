@@ -27,7 +27,7 @@ import { APP_VERSION, DEFAULT_SETTINGS } from '../../utils/settings';
 
 describe('ChronoMap v3.4.0 — Unconditional Feature Access & Zero Watermarks', () => {
   it('bumps APP_VERSION to v4.2.0 and unlocks 100% of features without trial lockouts or watermarks', () => {
-    expect(APP_VERSION).toBe('v4.3.0');
+    expect(APP_VERSION).toBe('v4.4.0');
     expect(UNLOCKED_ENTITLEMENT.isPro).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.canExport4K).toBe(true);
     expect(UNLOCKED_ENTITLEMENT.watermarkRequired).toBe(false);
@@ -192,6 +192,7 @@ describe('ChronoMap v3.4.0 — MapVisualsSheet & ToolsMenuSheet State Transition
     expect(PRIMARY_TOOLS_ITEMS.map((i) => i.id)).toEqual([
       'EARTH_GLOBE',
       'CITY_VEINS',
+      'LIFE_METRO_MAP',
       'RENDER_STUDIO',
       'YEAR_IN_MOTION',
       'PRINT_STUDIO',
@@ -206,14 +207,16 @@ describe('ChronoMap v3.4.0 — MapVisualsSheet & ToolsMenuSheet State Transition
     const withTrip = getEnabledToolActions(true);
     expect(withTrip).toContain('EARTH_GLOBE');
     expect(withTrip).toContain('CITY_VEINS');
+    expect(withTrip).toContain('LIFE_METRO_MAP');
     expect(withTrip).toContain('RENDER_STUDIO');
-    expect(withTrip).toHaveLength(7);
+    expect(withTrip).toHaveLength(8);
 
     const withoutTrip = getEnabledToolActions(false);
     expect(withoutTrip).not.toContain('RENDER_STUDIO');
     expect(withoutTrip).toEqual([
       'EARTH_GLOBE',
       'CITY_VEINS',
+      'LIFE_METRO_MAP',
       'YEAR_IN_MOTION',
       'PRINT_STUDIO',
       'STATS',

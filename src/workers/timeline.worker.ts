@@ -26,6 +26,11 @@ import {
   buildGlobeAtlasFromTrips,
   clearGlobeAtlasCache,
 } from './globeAtlasBuilder';
+import {
+  buildPersonalMetroMap,
+  buildPersonalMetroMapFromBinaryArchive,
+  clearMetroMapCache,
+} from './metroMapBuilder';
 import { matchRecurringCorridors } from './corridorMatcher';
 import { parseTimelineText } from './timelineParser';
 
@@ -289,6 +294,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       datasetRevision++;
       clearCityVeinsCache();
       clearGlobeAtlasCache();
+      clearMetroMapCache();
 
       const index = archive.buildSummaryIndex();
       const firstDateKey = archive.toc[0]?.dateKey ?? null;
@@ -480,6 +486,32 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       id: req.id,
       type: 'GLOBE_ATLAS_DATA',
       atlas,
+    };
+    self.postMessage(response);
+    return;
+  }
+
+  if (req.type === 'GET_METRO_MAP') {
+    const datasetKey = `ds-${datasetRevision}`;
+    const metroMap = activeBinaryArchive
+      ? buildPersonalMetroMapFromBinaryArchive(
+          activeBinaryArchive,
+          req.customPlaces,
+          {
+            datasetKey,
+            timeframe: req.timeframe,
+            density: req.density,
+          }
+        )
+      : buildPersonalMetroMap(dayTripCache.values(), req.customPlaces, {
+          datasetKey,
+          timeframe: req.timeframe,
+          density: req.density,
+        });
+    const response: WorkerResponse = {
+      id: req.id,
+      type: 'METRO_MAP_DATA',
+      metroMap,
     };
     self.postMessage(response);
     return;

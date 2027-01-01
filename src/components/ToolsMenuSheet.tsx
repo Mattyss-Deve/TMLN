@@ -14,12 +14,14 @@ import {
   Loader2,
   Settings,
   Sparkles,
+  Waypoints,
   X,
 } from 'lucide-react';
 
 export type ToolsMenuActionId =
   | 'EARTH_GLOBE'
   | 'CITY_VEINS'
+  | 'LIFE_METRO_MAP'
   | 'RENDER_STUDIO'
   | 'YEAR_IN_MOTION'
   | 'PRINT_STUDIO'
@@ -47,6 +49,11 @@ export const PRIMARY_TOOLS_ITEMS: readonly ToolsMenuItemMeta[] = [
     id: 'CITY_VEINS',
     title: 'City Veins',
     subtitle: 'All-time arterial flow & 24h life heartbeat',
+  },
+  {
+    id: 'LIFE_METRO_MAP',
+    title: 'Life Metro Map',
+    subtitle: 'Personal transit schematic & corridor speeds',
   },
   {
     id: 'RENDER_STUDIO',
@@ -98,6 +105,8 @@ function ToolRowIcon({ id }: { id: ToolsMenuActionId }) {
       return <Globe className={cls} strokeWidth={1.5} />;
     case 'CITY_VEINS':
       return <Activity className={cls} strokeWidth={1.5} />;
+    case 'LIFE_METRO_MAP':
+      return <Waypoints className={cls} strokeWidth={1.5} />;
     case 'RENDER_STUDIO':
       return <Film className={cls} strokeWidth={1.5} />;
     case 'YEAR_IN_MOTION':

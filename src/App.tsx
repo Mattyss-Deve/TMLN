@@ -9,6 +9,7 @@ import { GlobeAtlasDock } from './components/GlobeAtlasDock';
 import { LaunchScreen } from './components/LaunchScreen';
 import { MapCanvas } from './components/MapCanvas';
 import { MapVisualsSheet } from './components/MapVisualsSheet';
+import { MetroMapModal } from './components/MetroMapModal';
 import { PerformanceHUD } from './components/PerformanceHUD';
 import { PhotoImportModal } from './components/PhotoImportModal';
 import { PhotoMemoryLightbox } from './components/PhotoMemoryLightbox';
@@ -147,6 +148,7 @@ export default function App() {
     getHeatmap,
     getCityVeins,
     getGlobeAtlas,
+    getMetroMap,
     getFusionIndex,
     matchCorridors,
     cancel: cancelParse,
@@ -262,6 +264,7 @@ export default function App() {
   const [isStatsOpen, setIsStatsOpen] = useState(false);
   const [yearInMotionOpen, setYearInMotionOpen] = useState(false);
   const [printStudioOpen, setPrintStudioOpen] = useState(false);
+  const [metroMapOpen, setMetroMapOpen] = useState(false);
   const [visualsSheetOpen, setVisualsSheetOpen] = useState(false);
   const [solarPreviewHour, setSolarPreviewHour] = useState<number | null>(null);
   const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
@@ -319,6 +322,22 @@ export default function App() {
 
   const nicknames = userDaysMeta.placeNicknames;
   const placeCategories = userDaysMeta.placeCategories ?? {};
+  const metroCustomPlaces = useMemo(
+    () => ({
+      placeNicknames: nicknames,
+      placeCategories,
+      geocodeCache,
+    }),
+    [nicknames, placeCategories, geocodeCache]
+  );
+  const metroDatasetVersion = useMemo(
+    () =>
+      summaryIndex
+        ? summaryIndex.days.length * 100_000 +
+          Math.round(summaryIndex.stats.totalDistanceM / 1000)
+        : 0,
+    [summaryIndex]
+  );
 
   // Sync runtime haptics, frame rate governor, and Web Audio sound engine with settings
   useEffect(() => {
@@ -536,7 +555,20 @@ export default function App() {
     setIsSettingsOpen(false);
     setIsStatsOpen(false);
     setYearInMotionOpen(false);
+    setMetroMapOpen(false);
     setPrintStudioOpen(true);
+  }, [controller]);
+
+  const handleOpenMetroMap = useCallback(() => {
+    controller.pause();
+    setSidebarOpen(false);
+    setIsSettingsOpen(false);
+    setIsStatsOpen(false);
+    setYearInMotionOpen(false);
+    setPrintStudioOpen(false);
+    setVisualsSheetOpen(false);
+    setToolsSheetOpen(false);
+    setMetroMapOpen(true);
   }, [controller]);
 
   const pendingPhotoCount = useMemo(
@@ -820,6 +852,7 @@ export default function App() {
       isStatsOpen ||
       yearInMotionOpen ||
       printStudioOpen ||
+      metroMapOpen ||
       isPhotoModalOpen ||
       lightboxStack !== null ||
       visualsSheetOpen ||
@@ -841,6 +874,7 @@ export default function App() {
     isStatsOpen,
     yearInMotionOpen,
     printStudioOpen,
+    metroMapOpen,
     isPhotoModalOpen,
     lightboxStack,
     visualsSheetOpen,
@@ -1441,6 +1475,26 @@ export default function App() {
       setSidebarOpen(false);
     },
     [loadTripFromWorker]
+  );
+
+  const handleSelectMetroDay = useCallback(
+    (dayId: string) => {
+      setMetroMapOpen(false);
+      if (spatialMode !== 'day') {
+        setSpatialMode('day');
+        setSelectedGlobePin(null);
+      }
+      const match = summaryIndex?.days.find(
+        (d) =>
+          d.id === dayId ||
+          d.dateKey === dayId ||
+          d.id === `day-${dayId}`
+      );
+      const targetId = match?.id ?? dayId;
+      setViewMode('DAY');
+      void loadTripFromWorker(targetId, 'DAY', true);
+    },
+    [spatialMode, summaryIndex, loadTripFromWorker]
   );
 
   const handleViewModeChange = useCallback(
@@ -2233,6 +2287,7 @@ export default function App() {
       !renderStudioOpen &&
       !yearInMotionOpen &&
       !printStudioOpen &&
+      !metroMapOpen &&
       !isPhotoModalOpen;
 
     if (!isActivelyPlaying) {
@@ -2271,6 +2326,7 @@ export default function App() {
     renderStudioOpen,
     yearInMotionOpen,
     printStudioOpen,
+    metroMapOpen,
     isPhotoModalOpen,
   ]);
 
@@ -2282,6 +2338,9 @@ export default function App() {
           break;
         case 'CITY_VEINS':
           handleEnterCityVeins();
+          break;
+        case 'LIFE_METRO_MAP':
+          handleOpenMetroMap();
           break;
         case 'RENDER_STUDIO':
           handleOpenRenderStudio();
@@ -2316,6 +2375,7 @@ export default function App() {
       handleEnterGlobeMode,
       handleOpenRenderStudio,
       handleEnterCityVeins,
+      handleOpenMetroMap,
       handleOpenYearInMotion,
       handleOpenPrintStudio,
       handleOpenStatsModal,
@@ -2891,6 +2951,19 @@ export default function App() {
         onSaveNickname={handleSaveNickname}
         onOpenYearInMotion={handleOpenYearInMotion}
         onOpenPrintStudio={handleOpenPrintStudio}
+        onOpenMetroMap={handleOpenMetroMap}
+      />
+
+      {/* Personal Metro Map & Weekly Spatial Rhythm Studio (v4.4.0) */}
+      <MetroMapModal
+        isOpen={metroMapOpen}
+        onClose={() => setMetroMapOpen(false)}
+        units={effectiveSettings.units}
+        customPlaces={metroCustomPlaces}
+        datasetVersion={metroDatasetVersion}
+        getMetroMap={getMetroMap}
+        onSelectDay={handleSelectMetroDay}
+        onNotify={pushToast}
       />
 
       {/* Year-in-Motion 60s Hyperlapse Montage Modal */}

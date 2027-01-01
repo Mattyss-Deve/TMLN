@@ -815,6 +815,140 @@ export interface GlobeAtlasResult {
   homeCentroid: [number, number]; // [lng, lat]
 }
 
+export type MetroTransitMode =
+  | 'WALK'
+  | 'CYCLE'
+  | 'CAR'
+  | 'BUS'
+  | 'TRAM'
+  | 'TRAIN'
+  | 'SUBWAY'
+  | 'FLIGHT';
+
+export type MetroDensity = 'compact' | 'standard';
+export type MetroTimeframe = 'all' | string;
+export type MetroThemeId = 'obsidian' | 'paper';
+export type MetroLabelAnchor =
+  | 'top-right'
+  | 'bottom-right'
+  | 'top-left'
+  | 'bottom-left';
+
+export interface MetroCustomPlacesInput {
+  placeNicknames?: Record<string, string>;
+  placeCategories?: Record<string, PlaceCategoryId>;
+  geocodeCache?: Record<string, string>;
+}
+
+export interface MetroStationDayRef {
+  dayId: string;
+  dateKey: string;
+  title: string;
+  distanceM: number;
+}
+
+export interface MetroStation {
+  id: string;
+  name: string;
+  category: PlaceCategoryId;
+  role: PlaceRoleBadge | null;
+  isInterchange: boolean;
+  lng: number;
+  lat: number;
+  visits: number;
+  totalDwellHours: number;
+  peakHour: number; // 0..23
+  recentDayIds: string[];
+  recentDays: MetroStationDayRef[];
+  zone: 1 | 2;
+  // Deterministic layout coordinates in 1000x720 virtual SVG viewBox
+  x: number;
+  y: number;
+  degree: number;
+  labelAnchor: MetroLabelAnchor;
+  labelX: number;
+  labelY: number;
+}
+
+export interface MetroCorridorModeStat {
+  mode: MetroTransitMode;
+  label: string;
+  trips: number;
+  avgDurationSec: number;
+  fastestDurationSec: number;
+  fastestDayId: string;
+  avgDistanceKm: number;
+}
+
+export interface MetroCorridorTrack {
+  id: string;
+  corridorId: string;
+  mode: MetroTransitMode;
+  offsetUnits: number; // 0 or ±5.5 perpendicular offset
+  vertices: Array<[number, number]>; // strictly 0° / 45° / 90° octilinear vertices
+  filletRadius: number;
+  svgPath: string;
+}
+
+export interface MetroCorridor {
+  id: string; // `${minId}::${maxId}`
+  fromId: string;
+  toId: string;
+  fromName: string;
+  toName: string;
+  totalTrips: number;
+  dayIds: string[];
+  fastestDayId: string;
+  fastestDurationSec: number;
+  modeStats: MetroCorridorModeStat[];
+  tracks: MetroCorridorTrack[];
+}
+
+export interface MetroEfficiencyComparison {
+  corridorId: string;
+  fromId: string;
+  toId: string;
+  fromName: string;
+  toName: string;
+  totalTrips: number;
+  fasterMode: MetroCorridorModeStat;
+  slowerMode: MetroCorridorModeStat;
+  modes: MetroCorridorModeStat[];
+  savedSec: number;
+  fastestDayId: string;
+  summaryLabel: string;
+}
+
+export interface MetroWeeklyRhythm {
+  // 7 rows (0=Mon .. 6=Sun) x 24 columns (0..23), normalized 0..1
+  weeklyGrid: number[][];
+  busiestDayIndex: number; // 0..6
+  busiestDayLabel: string; // 'Mon'..'Sun'
+  peakHourStart: number; // 0..23
+  peakHourWindow: string; // e.g. 'Thu 17:00–19:00'
+  quietestWindow: string; // e.g. 'Sun morning'
+  hasActivity: boolean;
+}
+
+export interface PersonalMetroMapResult {
+  cacheKey: string;
+  timeframe: MetroTimeframe;
+  density: MetroDensity;
+  availableYears: string[];
+  viewBoxWidth: number;
+  viewBoxHeight: number;
+  ringCenter: [number, number];
+  zone1Radius: number;
+  zone2Radius: number;
+  dayCount: number;
+  totalCorridorTrips: number;
+  activeModes: MetroTransitMode[];
+  stations: MetroStation[];
+  corridors: MetroCorridor[];
+  weeklyRhythm: MetroWeeklyRhythm;
+  efficiencyComparisons: MetroEfficiencyComparison[];
+}
+
 export type WorkerRequest =
   | { id: number; type: 'PARSE_FILE'; file: File }
   | { id: number; type: 'PARSE_TEXT'; text: string }
@@ -846,6 +980,13 @@ export type WorkerRequest =
     }
   | {
       id: number;
+      type: 'GET_METRO_MAP';
+      timeframe: MetroTimeframe;
+      density: MetroDensity;
+      customPlaces?: MetroCustomPlacesInput;
+    }
+  | {
+      id: number;
       type: 'MATCH_CORRIDORS';
       tripId: string;
       viewMode: TimelineViewMode;
@@ -866,6 +1007,7 @@ export type WorkerResponse =
   | { id: number; type: 'HEATMAP_DATA'; geojson: GeoJSON.FeatureCollection }
   | { id: number; type: 'CITY_VEINS_DATA'; network: CityVeinsNetworkResult }
   | { id: number; type: 'GLOBE_ATLAS_DATA'; atlas: GlobeAtlasResult }
+  | { id: number; type: 'METRO_MAP_DATA'; metroMap: PersonalMetroMapResult }
   | { id: number; type: 'CORRIDOR_MATCHES_DATA'; result: CorridorMatchResult }
   | { id: number; type: 'ERROR'; message: string };
 
